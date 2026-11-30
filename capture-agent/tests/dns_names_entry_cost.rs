@@ -28,7 +28,13 @@ fn worst_case_entry(i: usize) -> (String, DnsAnswer) {
         0x1000 + i / 0xE000
     );
     assert_eq!(data.len(), 39);
-    let answer = DnsAnswer { name: name.clone(), rtype: 28, ttl: 3600, data, data_truncated: false };
+    let answer = DnsAnswer {
+        name: name.clone(),
+        rtype: 28,
+        ttl: 3600,
+        data,
+        data_truncated: false,
+    };
     (name, answer)
 }
 

@@ -89,9 +89,27 @@ fn generate(rows: u64, seed: u64, conversation: bool, tight: bool) -> Vec<Gen> {
                 // Champions are late ids, so they are never among the first
                 // rows of a shared level. Two rows are newest; the second
                 // half steps back in time.
-                row.rx_bytes = if id == rows + 3 { 2_000 } else if shared(&mut rng) { 1_000 } else { 0 };
-                row.rx_packets = if id == rows + 5 { 2 } else if shared(&mut rng) { 1 } else { 0 };
-                row.rx_speed = if id == rows + 7 { 200.0 } else if shared(&mut rng) { 100.0 } else { 0.0 };
+                row.rx_bytes = if id == rows + 3 {
+                    2_000
+                } else if shared(&mut rng) {
+                    1_000
+                } else {
+                    0
+                };
+                row.rx_packets = if id == rows + 5 {
+                    2
+                } else if shared(&mut rng) {
+                    1
+                } else {
+                    0
+                };
+                row.rx_speed = if id == rows + 7 {
+                    200.0
+                } else if shared(&mut rng) {
+                    100.0
+                } else {
+                    0.0
+                };
                 row.last_seen_ms = if id == rows / 2 + 2 || id == rows / 2 + 3 {
                     1_010
                 } else if id <= rows / 2 {
@@ -135,8 +153,13 @@ struct Model {
 }
 
 fn rank_all(rows: &[Gen], n: usize) -> Model {
-    let bytes = |a: &Gen, b: &Gen| (a.rx_bytes as u128 + a.tx_bytes as u128).cmp(&(b.rx_bytes as u128 + b.tx_bytes as u128));
-    let packets = |a: &Gen, b: &Gen| (a.rx_packets as u128 + a.tx_packets as u128).cmp(&(b.rx_packets as u128 + b.tx_packets as u128));
+    let bytes = |a: &Gen, b: &Gen| {
+        (a.rx_bytes as u128 + a.tx_bytes as u128).cmp(&(b.rx_bytes as u128 + b.tx_bytes as u128))
+    };
+    let packets = |a: &Gen, b: &Gen| {
+        (a.rx_packets as u128 + a.tx_packets as u128)
+            .cmp(&(b.rx_packets as u128 + b.tx_packets as u128))
+    };
     let rate = |a: &Gen, b: &Gen| (a.rx_speed + a.tx_speed).total_cmp(&(b.rx_speed + b.tx_speed));
     let recent = |a: &Gen, b: &Gen| a.last_seen_ms.cmp(&b.last_seen_ms);
     Model {
@@ -171,7 +194,11 @@ fn bounds(all: &[Gen], n: usize) -> Bounds {
         evictions: all.iter().filter(|g| g.evicted).count() as u64,
         unkeyed: 0,
         since_ms: Some(0),
-        horizon_ms: all.iter().filter(|g| g.evicted).map(|g| g.last_seen_ms).max(),
+        horizon_ms: all
+            .iter()
+            .filter(|g| g.evicted)
+            .map(|g| g.last_seen_ms)
+            .max(),
         totals: Traffic {
             rx_bytes: held.rx_bytes + evicted.rx_bytes,
             tx_bytes: held.tx_bytes + evicted.tx_bytes,
@@ -230,7 +257,9 @@ fn event_for(all: &[Gen], n: usize, model: &Model, conversation: bool) -> Value 
         AgentEvent::ConversationRollup {
             conversations: union
                 .iter()
-                .map(|g| ConversationJson::from_snapshot(conversation_snapshot(g), "unknown".into(), 0))
+                .map(|g| {
+                    ConversationJson::from_snapshot(conversation_snapshot(g), "unknown".into(), 0)
+                })
                 .collect(),
             bounds,
         }
@@ -257,7 +286,12 @@ fn generated_fixture() -> String {
     let seed = 0xdaa6_6d2c_7ddf_743fu64;
     for conversation in [false, true] {
         for (n, rows) in [(3usize, 40u64), (200, 600)] {
-            let all = generate(rows, if n == 3 { seed ^ 3 } else { seed ^ 200 }, conversation, n == 3);
+            let all = generate(
+                rows,
+                if n == 3 { seed ^ 3 } else { seed ^ 200 },
+                conversation,
+                n == 3,
+            );
             let tracked: Vec<Gen> = all.iter().filter(|g| !g.evicted).cloned().collect();
             let model = rank_all(&tracked, n);
             let line = json!({
@@ -297,22 +331,40 @@ fn rank_fixture_matches() {
     if std::env::var("UPDATE_ROLLUP_FIXTURE").as_deref() == Ok("1") {
         std::fs::write(FIXTURE, &generated).unwrap();
     }
-    let on_disk = std::fs::read_to_string(FIXTURE).expect("testdata/rollup-rank.jsonl is missing; run with UPDATE_ROLLUP_FIXTURE=1");
-    assert_eq!(on_disk, generated, "fixture is stale; regenerate with UPDATE_ROLLUP_FIXTURE=1");
+    let on_disk = std::fs::read_to_string(FIXTURE)
+        .expect("testdata/rollup-rank.jsonl is missing; run with UPDATE_ROLLUP_FIXTURE=1");
+    assert_eq!(
+        on_disk, generated,
+        "fixture is stale; regenerate with UPDATE_ROLLUP_FIXTURE=1"
+    );
 
-    let lines: Vec<Value> = on_disk.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let lines: Vec<Value> = on_disk
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
     assert_eq!(lines.len(), 4);
     let mut failures: Vec<String> = Vec::new();
     // Per event kind and ranking: some line ties on lastSeenMs at the cut.
-    let mut last_seen_ties: std::collections::HashSet<(bool, &str)> = std::collections::HashSet::new();
+    let mut last_seen_ties: std::collections::HashSet<(bool, &str)> =
+        std::collections::HashSet::new();
     for (index, line) in lines.iter().enumerate() {
         let event = &line["event"];
         let conversation = event["type"] == "conversation_rollup";
-        let rows = event[if conversation { "conversations" } else { "endpoints" }].as_array().unwrap();
+        let rows = event[if conversation {
+            "conversations"
+        } else {
+            "endpoints"
+        }]
+        .as_array()
+        .unwrap();
         let n = line["topN"].as_u64().unwrap() as usize;
         let key = |row: &Value| {
             if conversation {
-                format!("{}|{}", row["localAddr"].as_str().unwrap(), row["remoteAddr"].as_str().unwrap())
+                format!(
+                    "{}|{}",
+                    row["localAddr"].as_str().unwrap(),
+                    row["remoteAddr"].as_str().unwrap()
+                )
             } else {
                 row["host"].as_str().unwrap().to_string()
             }
@@ -320,23 +372,47 @@ fn rank_fixture_matches() {
         let num = |row: &Value, f: &str| row[f].as_u64().unwrap() as f64;
         type Rank<'a> = (&'static str, Box<dyn Fn(&Value) -> f64 + 'a>);
         let rankings: [Rank; 4] = [
-            ("bytes", Box::new(|r| num(r, "rxBytesTotal") + num(r, "txBytesTotal"))),
-            ("packets", Box::new(|r| num(r, "rxPacketsTotal") + num(r, "txPacketsTotal"))),
-            ("rate", Box::new(|r| r["rxSpeed"].as_f64().unwrap() + r["txSpeed"].as_f64().unwrap())),
+            (
+                "bytes",
+                Box::new(|r| num(r, "rxBytesTotal") + num(r, "txBytesTotal")),
+            ),
+            (
+                "packets",
+                Box::new(|r| num(r, "rxPacketsTotal") + num(r, "txPacketsTotal")),
+            ),
+            (
+                "rate",
+                Box::new(|r| r["rxSpeed"].as_f64().unwrap() + r["txSpeed"].as_f64().unwrap()),
+            ),
             ("recent", Box::new(|r| num(r, "lastSeenMs"))),
         ];
-        assert!(rows.len() > n && rows.len() <= 4 * n, "line {index}: {} rows at N={n}", rows.len());
+        assert!(
+            rows.len() > n && rows.len() <= 4 * n,
+            "line {index}: {} rows at N={n}",
+            rows.len()
+        );
         for (name, value) in &rankings {
             let order = rank_from_wire(rows, value);
             let got: Vec<String> = order.iter().take(n).map(|&i| key(&rows[i])).collect();
-            let want: Vec<String> = line["expected"][*name].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+            let want: Vec<String> = line["expected"][*name]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect();
             if got != want {
-                failures.push(format!("line {index} ({}, N={n}): {name} ranking differs from expected", event["type"]));
+                failures.push(format!(
+                    "line {index} ({}, N={n}): {name} ranking differs from expected",
+                    event["type"]
+                ));
             }
             // The cut falls inside a tie, so the tie-break decides who is in.
             let (last, next) = (&rows[order[n - 1]], &rows[order[n]]);
             if value(last) != value(next) {
-                failures.push(format!("line {index} ({}, N={n}): {name} does not tie across the cut", event["type"]));
+                failures.push(format!(
+                    "line {index} ({}, N={n}): {name} does not tie across the cut",
+                    event["type"]
+                ));
             } else if last["lastSeenMs"] == next["lastSeenMs"] {
                 last_seen_ties.insert((conversation, name));
             }
@@ -345,7 +421,9 @@ fn rank_fixture_matches() {
     for conversation in [false, true] {
         for name in ["bytes", "packets", "rate"] {
             if !last_seen_ties.contains(&(conversation, name)) {
-                failures.push(format!("no line ties {name} on lastSeenMs too (conversation={conversation})"));
+                failures.push(format!(
+                    "no line ties {name} on lastSeenMs too (conversation={conversation})"
+                ));
             }
         }
     }
@@ -354,14 +432,24 @@ fn rank_fixture_matches() {
     // Rows that are not history-complete are present, with evictions to match.
     let incomplete = lines.iter().filter(|l| {
         let e = &l["event"];
-        e[if e["type"] == "conversation_rollup" { "conversations" } else { "endpoints" }]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["historyComplete"] == false)
+        e[if e["type"] == "conversation_rollup" {
+            "conversations"
+        } else {
+            "endpoints"
+        }]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["historyComplete"] == false)
     });
-    assert_eq!(incomplete.count(), 4, "every line carries a historyComplete:false row");
-    assert!(lines.iter().all(|l| l["event"]["bounds"]["evictions"].as_u64().unwrap() > 0));
+    assert_eq!(
+        incomplete.count(),
+        4,
+        "every line carries a historyComplete:false row"
+    );
+    assert!(lines
+        .iter()
+        .all(|l| l["event"]["bounds"]["evictions"].as_u64().unwrap() > 0));
 }
 
 /// Size of a very large rollup line: N=1,000 so 4,000 rows, IPv6 addresses
@@ -387,8 +475,18 @@ fn worst_case_line_length() {
         unkeyed: u64::MAX,
         since_ms: Some(u64::MAX),
         horizon_ms: Some(u64::MAX),
-        totals: Traffic { rx_bytes: u64::MAX, tx_bytes: u64::MAX, rx_packets: u64::MAX, tx_packets: u64::MAX },
-        evicted: Traffic { rx_bytes: u64::MAX, tx_bytes: u64::MAX, rx_packets: u64::MAX, tx_packets: u64::MAX },
+        totals: Traffic {
+            rx_bytes: u64::MAX,
+            tx_bytes: u64::MAX,
+            rx_packets: u64::MAX,
+            tx_packets: u64::MAX,
+        },
+        evicted: Traffic {
+            rx_bytes: u64::MAX,
+            tx_bytes: u64::MAX,
+            rx_packets: u64::MAX,
+            tx_packets: u64::MAX,
+        },
     };
     let endpoints: Vec<EndpointJson> = (0..rows)
         .map(|_| {
@@ -437,11 +535,31 @@ fn worst_case_line_length() {
             )
         })
         .collect();
-    let endpoint_line = encode_event(&AgentEvent::EndpointRollup { endpoints, bounds: bounds.clone().into() });
-    let conversation_line = encode_event(&AgentEvent::ConversationRollup { conversations, bounds: bounds.into() });
+    let endpoint_line = encode_event(&AgentEvent::EndpointRollup {
+        endpoints,
+        bounds: bounds.clone().into(),
+    });
+    let conversation_line = encode_event(&AgentEvent::ConversationRollup {
+        conversations,
+        bounds: bounds.into(),
+    });
     // `encode_event` includes the trailing newline the wire sends.
-    println!("worst-case endpoint_rollup line: {} bytes", endpoint_line.len());
-    println!("worst-case conversation_rollup line: {} bytes", conversation_line.len());
-    assert!(endpoint_line.len() < LIMIT, "endpoint_rollup is {} bytes", endpoint_line.len());
-    assert!(conversation_line.len() < LIMIT, "conversation_rollup is {} bytes", conversation_line.len());
+    println!(
+        "worst-case endpoint_rollup line: {} bytes",
+        endpoint_line.len()
+    );
+    println!(
+        "worst-case conversation_rollup line: {} bytes",
+        conversation_line.len()
+    );
+    assert!(
+        endpoint_line.len() < LIMIT,
+        "endpoint_rollup is {} bytes",
+        endpoint_line.len()
+    );
+    assert!(
+        conversation_line.len() < LIMIT,
+        "conversation_rollup is {} bytes",
+        conversation_line.len()
+    );
 }

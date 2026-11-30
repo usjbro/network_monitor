@@ -1,6 +1,8 @@
 use crate::flow::{ConversationSnapshot, EndpointSnapshot, FlowKey, FlowTable};
 use crate::rollup::{Bounds, Traffic};
-use crate::tcp_samples::{flag, mark, relative_seq, LabelKind, RingView, TcpSample, TcpSampleStore};
+use crate::tcp_samples::{
+    flag, mark, relative_seq, LabelKind, RingView, TcpSample, TcpSampleStore,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
@@ -93,7 +95,11 @@ pub struct ConversationJson {
 impl EndpointJson {
     /// The one conversion from a snapshot row to its wire shape; process
     /// attribution is decided by the caller, outside the flow lock.
-    pub fn from_snapshot(snapshot: EndpointSnapshot, process_name: String, pid: u32) -> EndpointJson {
+    pub fn from_snapshot(
+        snapshot: EndpointSnapshot,
+        process_name: String,
+        pid: u32,
+    ) -> EndpointJson {
         EndpointJson {
             host: snapshot.host,
             history_complete: snapshot.history_complete,
@@ -116,7 +122,11 @@ impl EndpointJson {
 
 impl ConversationJson {
     /// See `EndpointJson::from_snapshot`.
-    pub fn from_snapshot(snapshot: ConversationSnapshot, process_name: String, pid: u32) -> ConversationJson {
+    pub fn from_snapshot(
+        snapshot: ConversationSnapshot,
+        process_name: String,
+        pid: u32,
+    ) -> ConversationJson {
         ConversationJson {
             local_addr: snapshot.local_addr,
             remote_addr: snapshot.remote_addr,
@@ -1009,7 +1019,9 @@ impl TryFrom<RawTcpSamplesRequest> for TcpSamplesRequest {
         if id.len() != 32 || !id.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return Err("requestId must be 32 lowercase hex characters");
         }
-        if raw.connection_id.is_empty() || raw.connection_id.len() > TCP_SAMPLES_MAX_CONNECTION_ID_BYTES {
+        if raw.connection_id.is_empty()
+            || raw.connection_id.len() > TCP_SAMPLES_MAX_CONNECTION_ID_BYTES
+        {
             return Err("connectionId must be 1 to 384 bytes");
         }
         Ok(TcpSamplesRequest {
@@ -1073,7 +1085,8 @@ impl TryFrom<RawStreamRequest> for StreamRequest {
             return Err("requestId must be 32 lowercase hex characters");
         }
         // Bytes, as the relay counts them, so both sides agree on any input.
-        if raw.connection_id.is_empty() || raw.connection_id.len() > STREAM_MAX_CONNECTION_ID_BYTES {
+        if raw.connection_id.is_empty() || raw.connection_id.len() > STREAM_MAX_CONNECTION_ID_BYTES
+        {
             return Err("connectionId must be 1 to 128 bytes");
         }
         let generation = match raw.generation {
@@ -1114,10 +1127,17 @@ pub fn parse_generation(text: &str) -> Option<(u64, u64)> {
         return None;
     }
     let (epoch, counter) = text.split_once(':')?;
-    if epoch.len() != 16 || !epoch.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if epoch.len() != 16
+        || !epoch
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return None;
     }
-    if counter.is_empty() || !counter.bytes().all(|b| b.is_ascii_digit()) || (counter.len() > 1 && counter.starts_with('0')) {
+    if counter.is_empty()
+        || !counter.bytes().all(|b| b.is_ascii_digit())
+        || (counter.len() > 1 && counter.starts_with('0'))
+    {
         return None;
     }
     Some((u64::from_str_radix(epoch, 16).ok()?, counter.parse().ok()?))
@@ -1319,7 +1339,10 @@ pub fn tcp_samples_reply(request: &TcpSamplesRequest, view: Option<RingView>) ->
     let Some(view) = view else { return reply };
     let generation = render_generation(view.generation);
     reply.found = true;
-    reply.stale = request.generation.as_ref().is_some_and(|asked| *asked != generation);
+    reply.stale = request
+        .generation
+        .as_ref()
+        .is_some_and(|asked| *asked != generation);
     reply.generation = Some(generation);
     if reply.stale {
         return reply;
@@ -1331,13 +1354,26 @@ pub fn tcp_samples_reply(request: &TcpSamplesRequest, view: Option<RingView>) ->
         first_index: view.head_start_index,
         columns: sample_columns(&view.head, view.seq_base),
     });
-    let labels = view.labels.iter().map(|l| (l.index, label_kind_name(l.kind), l.text().to_string())).collect();
+    let labels = view
+        .labels
+        .iter()
+        .map(|l| (l.index, label_kind_name(l.kind), l.text().to_string()))
+        .collect();
     let next_index = view.start_index + view.samples.len() as u64;
     reply.page = Some(TcpSamplesPageJson {
         handshake_seen: view.handshake_seen,
-        window_scale: view.window_scale.map(|(local, remote)| WindowScaleJson { local, remote }),
-        seq_base: SeqBaseJson { outbound: out_base, inbound: in_base },
-        relative_to: if view.relative_to_isn { "isn" } else { "firstSeen" },
+        window_scale: view
+            .window_scale
+            .map(|(local, remote)| WindowScaleJson { local, remote }),
+        seq_base: SeqBaseJson {
+            outbound: out_base,
+            inbound: in_base,
+        },
+        relative_to: if view.relative_to_isn {
+            "isn"
+        } else {
+            "firstSeen"
+        },
         first_index: view.first_index,
         next_index,
         more: next_index < view.next_index,
@@ -1368,9 +1404,17 @@ fn sample_columns(samples: &[TcpSample], (out_base, in_base): (u32, u32)) -> Tcp
         let t = s.t_us.min(MAX_EXACT_JSON_UINT as u64) as i64;
         columns.t_us.push(previous.map_or(t, |p| t - p));
         previous = Some(t);
-        let (own, other) = if s.mark & mark::OUTBOUND != 0 { (out_base, in_base) } else { (in_base, out_base) };
+        let (own, other) = if s.mark & mark::OUTBOUND != 0 {
+            (out_base, in_base)
+        } else {
+            (in_base, out_base)
+        };
         columns.seq.push(relative_seq(s.seq, own));
-        columns.ack.push(if s.flags & flag::ACK != 0 { relative_seq(s.ack, other) } else { 0 });
+        columns.ack.push(if s.flags & flag::ACK != 0 {
+            relative_seq(s.ack, other)
+        } else {
+            0
+        });
         columns.win.push(s.win);
         columns.len.push(s.len);
         columns.flags.push(s.flags);
@@ -1383,7 +1427,9 @@ fn sample_columns(samples: &[TcpSample], (out_base, in_base): (u32, u32)) -> Tcp
 /// The encoded line, or `None` when it would exceed `max_line_bytes` (a
 /// bug by plan A1; the caller writes nothing and the relay times out).
 pub fn encode_tcp_samples_reply(reply: TcpSamplesJson, max_line_bytes: usize) -> Option<String> {
-    let line = encode_event(&AgentEvent::TcpSamples { reply: Box::new(reply) });
+    let line = encode_event(&AgentEvent::TcpSamples {
+        reply: Box::new(reply),
+    });
     if line.len() > max_line_bytes {
         eprintln!("capture-agent: tcp_samples reply of {} bytes exceeds the {max_line_bytes}-byte ceiling; not sent", line.len());
         return None;
@@ -1399,10 +1445,11 @@ pub fn answer_tcp_samples(
     max_line_bytes: usize,
 ) -> Option<String> {
     let view = FlowKey::from_connection_id(&request.connection_id).and_then(|key| {
-        flow_table
-            .lock()
-            .unwrap()
-            .tcp_sample_view(&key, request.from_index, TCP_SAMPLES_MAX_PER_REPLY)
+        flow_table.lock().unwrap().tcp_sample_view(
+            &key,
+            request.from_index,
+            TCP_SAMPLES_MAX_PER_REPLY,
+        )
     });
     encode_tcp_samples_reply(tcp_samples_reply(request, view), max_line_bytes)
 }
@@ -2175,7 +2222,12 @@ mod tests {
             },
         };
         let line = encode_event(&event);
-        assert!(line.contains("\"tcpSampleRings\":3,\"tcpSampleRingBytes\":405000,\"tcpSampleRingsRecycled\":11"), "{line}");
+        assert!(
+            line.contains(
+                "\"tcpSampleRings\":3,\"tcpSampleRingBytes\":405000,\"tcpSampleRingsRecycled\":11"
+            ),
+            "{line}"
+        );
         assert!(line.ends_with('\n'));
         assert!(line.contains("\"type\":\"capture_stats\""));
         assert!(line.contains("\"received\":1000"));
@@ -2226,12 +2278,25 @@ mod tests {
             unkeyed: 0,
             since_ms,
             horizon_ms,
-            totals: Traffic { rx_bytes: 9, tx_bytes: 9, rx_packets: 9, tx_packets: 9 },
-            evicted: Traffic { rx_bytes: 1, tx_bytes: 1, rx_packets: 1, tx_packets: 1 },
+            totals: Traffic {
+                rx_bytes: 9,
+                tx_bytes: 9,
+                rx_packets: 9,
+                tx_packets: 9,
+            },
+            evicted: Traffic {
+                rx_bytes: 1,
+                tx_bytes: 1,
+                rx_packets: 1,
+                tx_packets: 1,
+            },
         }
     }
 
-    fn sample_endpoint(ja3_label: Option<&'static str>, observed_name: Option<String>) -> crate::flow::EndpointSnapshot {
+    fn sample_endpoint(
+        ja3_label: Option<&'static str>,
+        observed_name: Option<String>,
+    ) -> crate::flow::EndpointSnapshot {
         crate::flow::EndpointSnapshot {
             host: "93.184.216.34".to_string(),
             rx_bytes_total: 4096,
@@ -2329,12 +2394,19 @@ mod tests {
             history_complete: false,
         };
         let event = AgentEvent::ConversationRollup {
-            conversations: vec![ConversationJson::from_snapshot(snapshot, "unknown".to_string(), 0)],
+            conversations: vec![ConversationJson::from_snapshot(
+                snapshot,
+                "unknown".to_string(),
+                0,
+            )],
             bounds: sample_bounds(Some(1200), None).into(),
         };
         let line = encode_event(&event);
         // Counters above 2^53 are emitted as written, not rounded.
-        assert!(line.contains("\"rxBytesTotal\":18446744073709551615"), "{line}");
+        assert!(
+            line.contains("\"rxBytesTotal\":18446744073709551615"),
+            "{line}"
+        );
         let parsed: Value = serde_json::from_str(line.trim_end()).unwrap();
         assert_eq!(parsed["type"], "conversation_rollup");
         assert_eq!(
@@ -2449,8 +2521,12 @@ mod tcp_samples_tests {
     }
 
     fn request(extra: Value) -> Value {
-        let mut message = json!({ "type": "get_tcp_samples", "requestId": RID, "connectionId": CID });
-        message.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let mut message =
+            json!({ "type": "get_tcp_samples", "requestId": RID, "connectionId": CID });
+        message
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
         message
     }
 
@@ -2465,29 +2541,71 @@ mod tcp_samples_tests {
                 from_index: 0,
             })
         );
-        let full = decode(request(json!({ "generation": "00000000feedbeef:7", "fromIndex": 9, "extra": 1 }))).unwrap();
-        assert_eq!((full.generation.as_deref(), full.from_index), (Some("00000000feedbeef:7"), 9));
+        let full = decode(request(
+            json!({ "generation": "00000000feedbeef:7", "fromIndex": 9, "extra": 1 }),
+        ))
+        .unwrap();
+        assert_eq!(
+            (full.generation.as_deref(), full.from_index),
+            (Some("00000000feedbeef:7"), 9)
+        );
     }
 
     #[test]
     fn request_id_must_be_exactly_32_lowercase_hex() {
-        assert!(decode(request(json!({ "requestId": &RID[..31] }))).is_none(), "31");
+        assert!(
+            decode(request(json!({ "requestId": &RID[..31] }))).is_none(),
+            "31"
+        );
         assert!(decode(request(json!({ "requestId": RID }))).is_some(), "32");
-        assert!(decode(request(json!({ "requestId": format!("{RID}0") }))).is_none(), "33");
-        assert!(decode(request(json!({ "requestId": RID.to_uppercase() }))).is_none(), "upper");
-        assert!(decode(request(json!({ "requestId": format!("{}g", &RID[..31]) }))).is_none(), "non-hex");
-        assert!(decode(request(json!({ "requestId": 5 }))).is_none(), "number");
+        assert!(
+            decode(request(json!({ "requestId": format!("{RID}0") }))).is_none(),
+            "33"
+        );
+        assert!(
+            decode(request(json!({ "requestId": RID.to_uppercase() }))).is_none(),
+            "upper"
+        );
+        assert!(
+            decode(request(json!({ "requestId": format!("{}g", &RID[..31]) }))).is_none(),
+            "non-hex"
+        );
+        assert!(
+            decode(request(json!({ "requestId": 5 }))).is_none(),
+            "number"
+        );
     }
 
     #[test]
     fn connection_id_must_be_1_to_384_bytes() {
-        assert!(decode(request(json!({ "connectionId": "" }))).is_none(), "empty");
-        assert!(decode(request(json!({ "connectionId": "x" }))).is_some(), "1");
+        assert!(
+            decode(request(json!({ "connectionId": "" }))).is_none(),
+            "empty"
+        );
+        assert!(
+            decode(request(json!({ "connectionId": "x" }))).is_some(),
+            "1"
+        );
         // Multi-byte UTF-8: 128 three-byte characters are 384 bytes.
-        assert!(decode(request(json!({ "connectionId": "€".repeat(128) }))).is_some(), "384");
-        assert!(decode(request(json!({ "connectionId": format!("{}x", "€".repeat(128)) }))).is_none(), "385");
-        assert!(decode(request(json!({ "connectionId": "x".repeat(384) }))).is_some(), "384 ascii");
-        assert!(decode(request(json!({ "connectionId": "x".repeat(385) }))).is_none(), "385 ascii");
+        assert!(
+            decode(request(json!({ "connectionId": "€".repeat(128) }))).is_some(),
+            "384"
+        );
+        assert!(
+            decode(request(
+                json!({ "connectionId": format!("{}x", "€".repeat(128)) })
+            ))
+            .is_none(),
+            "385"
+        );
+        assert!(
+            decode(request(json!({ "connectionId": "x".repeat(384) }))).is_some(),
+            "384 ascii"
+        );
+        assert!(
+            decode(request(json!({ "connectionId": "x".repeat(385) }))).is_none(),
+            "385 ascii"
+        );
     }
 
     #[test]
@@ -2501,8 +2619,14 @@ mod tcp_samples_tests {
             let decoded = decode(request(json!({ "generation": generation }))).expect("decodes");
             assert_eq!(decoded.generation.as_deref(), Some(generation.as_str()));
         }
-        assert!(decode(request(json!({ "fromIndex": -1 }))).is_none(), "negative fromIndex");
-        assert!(decode(request(json!({ "fromIndex": 1.5 }))).is_none(), "fractional fromIndex");
+        assert!(
+            decode(request(json!({ "fromIndex": -1 }))).is_none(),
+            "negative fromIndex"
+        );
+        assert!(
+            decode(request(json!({ "fromIndex": 1.5 }))).is_none(),
+            "fractional fromIndex"
+        );
     }
 
     fn sample(t_us: u64, outbound: bool, seq: u32, ack: u32) -> TcpSample {
@@ -2549,11 +2673,32 @@ mod tcp_samples_tests {
 
     fn decode_columns(reply: &Value, s: &Value) -> Vec<TcpSample> {
         let col = |name: &str| -> Vec<i128> {
-            s[name].as_array().unwrap().iter().map(|v| v.as_i64().map(i128::from).or(v.as_u64().map(i128::from)).unwrap()).collect()
+            s[name]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| {
+                    v.as_i64()
+                        .map(i128::from)
+                        .or(v.as_u64().map(i128::from))
+                        .unwrap()
+                })
+                .collect()
         };
-        let (out_base, in_base) = (reply["seqBase"]["outbound"].as_u64().unwrap() as u32, reply["seqBase"]["inbound"].as_u64().unwrap() as u32);
-        let (t, seq, ack, win, len, flags, marks, rtt) =
-            (col("tUs"), col("seq"), col("ack"), col("win"), col("len"), col("flags"), col("mark"), col("rttUs"));
+        let (out_base, in_base) = (
+            reply["seqBase"]["outbound"].as_u64().unwrap() as u32,
+            reply["seqBase"]["inbound"].as_u64().unwrap() as u32,
+        );
+        let (t, seq, ack, win, len, flags, marks, rtt) = (
+            col("tUs"),
+            col("seq"),
+            col("ack"),
+            col("win"),
+            col("len"),
+            col("flags"),
+            col("mark"),
+            col("rttUs"),
+        );
         let mut at: i128 = 0;
         (0..t.len())
             .map(|i| {
@@ -2563,9 +2708,17 @@ mod tcp_samples_tests {
                 out.mark = marks[i] as u8;
                 out.flags = flags[i] as u8;
                 let outbound = out.mark & mark::OUTBOUND != 0;
-                let (own, other) = if outbound { (out_base, in_base) } else { (in_base, out_base) };
+                let (own, other) = if outbound {
+                    (out_base, in_base)
+                } else {
+                    (in_base, out_base)
+                };
                 out.seq = (seq[i] as u32).wrapping_add(own);
-                out.ack = if out.flags & flag::ACK != 0 { (ack[i] as u32).wrapping_add(other) } else { 0 };
+                out.ack = if out.flags & flag::ACK != 0 {
+                    (ack[i] as u32).wrapping_add(other)
+                } else {
+                    0
+                };
                 out.win = win[i] as u32;
                 out.len = len[i] as u16;
                 out.rtt_us = rtt[i] as u32;
@@ -2580,28 +2733,61 @@ mod tcp_samples_tests {
 
     #[test]
     fn type_is_the_first_key_and_request_id_the_second() {
-        for view in [None, Some(ring_view(0, 1, vec![sample(5, true, 1000, 5000)]))] {
+        for view in [
+            None,
+            Some(ring_view(0, 1, vec![sample(5, true, 1000, 5000)])),
+        ] {
             let line = encode(tcp_samples_reply(&req(None, 0), view));
-            assert!(line.starts_with(&format!("{{\"type\":\"tcp_samples\",\"requestId\":\"{RID}\",")), "{line}");
+            assert!(
+                line.starts_with(&format!(
+                    "{{\"type\":\"tcp_samples\",\"requestId\":\"{RID}\","
+                )),
+                "{line}"
+            );
             assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'));
         }
     }
 
     #[test]
     fn found_reply_carries_the_page_and_spec_fields() {
-        let view = ring_view(10, 13, vec![sample(1_000_000, true, 1000, 5000), sample(1_000_100, false, 5001, 1449), sample(1_000_050, true, 1449, 5002)]);
-        let reply: Value = serde_json::from_str(&encode(tcp_samples_reply(&req(Some("00000000feedbeef:3"), 10), Some(view)))).unwrap();
+        let view = ring_view(
+            10,
+            13,
+            vec![
+                sample(1_000_000, true, 1000, 5000),
+                sample(1_000_100, false, 5001, 1449),
+                sample(1_000_050, true, 1449, 5002),
+            ],
+        );
+        let reply: Value = serde_json::from_str(&encode(tcp_samples_reply(
+            &req(Some("00000000feedbeef:3"), 10),
+            Some(view),
+        )))
+        .unwrap();
         assert_eq!(reply["found"], true);
         assert_eq!(reply["stale"], false);
         assert_eq!(reply["connectionId"], CID);
         assert_eq!(reply["generation"], "00000000feedbeef:3");
         assert_eq!(reply["handshakeSeen"], true);
         assert_eq!(reply["windowScale"], json!({ "local": 7, "remote": 8 }));
-        assert_eq!(reply["seqBase"], json!({ "outbound": 1000, "inbound": 5000 }));
+        assert_eq!(
+            reply["seqBase"],
+            json!({ "outbound": 1000, "inbound": 5000 })
+        );
         assert_eq!(reply["relativeTo"], "isn");
-        assert_eq!((reply["firstIndex"].as_u64(), reply["nextIndex"].as_u64()), (Some(10), Some(13)));
-        assert_eq!((reply["more"].as_bool(), reply["droppedOlder"].as_u64()), (Some(false), Some(0)));
-        assert_eq!(reply["samples"]["tUs"], json!([1_000_000, 100, -50]), "signed deltas");
+        assert_eq!(
+            (reply["firstIndex"].as_u64(), reply["nextIndex"].as_u64()),
+            (Some(10), Some(13))
+        );
+        assert_eq!(
+            (reply["more"].as_bool(), reply["droppedOlder"].as_u64()),
+            (Some(false), Some(0))
+        );
+        assert_eq!(
+            reply["samples"]["tUs"],
+            json!([1_000_000, 100, -50]),
+            "signed deltas"
+        );
         assert_eq!(reply["samples"]["seq"], json!([0, 1, 449]));
         assert_eq!(reply["samples"]["ack"], json!([0, 449, 2]));
         assert!(reply.get("handshakeRttUs").is_none() && reply.get("busy").is_none());
@@ -2612,17 +2798,28 @@ mod tcp_samples_tests {
         let mut view = ring_view(0, 0, vec![]);
         view.window_scale = None;
         view.relative_to_isn = false;
-        let reply: Value = serde_json::from_str(&encode(tcp_samples_reply(&req(None, 0), Some(view)))).unwrap();
+        let reply: Value =
+            serde_json::from_str(&encode(tcp_samples_reply(&req(None, 0), Some(view)))).unwrap();
         assert_eq!(reply["windowScale"], Value::Null);
         assert_eq!(reply["relativeTo"], "firstSeen");
     }
 
     #[test]
     fn absent_cases_carry_no_samples() {
-        let not_found: Value = serde_json::from_str(&encode(tcp_samples_reply(&req(None, 0), None))).unwrap();
-        assert_eq!(not_found, json!({ "type": "tcp_samples", "requestId": RID, "connectionId": CID, "found": false, "stale": false }));
+        let not_found: Value =
+            serde_json::from_str(&encode(tcp_samples_reply(&req(None, 0), None))).unwrap();
+        assert_eq!(
+            not_found,
+            json!({ "type": "tcp_samples", "requestId": RID, "connectionId": CID, "found": false, "stale": false })
+        );
 
-        for generation in ["00000000feedbeef:4", "00000000FEEDBEEF:3", "feedbeef:3", "00000000feedbeef:03", "x"] {
+        for generation in [
+            "00000000feedbeef:4",
+            "00000000FEEDBEEF:3",
+            "feedbeef:3",
+            "00000000feedbeef:03",
+            "x",
+        ] {
             let stale: Value = serde_json::from_str(&encode(tcp_samples_reply(
                 &req(Some(generation), 0),
                 Some(ring_view(0, 1, vec![sample(1, true, 1000, 0)])),
@@ -2641,20 +2838,40 @@ mod tcp_samples_tests {
         let odd = "Tcp-\u{2028}\"\\<x>\u{0}€";
         let mut request = req(None, 0);
         request.connection_id = odd.into();
-        let reply: Value = serde_json::from_str(&encode(tcp_samples_reply(&request, None))).unwrap();
+        let reply: Value =
+            serde_json::from_str(&encode(tcp_samples_reply(&request, None))).unwrap();
         assert_eq!(reply["connectionId"].as_str(), Some(odd));
     }
 
     #[test]
     fn paging_fields_follow_plan_a1() {
         // fromIndex before firstIndex: overwritten history is counted.
-        let reply: Value = serde_json::from_str(&encode(tcp_samples_reply(&req(None, 4), Some(ring_view(10, 20, vec![sample(1, true, 1000, 0); 3]))))).unwrap();
-        assert_eq!((reply["nextIndex"].as_u64(), reply["more"].as_bool(), reply["droppedOlder"].as_u64()), (Some(13), Some(true), Some(6)));
+        let reply: Value = serde_json::from_str(&encode(tcp_samples_reply(
+            &req(None, 4),
+            Some(ring_view(10, 20, vec![sample(1, true, 1000, 0); 3])),
+        )))
+        .unwrap();
+        assert_eq!(
+            (
+                reply["nextIndex"].as_u64(),
+                reply["more"].as_bool(),
+                reply["droppedOlder"].as_u64()
+            ),
+            (Some(13), Some(true), Some(6))
+        );
         // fromIndex past the write index: empty, not more, nextIndex = write index.
         let mut past = ring_view(10, 20, vec![]);
         past.start_index = 20;
-        let reply: Value = serde_json::from_str(&encode(tcp_samples_reply(&req(None, 99), Some(past)))).unwrap();
-        assert_eq!((reply["nextIndex"].as_u64(), reply["more"].as_bool(), reply["droppedOlder"].as_u64()), (Some(20), Some(false), Some(0)));
+        let reply: Value =
+            serde_json::from_str(&encode(tcp_samples_reply(&req(None, 99), Some(past)))).unwrap();
+        assert_eq!(
+            (
+                reply["nextIndex"].as_u64(),
+                reply["more"].as_bool(),
+                reply["droppedOlder"].as_u64()
+            ),
+            (Some(20), Some(false), Some(0))
+        );
         assert_eq!(reply["samples"]["tUs"], json!([]));
     }
 
@@ -2667,7 +2884,11 @@ mod tcp_samples_tests {
         let samples: Vec<TcpSample> = (0..TCP_SAMPLES_MAX_PER_REPLY)
             .map(|i| {
                 let mut s = TcpSample::default();
-                s.t_us = match i % 3 { 0 => 0, 1 => u64::MAX, _ => cap - 1 };
+                s.t_us = match i % 3 {
+                    0 => 0,
+                    1 => u64::MAX,
+                    _ => cap - 1,
+                };
                 s.mark = 255;
                 s.flags = 255;
                 s.seq = 999; // outbound base 1000: relative u32::MAX
@@ -2680,11 +2901,21 @@ mod tcp_samples_tests {
             .collect();
         let mut view = ring_view(u64::MAX - 10_000, u64::MAX - 1, samples.clone());
         view.generation = (u64::MAX, u64::MAX);
-        let mut request = req(Some(&render_generation((u64::MAX, u64::MAX))), u64::MAX - 10_000);
+        let mut request = req(
+            Some(&render_generation((u64::MAX, u64::MAX))),
+            u64::MAX - 10_000,
+        );
         request.connection_id = "\u{0}".repeat(TCP_SAMPLES_MAX_CONNECTION_ID_BYTES);
-        let line = encode_tcp_samples_reply(tcp_samples_reply(&request, Some(view)), TCP_SAMPLES_MAX_LINE_BYTES)
-            .expect("a full page at every maximum fits the ceiling");
-        assert!(line.len() <= TCP_SAMPLES_MAX_LINE_BYTES, "{} bytes", line.len());
+        let line = encode_tcp_samples_reply(
+            tcp_samples_reply(&request, Some(view)),
+            TCP_SAMPLES_MAX_LINE_BYTES,
+        )
+        .expect("a full page at every maximum fits the ceiling");
+        assert!(
+            line.len() <= TCP_SAMPLES_MAX_LINE_BYTES,
+            "{} bytes",
+            line.len()
+        );
 
         let reply: Value = serde_json::from_str(&line).unwrap();
         let expected: Vec<TcpSample> = samples
@@ -2705,8 +2936,17 @@ mod tcp_samples_tests {
     fn a_line_over_the_ceiling_is_not_returned() {
         let view = ring_view(0, 2, vec![sample(1, true, 1000, 0); 2]);
         let line = encode(tcp_samples_reply(&req(None, 0), Some(view.clone())));
-        assert_eq!(encode_tcp_samples_reply(tcp_samples_reply(&req(None, 0), Some(view.clone())), line.len()), Some(line.clone()));
-        assert_eq!(encode_tcp_samples_reply(tcp_samples_reply(&req(None, 0), Some(view)), line.len() - 1), None);
+        assert_eq!(
+            encode_tcp_samples_reply(
+                tcp_samples_reply(&req(None, 0), Some(view.clone())),
+                line.len()
+            ),
+            Some(line.clone())
+        );
+        assert_eq!(
+            encode_tcp_samples_reply(tcp_samples_reply(&req(None, 0), Some(view)), line.len() - 1),
+            None
+        );
     }
 
     // ---- KAN-130 Task 2: head and labels ----
@@ -2718,7 +2958,8 @@ mod tcp_samples_tests {
     #[test]
     fn a_page_without_a_head_has_no_head_key_and_an_empty_label_list() {
         let view = ring_view(0, 2, vec![sample(1, true, 1000, 0); 2]);
-        let reply: Value = serde_json::from_str(&encode(tcp_samples_reply(&req(None, 0), Some(view)))).unwrap();
+        let reply: Value =
+            serde_json::from_str(&encode(tcp_samples_reply(&req(None, 0), Some(view)))).unwrap();
         assert!(reply.get("head").is_none(), "{reply}");
         assert_eq!(reply["labels"], json!([]));
     }
@@ -2728,11 +2969,22 @@ mod tcp_samples_tests {
         let mut view = ring_view(5000, 9000, vec![sample(900, true, 1500, 5100)]);
         view.start_index = 5000;
         view.head_start_index = 2;
-        view.head = vec![sample(100, true, 1001, 5001), sample(130, false, 5001, 1002)];
-        let reply: Value = serde_json::from_str(&encode(tcp_samples_reply(&req(None, 2), Some(view.clone())))).unwrap();
+        view.head = vec![
+            sample(100, true, 1001, 5001),
+            sample(130, false, 5001, 1002),
+        ];
+        let reply: Value = serde_json::from_str(&encode(tcp_samples_reply(
+            &req(None, 2),
+            Some(view.clone()),
+        )))
+        .unwrap();
         assert_eq!(reply["head"]["firstIndex"], json!(2));
         assert_eq!(reply["head"]["tUs"], json!([100, 30]));
-        assert_eq!(reply["head"]["seq"], json!([1, 1]), "relative to each sender's base");
+        assert_eq!(
+            reply["head"]["seq"],
+            json!([1, 1]),
+            "relative to each sender's base"
+        );
         assert_eq!(decode_columns(&reply, &reply["head"]), view.head);
         assert_eq!(decode_samples(&reply), view.samples, "samples unchanged");
     }
@@ -2741,12 +2993,17 @@ mod tcp_samples_tests {
     fn labels_are_index_kind_text_triples_in_order() {
         let mut view = ring_view(0, 6, vec![sample(1, true, 1000, 0); 6]);
         view.labels = vec![
-            label(1, LabelKind::TlsClientHello, "ClientHello (SNI: example.com)"),
+            label(
+                1,
+                LabelKind::TlsClientHello,
+                "ClientHello (SNI: example.com)",
+            ),
             label(2, LabelKind::TlsServerHello, "ServerHello"),
             label(4, LabelKind::HttpRequest, "HTTP GET /x"),
             label(5, LabelKind::HttpResponse, "HTTP 200 OK"),
         ];
-        let reply: Value = serde_json::from_str(&encode(tcp_samples_reply(&req(None, 0), Some(view)))).unwrap();
+        let reply: Value =
+            serde_json::from_str(&encode(tcp_samples_reply(&req(None, 0), Some(view)))).unwrap();
         assert_eq!(
             reply["labels"],
             json!([
@@ -2760,10 +3017,13 @@ mod tcp_samples_tests {
 
     #[test]
     fn a_stale_or_missing_ring_carries_no_head_or_labels() {
-        let reply: Value = serde_json::from_str(&encode(tcp_samples_reply(&req(None, 0), None))).unwrap();
+        let reply: Value =
+            serde_json::from_str(&encode(tcp_samples_reply(&req(None, 0), None))).unwrap();
         assert!(reply.get("labels").is_none() && reply.get("head").is_none());
         let view = ring_view(0, 1, vec![sample(1, true, 1000, 0)]);
-        let stale: Value = serde_json::from_str(&encode(tcp_samples_reply(&req(Some("0:0"), 0), Some(view)))).unwrap();
+        let stale: Value =
+            serde_json::from_str(&encode(tcp_samples_reply(&req(Some("0:0"), 0), Some(view))))
+                .unwrap();
         assert!(stale.get("labels").is_none() && stale.get("head").is_none());
     }
 
@@ -2775,7 +3035,11 @@ mod tcp_samples_tests {
         let cap = (1u64 << 53) - 1;
         let maxed = |i: usize| {
             let mut s = TcpSample::default();
-            s.t_us = match i % 3 { 0 => 0, 1 => u64::MAX, _ => cap - 1 };
+            s.t_us = match i % 3 {
+                0 => 0,
+                1 => u64::MAX,
+                _ => cap - 1,
+            };
             s.mark = 255;
             s.flags = 255;
             s.seq = 999;
@@ -2785,7 +3049,11 @@ mod tcp_samples_tests {
             s.rtt_us = u32::MAX;
             s
         };
-        let mut view = ring_view(u64::MAX - 10_000, u64::MAX - 1, (0..TCP_SAMPLES_MAX_PER_REPLY).map(maxed).collect());
+        let mut view = ring_view(
+            u64::MAX - 10_000,
+            u64::MAX - 1,
+            (0..TCP_SAMPLES_MAX_PER_REPLY).map(maxed).collect(),
+        );
         view.generation = (u64::MAX, u64::MAX);
         view.head_start_index = u64::MAX;
         view.head = (0..HEAD_SAMPLES).map(maxed).collect();
@@ -2793,14 +3061,26 @@ mod tcp_samples_tests {
         view.labels = (0..MAX_LABELS_PER_RING as u64)
             .map(|i| label(u64::MAX - i, LabelKind::TlsClientHello, &text))
             .collect();
-        assert!(view.labels.iter().all(|l| l.text().len() == LABEL_TEXT_BYTES));
-        let mut request = req(Some(&render_generation((u64::MAX, u64::MAX))), u64::MAX - 10_000);
+        assert!(view
+            .labels
+            .iter()
+            .all(|l| l.text().len() == LABEL_TEXT_BYTES));
+        let mut request = req(
+            Some(&render_generation((u64::MAX, u64::MAX))),
+            u64::MAX - 10_000,
+        );
         request.connection_id = "\u{0}".repeat(TCP_SAMPLES_MAX_CONNECTION_ID_BYTES);
-        let line = encode_tcp_samples_reply(tcp_samples_reply(&request, Some(view)), TCP_SAMPLES_MAX_LINE_BYTES)
-            .expect("a maximal page, head and label set fits the ceiling");
+        let line = encode_tcp_samples_reply(
+            tcp_samples_reply(&request, Some(view)),
+            TCP_SAMPLES_MAX_LINE_BYTES,
+        )
+        .expect("a maximal page, head and label set fits the ceiling");
         assert!(line.len() <= TCP_SAMPLES_MAX_LINE_BYTES);
         let reply: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(reply["labels"].as_array().unwrap().len(), MAX_LABELS_PER_RING);
+        assert_eq!(
+            reply["labels"].as_array().unwrap().len(),
+            MAX_LABELS_PER_RING
+        );
         assert_eq!(reply["head"]["tUs"].as_array().unwrap().len(), HEAD_SAMPLES);
     }
 }
@@ -2856,20 +3136,37 @@ mod stream_tests {
 
     #[test]
     fn get_stream_reads_a_bad_relay_port_as_none_rather_than_ignoring_the_request() {
-        for port in [json!(null), json!("3000"), json!(-1), json!(0), json!(65536), json!(3000.5), json!([3000])] {
-            let r = stream_request(&get_stream(json!({ "relayPort": port }))).unwrap_or_else(|| panic!("{port} dropped"));
+        for port in [
+            json!(null),
+            json!("3000"),
+            json!(-1),
+            json!(0),
+            json!(65536),
+            json!(3000.5),
+            json!([3000]),
+        ] {
+            let r = stream_request(&get_stream(json!({ "relayPort": port })))
+                .unwrap_or_else(|| panic!("{port} dropped"));
             assert_eq!(r.relay_port, None, "{port}");
         }
         let mut missing = get_stream(json!({}));
         missing.as_object_mut().unwrap().remove("relayPort");
         assert_eq!(stream_request(&missing).unwrap().relay_port, None);
-        assert_eq!(stream_request(&get_stream(json!({ "relayPort": 65535 }))).unwrap().relay_port, Some(65535));
+        assert_eq!(
+            stream_request(&get_stream(json!({ "relayPort": 65535 })))
+                .unwrap()
+                .relay_port,
+            Some(65535)
+        );
     }
 
     #[test]
     fn get_stream_outside_its_limits_is_ignored() {
         let long = format!("Tcp-{}", "1".repeat(STREAM_MAX_CONNECTION_ID_BYTES - 3));
-        assert!(stream_request(&get_stream(json!({ "connectionId": long[..STREAM_MAX_CONNECTION_ID_BYTES].to_string() }))).is_some());
+        assert!(stream_request(&get_stream(
+            json!({ "connectionId": long[..STREAM_MAX_CONNECTION_ID_BYTES].to_string() })
+        ))
+        .is_some());
         for bad in [
             json!({ "requestId": "0123456789ABCDEF0123456789abcdef" }),
             json!({ "requestId": "0123" }),
@@ -2889,7 +3186,10 @@ mod stream_tests {
             json!({ "generation": "4be1a07c9d22f310" }),
             json!({ "generation": 17 }),
         ] {
-            assert!(stream_request(&get_stream(bad.clone())).is_none(), "{bad} decoded");
+            assert!(
+                stream_request(&get_stream(bad.clone())).is_none(),
+                "{bad} decoded"
+            );
         }
     }
 
@@ -2917,8 +3217,16 @@ mod stream_tests {
             client_is_local: Some(true),
             directions: StreamDirectionsJson {
                 client_to_server: StreamPageJson {
-                    gaps: vec![StreamGapJson { at: 9, missing: 4, reason: "snaplen_likely" }],
-                    redacted_ranges: vec![StreamMaskJson { start: 1, len: 2, reason: "credential" }],
+                    gaps: vec![StreamGapJson {
+                        at: 9,
+                        missing: 4,
+                        reason: "snaplen_likely",
+                    }],
+                    redacted_ranges: vec![StreamMaskJson {
+                        start: 1,
+                        len: 2,
+                        reason: "credential",
+                    }],
                     data_base64: "QUI=",
                     stopped_reason: Some("store_cap"),
                     ..StreamPageJson::empty()
@@ -2927,8 +3235,21 @@ mod stream_tests {
             },
             turns_from: 0,
             turns_next: None,
-            last_turn: Some(StreamLastTurnJson { index: 0, turn: StreamTurnJson { dir: "c2s", start: 0, len: 2, first_seen_ms: 5 } }),
-            turns: vec![StreamTurnJson { dir: "c2s", start: 0, len: 2, first_seen_ms: 5 }],
+            last_turn: Some(StreamLastTurnJson {
+                index: 0,
+                turn: StreamTurnJson {
+                    dir: "c2s",
+                    start: 0,
+                    len: 2,
+                    first_seen_ms: 5,
+                },
+            }),
+            turns: vec![StreamTurnJson {
+                dir: "c2s",
+                start: 0,
+                len: 2,
+                first_seen_ms: 5,
+            }],
             busy: None,
             unavailable: None,
         };
@@ -2936,16 +3257,30 @@ mod stream_tests {
         assert_eq!(v["type"], "stream_data");
         assert_eq!(v["requestId"], SID);
         assert_eq!(v["clientIsLocal"], true);
-        assert_eq!(v["lastTurn"], json!({ "index": 0, "dir": "c2s", "start": 0, "len": 2, "firstSeenMs": 5 }));
+        assert_eq!(
+            v["lastTurn"],
+            json!({ "index": 0, "dir": "c2s", "start": 0, "len": 2, "firstSeenMs": 5 })
+        );
         let c2s = &v["directions"]["clientToServer"];
         assert_eq!(c2s["dataBase64"], "QUI=");
         assert_eq!(c2s["stoppedReason"], "store_cap");
-        assert_eq!(c2s["gaps"], json!([{ "at": 9, "missing": 4, "reason": "snaplen_likely" }]));
-        assert_eq!(c2s["redactedRanges"], json!([{ "start": 1, "len": 2, "reason": "credential" }]));
-        for k in ["nextOffset", "storedBytes", "seenBytes", "conflictingOverlapBytes", "tlsFrom"] {
+        assert_eq!(
+            c2s["gaps"],
+            json!([{ "at": 9, "missing": 4, "reason": "snaplen_likely" }])
+        );
+        assert_eq!(
+            c2s["redactedRanges"],
+            json!([{ "start": 1, "len": 2, "reason": "credential" }])
+        );
+        for k in [
+            "nextOffset",
+            "storedBytes",
+            "seenBytes",
+            "conflictingOverlapBytes",
+            "tlsFrom",
+        ] {
             assert!(c2s.get(k).is_some(), "{k}");
         }
         assert!(v.get("busy").is_none() && v.get("unavailable").is_none());
     }
-
 }

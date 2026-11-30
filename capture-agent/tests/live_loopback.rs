@@ -66,7 +66,14 @@ fn captures_real_loopback_traffic_and_emits_matching_wire_events() {
     let bin = env!("CARGO_BIN_EXE_capture-agent");
     let mut child = Command::new(bin)
         .env("AGENT_TOKEN_FILE", auth.token_path())
-        .env("CAPTURE_INTERFACE", if cfg!(target_os = "macos") { "lo0" } else { "lo" })
+        .env(
+            "CAPTURE_INTERFACE",
+            if cfg!(target_os = "macos") {
+                "lo0"
+            } else {
+                "lo"
+            },
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -80,9 +87,22 @@ fn captures_real_loopback_traffic_and_emits_matching_wire_events() {
     // listener — poll/retry with a bounded timeout rather than a fixed
     // sleep, so this isn't a flaky race against however long that happens
     // to take on a given CI runner.
-    let wire_stream = poll_until(Duration::from_secs(15), || TcpStream::connect("127.0.0.1:9990").ok())
-        .unwrap_or_else(|| panic!("{}", diagnostics("agent never opened its TCP listener", &stdout_rx, &stderr_rx)));
-    wire_stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    let wire_stream = poll_until(Duration::from_secs(15), || {
+        TcpStream::connect("127.0.0.1:9990").ok()
+    })
+    .unwrap_or_else(|| {
+        panic!(
+            "{}",
+            diagnostics(
+                "agent never opened its TCP listener",
+                &stdout_rx,
+                &stderr_rx
+            )
+        )
+    });
+    wire_stream
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
     let mut wire_reader = auth.authenticate(wire_stream);
 
     // Real, known traffic on `lo`: a plain TCP listener + one client
@@ -104,8 +124,11 @@ fn captures_real_loopback_traffic_and_emits_matching_wire_events() {
     // protocol_regression.rs's job).
     std::thread::sleep(Duration::from_millis(200));
     {
-        let mut client = TcpStream::connect(("127.0.0.1", traffic_port)).expect("failed to connect to traffic listener");
-        client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut client = TcpStream::connect(("127.0.0.1", traffic_port))
+            .expect("failed to connect to traffic listener");
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
     }
     accept_thread.join().unwrap();
 
@@ -136,7 +159,9 @@ fn captures_real_loopback_traffic_and_emits_matching_wire_events() {
                         let conn = &event["connection"];
                         let local_port = conn.get("localPort").and_then(|v| v.as_u64());
                         let remote_port = conn.get("remotePort").and_then(|v| v.as_u64());
-                        if local_port == Some(traffic_port as u64) || remote_port == Some(traffic_port as u64) {
+                        if local_port == Some(traffic_port as u64)
+                            || remote_port == Some(traffic_port as u64)
+                        {
                             saw_matching_connection_update = true;
                         }
                     }
@@ -145,7 +170,10 @@ fn captures_real_loopback_traffic_and_emits_matching_wire_events() {
                     _ => {}
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
                 continue; // read timeout — just means no data yet, keep polling until the deadline
             }
             Err(e) => panic!("error reading from agent wire socket: {e}"),
@@ -164,7 +192,11 @@ fn captures_real_loopback_traffic_and_emits_matching_wire_events() {
     drop(guard); // explicit for readability — would also run on scope exit
 }
 
-fn diagnostics(message: &str, stdout_rx: &mpsc::Receiver<String>, stderr_rx: &mpsc::Receiver<String>) -> String {
+fn diagnostics(
+    message: &str,
+    stdout_rx: &mpsc::Receiver<String>,
+    stderr_rx: &mpsc::Receiver<String>,
+) -> String {
     // Non-blocking best-effort: the agent is still running (its stdout/
     // stderr pipes won't EOF until it exits), so these channels won't have
     // anything yet in the common case — this is only useful once the
@@ -194,14 +226,24 @@ fn diagnostics(message: &str, stdout_rx: &mpsc::Receiver<String>, stderr_rx: &mp
 #[test]
 #[ignore = "requires CAP_NET_RAW/CAP_NET_ADMIN (or root) to open a live capture on `lo`; same CI step as captures_real_loopback_traffic_and_emits_matching_wire_events"]
 fn a_live_capture_written_to_file_opens_cleanly_afterward() {
-    let capture_path = std::env::temp_dir().join(format!("capture-agent-live-loopback-{}.pcapng", std::process::id()));
+    let capture_path = std::env::temp_dir().join(format!(
+        "capture-agent-live-loopback-{}.pcapng",
+        std::process::id()
+    ));
     let _ = std::fs::remove_file(&capture_path); // a previous failed run may have left one
 
     let auth = agent_auth::AuthFixture::new();
     let bin = env!("CARGO_BIN_EXE_capture-agent");
     let mut child = Command::new(bin)
         .env("AGENT_TOKEN_FILE", auth.token_path())
-        .env("CAPTURE_INTERFACE", if cfg!(target_os = "macos") { "lo0" } else { "lo" })
+        .env(
+            "CAPTURE_INTERFACE",
+            if cfg!(target_os = "macos") {
+                "lo0"
+            } else {
+                "lo"
+            },
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -211,12 +253,27 @@ fn a_live_capture_written_to_file_opens_cleanly_afterward() {
     let stderr_rx = drain_to_string(child.stderr.take().unwrap());
     let guard = AgentGuard(child);
 
-    let wire_stream = poll_until(Duration::from_secs(15), || TcpStream::connect("127.0.0.1:9990").ok())
-        .unwrap_or_else(|| panic!("{}", diagnostics("agent never opened its TCP listener", &stdout_rx, &stderr_rx)));
-    wire_stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    let wire_stream = poll_until(Duration::from_secs(15), || {
+        TcpStream::connect("127.0.0.1:9990").ok()
+    })
+    .unwrap_or_else(|| {
+        panic!(
+            "{}",
+            diagnostics(
+                "agent never opened its TCP listener",
+                &stdout_rx,
+                &stderr_rx
+            )
+        )
+    });
+    wire_stream
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
     // Control messages go back over the same connection, so this needs a
     // second handle: the reader below owns the stream inside a BufReader.
-    let mut control = wire_stream.try_clone().expect("failed to clone wire socket for control writes");
+    let mut control = wire_stream
+        .try_clone()
+        .expect("failed to clone wire socket for control writes");
     let mut wire_reader = auth.authenticate(wire_stream);
 
     writeln!(
@@ -239,8 +296,11 @@ fn a_live_capture_written_to_file_opens_cleanly_afterward() {
     });
     std::thread::sleep(Duration::from_millis(200));
     {
-        let mut client = TcpStream::connect(("127.0.0.1", traffic_port)).expect("failed to connect to traffic listener");
-        client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut client = TcpStream::connect(("127.0.0.1", traffic_port))
+            .expect("failed to connect to traffic listener");
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
     }
     accept_thread.join().unwrap();
 
@@ -272,13 +332,24 @@ fn a_live_capture_written_to_file_opens_cleanly_afterward() {
                     // A rejected start is a hard failure, not something to
                     // time out on — surface the agent's own reason.
                     Some("capture_file_error") => {
-                        capture_file_error =
-                            Some(event.get("message").and_then(|m| m.as_str()).unwrap_or("(no message)").to_string());
+                        capture_file_error = Some(
+                            event
+                                .get("message")
+                                .and_then(|m| m.as_str())
+                                .unwrap_or("(no message)")
+                                .to_string(),
+                        );
                     }
                     Some("capture_file_status") => {
                         let status = &event["status"];
-                        let writing = status.get("writing").and_then(|v| v.as_bool()).unwrap_or(false);
-                        let bytes = status.get("bytesWritten").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let writing = status
+                            .get("writing")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let bytes = status
+                            .get("bytesWritten")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
                         if writing && bytes > 0 {
                             wrote_bytes = true;
                             if !stop_sent {
@@ -287,12 +358,15 @@ fn a_live_capture_written_to_file_opens_cleanly_afterward() {
                                 let token = agent_auth::read_token(&auth.token_path());
                                 let mut peer = TcpStream::connect("127.0.0.1:9990").unwrap();
                                 peer.set_nodelay(true).unwrap();
-                                peer.write_all(b"{\"type\":\"authenticate\",\"token\":\"").unwrap();
+                                peer.write_all(b"{\"type\":\"authenticate\",\"token\":\"")
+                                    .unwrap();
                                 std::thread::sleep(Duration::from_millis(40));
-                                peer.write_all(format!("{}\"}}\n", token.trim()).as_bytes()).unwrap();
+                                peer.write_all(format!("{}\"}}\n", token.trim()).as_bytes())
+                                    .unwrap();
                                 peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                                 let mut peer = std::io::BufReader::new(peer);
-                                let mut ack = String::new();peer.read_line(&mut ack).unwrap();
+                                let mut ack = String::new();
+                                peer.read_line(&mut ack).unwrap();
                                 assert_eq!(ack, "{\"type\":\"authenticated\"}\n");
                                 std::thread::sleep(Duration::from_millis(1200));
                                 writeln!(control, r#"{{"type":"stop_capture_file"}}"#)
@@ -308,7 +382,12 @@ fn a_live_capture_written_to_file_opens_cleanly_afterward() {
                     _ => {}
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue
+            }
             Err(e) => panic!("error reading from agent wire socket: {e}"),
         }
     }
@@ -333,7 +412,8 @@ fn a_live_capture_written_to_file_opens_cleanly_afterward() {
         panic!("{rendered}");
     }
     if !wrote_bytes {
-        let rendered = fail("never saw capture_file_status reporting writing:true with bytesWritten > 0");
+        let rendered =
+            fail("never saw capture_file_status reporting writing:true with bytesWritten > 0");
         let _ = std::fs::remove_file(&capture_path);
         panic!("{rendered}");
     }
@@ -359,11 +439,29 @@ fn a_live_capture_written_to_file_opens_cleanly_afterward() {
         bytes.len()
     );
     let token = agent_auth::read_token(&auth.token_path());
-    assert!(!bytes.windows(64).any(|window| window == token.trim().as_bytes()), "private auth token reached raw capture file");
-    let token_hex = token.trim().bytes().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
-    assert!(!seen_lines.iter().any(|line| line.contains(&token_hex)), "private auth token reached packet events");
+    assert!(
+        !bytes
+            .windows(64)
+            .any(|window| window == token.trim().as_bytes()),
+        "private auth token reached raw capture file"
+    );
+    let token_hex = token
+        .trim()
+        .bytes()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        !seen_lines.iter().any(|line| line.contains(&token_hex)),
+        "private auth token reached packet events"
+    );
     let ordinary = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
-    assert!(bytes.windows(ordinary.len()).any(|window| window == ordinary), "ordinary loopback payload must still be recorded");
+    assert!(
+        bytes
+            .windows(ordinary.len())
+            .any(|window| window == ordinary),
+        "ordinary loopback payload must still be recorded"
+    );
     // A pcapng file opens with the Section Header Block: block type
     // 0x0A0D0D0A first, then the 4-byte block length, then the byte-order
     // magic 0x1A2B3C4D at offset 8. (The plan's sketch said the byte-order
@@ -387,14 +485,24 @@ fn a_live_capture_written_to_file_opens_cleanly_afterward() {
 #[test]
 #[ignore = "requires CAP_NET_RAW/CAP_NET_ADMIN (or root) to open a live capture on `lo`; same CI step as captures_real_loopback_traffic_and_emits_matching_wire_events"]
 fn a_browser_style_http_post_is_dropped_before_its_json_body_runs() {
-    let capture_path = std::env::temp_dir().join(format!("capture-agent-cross-protocol-{}.pcapng", std::process::id()));
+    let capture_path = std::env::temp_dir().join(format!(
+        "capture-agent-cross-protocol-{}.pcapng",
+        std::process::id()
+    ));
     let _ = std::fs::remove_file(&capture_path);
 
     let auth = agent_auth::AuthFixture::new();
     let bin = env!("CARGO_BIN_EXE_capture-agent");
     let mut child = Command::new(bin)
         .env("AGENT_TOKEN_FILE", auth.token_path())
-        .env("CAPTURE_INTERFACE", if cfg!(target_os = "macos") { "lo0" } else { "lo" })
+        .env(
+            "CAPTURE_INTERFACE",
+            if cfg!(target_os = "macos") {
+                "lo0"
+            } else {
+                "lo"
+            },
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -404,13 +512,29 @@ fn a_browser_style_http_post_is_dropped_before_its_json_body_runs() {
     let stderr_rx = drain_to_string(child.stderr.take().unwrap());
     let guard = AgentGuard(child);
 
-    let mut stream = poll_until(Duration::from_secs(15), || TcpStream::connect("127.0.0.1:9990").ok())
-        .unwrap_or_else(|| panic!("{}", diagnostics("agent never opened its TCP listener", &stdout_rx, &stderr_rx)));
-    stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    let mut stream = poll_until(Duration::from_secs(15), || {
+        TcpStream::connect("127.0.0.1:9990").ok()
+    })
+    .unwrap_or_else(|| {
+        panic!(
+            "{}",
+            diagnostics(
+                "agent never opened its TCP listener",
+                &stdout_rx,
+                &stderr_rx
+            )
+        )
+    });
+    stream
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
 
     // What `fetch('http://127.0.0.1:9990', {method:'POST', mode:'no-cors',
     // body})` puts on the wire.
-    let body = format!("\n{{\"type\":\"start_capture_file\",\"path\":\"{}\"}}\n", capture_path.display());
+    let body = format!(
+        "\n{{\"type\":\"start_capture_file\",\"path\":\"{}\"}}\n",
+        capture_path.display()
+    );
     let request = format!(
         "POST / HTTP/1.1\r\nHost: 127.0.0.1:9990\r\nContent-Type: text/plain;charset=UTF-8\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
@@ -431,7 +555,12 @@ fn a_browser_style_http_post_is_dropped_before_its_json_body_runs() {
                 break;
             }
             Ok(_) => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue
+            }
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {
                 closed = true;
                 break;
@@ -444,8 +573,11 @@ fn a_browser_style_http_post_is_dropped_before_its_json_body_runs() {
     // per-tick capture_file_status must never report the body's capture as
     // running. (Checking the filesystem isn't reliable — the writer's file
     // isn't guaranteed to be at `capture_path` mid-capture.)
-    let observer = TcpStream::connect("127.0.0.1:9990").expect("failed to open observer connection");
-    observer.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    let observer =
+        TcpStream::connect("127.0.0.1:9990").expect("failed to open observer connection");
+    observer
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
     let mut observer = auth.authenticate(observer);
     let mut status_ticks = 0;
     let mut writing_seen: Option<String> = None;
@@ -456,7 +588,9 @@ fn a_browser_style_http_post_is_dropped_before_its_json_body_runs() {
         match observer.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) => {
-                let Ok(event) = serde_json::from_str::<serde_json::Value>(line.trim()) else { continue };
+                let Ok(event) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+                    continue;
+                };
                 if event.get("type").and_then(|t| t.as_str()) == Some("capture_file_status") {
                     status_ticks += 1;
                     if event["status"].get("writing").and_then(|v| v.as_bool()) == Some(true) {
@@ -464,7 +598,12 @@ fn a_browser_style_http_post_is_dropped_before_its_json_body_runs() {
                     }
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue
+            }
             Err(e) => panic!("error reading from observer socket: {e}"),
         }
     }
@@ -474,11 +613,31 @@ fn a_browser_style_http_post_is_dropped_before_its_json_body_runs() {
     if let Some(status) = writing_seen {
         panic!(
             "{}",
-            diagnostics(&format!("start_capture_file from the HTTP body ran: {status}"), &stdout_rx, &stderr_rx)
+            diagnostics(
+                &format!("start_capture_file from the HTTP body ran: {status}"),
+                &stdout_rx,
+                &stderr_rx
+            )
         );
     }
-    assert!(status_ticks > 0, "{}", diagnostics("never saw a capture_file_status tick", &stdout_rx, &stderr_rx));
-    assert!(closed, "{}", diagnostics("agent kept the HTTP connection open", &stdout_rx, &stderr_rx));
+    assert!(
+        status_ticks > 0,
+        "{}",
+        diagnostics(
+            "never saw a capture_file_status tick",
+            &stdout_rx,
+            &stderr_rx
+        )
+    );
+    assert!(
+        closed,
+        "{}",
+        diagnostics(
+            "agent kept the HTTP connection open",
+            &stdout_rx,
+            &stderr_rx
+        )
+    );
 }
 
 #[test]
@@ -607,9 +766,15 @@ fn authentication_rejects_without_feed_or_control_side_effects() {
     let mut text = String::new();
     http.read_line(&mut text).unwrap();
     let bootstrap: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(bootstrap["type"], "io_series_status", "unexpected first line: {text}");
+    assert_eq!(
+        bootstrap["type"], "io_series_status",
+        "unexpected first line: {text}"
+    );
     text.clear();
-    assert!(matches!(http.read_line(&mut text), Ok(0) | Err(_)), "connection stayed open: {text}");
+    assert!(
+        matches!(http.read_line(&mut text), Ok(0) | Err(_)),
+        "connection stayed open: {text}"
+    );
     assert!(!capture_path.exists());
     drop(guard);
 }

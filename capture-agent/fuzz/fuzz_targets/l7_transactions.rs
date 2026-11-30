@@ -34,13 +34,21 @@ fuzz_target!(|data: &[u8]| {
         let outbound = control & 0x02 != 0;
         let retransmit = control & 0x04 != 0;
         let flow = FlowKey {
-            protocol: if udp { TransportProtocol::Udp } else { TransportProtocol::Tcp },
+            protocol: if udp {
+                TransportProtocol::Udp
+            } else {
+                TransportProtocol::Tcp
+            },
             local_addr: "10.0.0.2".into(),
             local_port: 40_000 + u16::from(control >> 6),
             remote_addr: "10.0.0.1".into(),
             remote_port: if udp { 53 } else { 80 },
         };
-        let dst_port = if outbound { flow.remote_port } else { flow.local_port };
+        let dst_port = if outbound {
+            flow.remote_port
+        } else {
+            flow.local_port
+        };
         let l7 = sniff_l7(message, Some(dst_port));
         // JAM-21: the same message as DNS over TCP, with a correct length
         // prefix so mutated bytes reach `sniff_dns` past the length check.
@@ -54,7 +62,12 @@ fuzz_target!(|data: &[u8]| {
             let _ = sniff_for_transport(&framed, TransportProtocol::Tcp, Some(src), Some(dst));
         }
         ts_us = ts_us.saturating_add(u64::from(control >> 3) * 250_000);
-        if let L7Info::DnsResponse { query_name, answers, .. } = &l7 {
+        if let L7Info::DnsResponse {
+            query_name,
+            answers,
+            ..
+        } = &l7
+        {
             names.learn_response(query_name, answers, ts_us / 1_000);
             assert!(names.len() <= 64);
         }

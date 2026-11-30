@@ -393,7 +393,10 @@ impl FragmentGroup {
         if self.total_len.is_some_and(|total| self.prefix_len >= total) {
             return ReassemblyStatus::Reassembled;
         }
-        if self.short_captured_at.is_some_and(|at| at <= self.prefix_len) {
+        if self
+            .short_captured_at
+            .is_some_and(|at| at <= self.prefix_len)
+        {
             ReassemblyStatus::IncompleteTruncatedAtCapture
         } else {
             ReassemblyStatus::IncompleteMissingFrames
@@ -534,7 +537,10 @@ impl IpFragmentReassembler {
             // At the ceiling: make room by dropping the least-recently-seen
             // group rather than growing past the cap, or refusing current
             // traffic in favour of stale entries.
-            self.evict_oldest_until(MAX_FRAGMENT_GROUPS.saturating_sub(1), MAX_FRAGMENT_BYTES_TOTAL);
+            self.evict_oldest_until(
+                MAX_FRAGMENT_GROUPS.saturating_sub(1),
+                MAX_FRAGMENT_BYTES_TOTAL,
+            );
         }
 
         // JAM-182: a group past its timeout is finished, even if the periodic
@@ -542,7 +548,11 @@ impl IpFragmentReassembler {
         // once a second and after this frame is fed, so without this check a
         // fragment that reuses an expired group's key (a later datagram with
         // a recycled IP ID) would join the dead group's bytes.
-        if self.groups.get(&key).is_some_and(|group| group.is_expired(now_ms)) {
+        if self
+            .groups
+            .get(&key)
+            .is_some_and(|group| group.is_expired(now_ms))
+        {
             // Dropped like `maybe_evict` drops `evict_stale`'s results: the
             // outcome is counted, and nothing downstream consumes the
             // rebuilt prefix.
@@ -550,7 +560,10 @@ impl IpFragmentReassembler {
         }
 
         let offset = fragment.offset_bytes as usize;
-        let group = self.groups.entry(key.clone()).or_insert_with(|| FragmentGroup::new(now_ms));
+        let group = self
+            .groups
+            .entry(key.clone())
+            .or_insert_with(|| FragmentGroup::new(now_ms));
         group.last_seen_ms = now_ms;
         // JAM-172: the datagram's end is first-seen-wins like its bytes. A
         // last fragment (MF clear) that would move an end already known, or
@@ -574,7 +587,11 @@ impl IpFragmentReassembler {
         }
         if (fragment.payload.len() as u32) < packet.ip_declared_payload_len {
             let hole_at = offset.saturating_add(fragment.payload.len());
-            group.short_captured_at = Some(group.short_captured_at.map_or(hole_at, |at| at.min(hole_at)));
+            group.short_captured_at = Some(
+                group
+                    .short_captured_at
+                    .map_or(hole_at, |at| at.min(hole_at)),
+            );
         }
         if !fragment.more_fragments {
             // The last fragment fixes the datagram's total length (checked
@@ -656,13 +673,21 @@ impl IpFragmentReassembler {
 
     /// Removes one group, accounts for its bytes and its outcome, and rebuilds
     /// a datagram from whatever contiguous prefix it held.
-    fn take_group(&mut self, key: &FragmentKey, status: ReassemblyStatus) -> Option<ReassembledDatagram> {
+    fn take_group(
+        &mut self,
+        key: &FragmentKey,
+        status: ReassemblyStatus,
+    ) -> Option<ReassembledDatagram> {
         let group = self.groups.remove(key)?;
         self.bytes_held = self.bytes_held.saturating_sub(group.accounted_bytes());
         match status {
             ReassemblyStatus::Reassembled => self.counters.completed += 1,
-            ReassemblyStatus::IncompleteTruncatedAtCapture => self.counters.incomplete_truncated_at_capture += 1,
-            ReassemblyStatus::IncompleteMissingFrames => self.counters.incomplete_missing_frames += 1,
+            ReassemblyStatus::IncompleteTruncatedAtCapture => {
+                self.counters.incomplete_truncated_at_capture += 1
+            }
+            ReassemblyStatus::IncompleteMissingFrames => {
+                self.counters.incomplete_missing_frames += 1
+            }
         }
         // No first fragment means no header to rebuild from — and, since the
         // prefix starts at offset 0, no bytes either. Counted above, then
@@ -674,7 +699,11 @@ impl IpFragmentReassembler {
         };
         let payload = group.data.get(..payload_len)?;
         let bytes = rebuild_ipv4_datagram(header, payload)?;
-        Some(ReassembledDatagram { bytes, status, payload_len })
+        Some(ReassembledDatagram {
+            bytes,
+            status,
+            payload_len,
+        })
     }
 
     /// Drops least-recently-seen groups until both ceilings hold. Mirrors
@@ -683,8 +712,11 @@ impl IpFragmentReassembler {
         if self.groups.len() <= max_groups && self.bytes_held <= max_bytes {
             return;
         }
-        let mut by_age: Vec<(FragmentKey, u64)> =
-            self.groups.iter().map(|(key, group)| (key.clone(), group.last_seen_ms)).collect();
+        let mut by_age: Vec<(FragmentKey, u64)> = self
+            .groups
+            .iter()
+            .map(|(key, group)| (key.clone(), group.last_seen_ms))
+            .collect();
         by_age.sort_by_key(|(_, last_seen_ms)| *last_seen_ms);
         for (key, _) in by_age {
             if self.groups.len() <= max_groups && self.bytes_held <= max_bytes {
@@ -789,7 +821,10 @@ impl TcpStream {
     /// contiguous and nothing is known to be missing" — the honest claim for
     /// an open-ended stream.
     fn status(&self) -> ReassemblyStatus {
-        if self.short_captured_at.is_some_and(|at| at <= self.prefix_len) {
+        if self
+            .short_captured_at
+            .is_some_and(|at| at <= self.prefix_len)
+        {
             ReassemblyStatus::IncompleteTruncatedAtCapture
         } else if self.prefix_len < self.filled.len() {
             ReassemblyStatus::IncompleteMissingFrames
@@ -850,7 +885,10 @@ impl TcpReassembler {
     /// across a hole, so it is safe to hand to a parser that reads from the
     /// start. Empty for an unknown or released stream.
     pub fn prefix(&self, key: &TcpStreamKey) -> &[u8] {
-        self.streams.get(key).and_then(|stream| stream.data.get(..stream.prefix_len)).unwrap_or(&[])
+        self.streams
+            .get(key)
+            .and_then(|stream| stream.data.get(..stream.prefix_len))
+            .unwrap_or(&[])
     }
 
     /// Whether this direction has an entry at all — i.e. an earlier segment
@@ -906,11 +944,18 @@ impl TcpReassembler {
         // reusing the four-tuple would land on the old one's stale entry:
         // its bytes would be measured against the old decision window, and
         // its first segments would lose their L7 decision.
-        if self.streams.get(key).is_some_and(|stream| stream.is_idle(now_ms)) {
+        if self
+            .streams
+            .get(key)
+            .is_some_and(|stream| stream.is_idle(now_ms))
+        {
             self.remove_idle(key);
         }
 
-        let stream = self.streams.entry(key.clone()).or_insert_with(|| TcpStream::new(seq, now_ms));
+        let stream = self
+            .streams
+            .entry(key.clone())
+            .or_insert_with(|| TcpStream::new(seq, now_ms));
         stream.last_seen_ms = now_ms;
         if stream.finished {
             // Giving up is terminal: remove the entry outright rather than
@@ -979,12 +1024,21 @@ impl TcpReassembler {
             rel as usize
         };
 
-        let written =
-            write_first_seen_wins(&mut stream.data, &mut stream.filled, offset, payload, MAX_TCP_STREAM_BYTES);
+        let written = write_first_seen_wins(
+            &mut stream.data,
+            &mut stream.filled,
+            offset,
+            payload,
+            MAX_TCP_STREAM_BYTES,
+        );
         let after = stream.accounted_bytes();
         if (payload.len() as u32) < declared_payload_len {
             let hole_at = offset.saturating_add(payload.len());
-            stream.short_captured_at = Some(stream.short_captured_at.map_or(hole_at, |at| at.min(hole_at)));
+            stream.short_captured_at = Some(
+                stream
+                    .short_captured_at
+                    .map_or(hole_at, |at| at.min(hole_at)),
+            );
         }
         stream.prefix_len = contiguous_len_from(&stream.filled, stream.prefix_len);
         let status = stream.status();
@@ -1025,7 +1079,9 @@ impl TcpReassembler {
                 ReassemblyStatus::IncompleteTruncatedAtCapture => {
                     self.counters.incomplete_truncated_at_capture += 1
                 }
-                ReassemblyStatus::IncompleteMissingFrames => self.counters.incomplete_missing_frames += 1,
+                ReassemblyStatus::IncompleteMissingFrames => {
+                    self.counters.incomplete_missing_frames += 1
+                }
             }
         }
     }
@@ -1035,7 +1091,10 @@ impl TcpReassembler {
     /// out the idle timeout.
     pub fn drop_flow(&mut self, flow: &FlowKey) {
         for from_local in [true, false] {
-            let key = TcpStreamKey { flow: flow.clone(), from_local };
+            let key = TcpStreamKey {
+                flow: flow.clone(),
+                from_local,
+            };
             if let Some(stream) = self.streams.remove(&key) {
                 self.bytes_held = self.bytes_held.saturating_sub(stream.accounted_bytes());
             }
@@ -1070,8 +1129,11 @@ impl TcpReassembler {
         if self.streams.len() <= max_streams && self.bytes_held <= max_bytes {
             return;
         }
-        let mut by_age: Vec<(TcpStreamKey, u64)> =
-            self.streams.iter().map(|(key, stream)| (key.clone(), stream.last_seen_ms)).collect();
+        let mut by_age: Vec<(TcpStreamKey, u64)> = self
+            .streams
+            .iter()
+            .map(|(key, stream)| (key.clone(), stream.last_seen_ms))
+            .collect();
         by_age.sort_by_key(|(_, last_seen_ms)| *last_seen_ms);
         for (key, _) in by_age {
             if self.streams.len() <= max_streams && self.bytes_held <= max_bytes {
@@ -1164,7 +1226,14 @@ impl DnsTcpFraming {
     /// otherwise be kept alive by the very traffic it hides. A legitimate
     /// message that takes longer than `TCP_STREAM_IDLE_MS` lets its boundary
     /// lapse, and segments inside it are then read as starts, as before JAM-21.
-    fn skip_inside_message(&mut self, key: &TcpStreamKey, seq: u32, payload: &[u8], response_only: bool, now_ms: u64) -> bool {
+    fn skip_inside_message(
+        &mut self,
+        key: &TcpStreamKey,
+        seq: u32,
+        payload: &[u8],
+        response_only: bool,
+        now_ms: u64,
+    ) -> bool {
         let Some(&entry) = self.entries.get(key) else {
             return false;
         };
@@ -1179,7 +1248,9 @@ impl DnsTcpFraming {
         // `offset` bytes of this segment precede the boundary.
         let offset = delta.unsigned_abs() as usize;
         if let Some(suffix) = payload.get(offset..).filter(|suffix| !suffix.is_empty()) {
-            let base = entry.next_message_seq.wrapping_sub(u32::from(entry.pending_high.is_some()));
+            let base = entry
+                .next_message_seq
+                .wrapping_sub(u32::from(entry.pending_high.is_some()));
             self.walk_and_record(key, base, entry.pending_high, suffix, response_only, now_ms);
         }
         true
@@ -1192,8 +1263,16 @@ impl DnsTcpFraming {
     /// the stream: `feed` returns `None` for pure ACKs and bare SYNs and FINs
     /// too. A segment past the boundary is not contiguous with it, so its first
     /// byte is not known to start a message.
-    fn note_consumed(&mut self, key: &TcpStreamKey, seq: u32, payload: &[u8], response_only: bool, now_ms: u64) {
-        if payload.is_empty() || self.skip_inside_message(key, seq, payload, response_only, now_ms) {
+    fn note_consumed(
+        &mut self,
+        key: &TcpStreamKey,
+        seq: u32,
+        payload: &[u8],
+        response_only: bool,
+        now_ms: u64,
+    ) {
+        if payload.is_empty() || self.skip_inside_message(key, seq, payload, response_only, now_ms)
+        {
             return;
         }
         let starts_message = match self.entries.get(key) {
@@ -1207,8 +1286,11 @@ impl DnsTcpFraming {
 
     fn record(&mut self, key: &TcpStreamKey, boundary: DnsBoundary) {
         if !self.entries.contains_key(key) && self.entries.len() >= MAX_TCP_STREAMS {
-            if let Some(oldest) =
-                self.entries.iter().min_by_key(|(_, entry)| entry.last_seen_ms).map(|(k, _)| k.clone())
+            if let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_seen_ms)
+                .map(|(k, _)| k.clone())
             {
                 self.entries.remove(&oldest);
             }
@@ -1222,12 +1304,16 @@ impl DnsTcpFraming {
 
     fn drop_flow(&mut self, flow: &FlowKey) {
         for from_local in [true, false] {
-            self.entries.remove(&TcpStreamKey { flow: flow.clone(), from_local });
+            self.entries.remove(&TcpStreamKey {
+                flow: flow.clone(),
+                from_local,
+            });
         }
     }
 
     fn evict_stale(&mut self, now_ms: u64) {
-        self.entries.retain(|_, entry| now_ms.saturating_sub(entry.last_seen_ms) <= TCP_STREAM_IDLE_MS);
+        self.entries
+            .retain(|_, entry| now_ms.saturating_sub(entry.last_seen_ms) <= TCP_STREAM_IDLE_MS);
     }
 
     /// Records where the message starting at `base_seq` in `bytes` ends, or
@@ -1263,7 +1349,9 @@ impl DnsTcpFraming {
     /// this direction, or it lies past the recorded boundary, so the bytes
     /// between are missing or have yet to arrive.
     fn is_past_boundary(&self, key: &TcpStreamKey, seq: u32) -> bool {
-        self.entries.get(key).is_none_or(|entry| seq.wrapping_sub(entry.next_message_seq) as i32 > 0)
+        self.entries
+            .get(key)
+            .is_none_or(|entry| seq.wrapping_sub(entry.next_message_seq) as i32 > 0)
     }
 
     /// Whether `bytes`, which start at `base_seq`, hold a whole framed message
@@ -1280,7 +1368,9 @@ impl DnsTcpFraming {
             return false;
         }
         let end = base_seq.wrapping_add((2 + declared) as u32);
-        self.entries.get(key).is_some_and(|entry| entry.next_message_seq.wrapping_sub(end) as i32 >= 0)
+        self.entries
+            .get(key)
+            .is_some_and(|entry| entry.next_message_seq.wrapping_sub(end) as i32 >= 0)
     }
 
     fn walk_and_record(
@@ -1294,9 +1384,14 @@ impl DnsTcpFraming {
     ) {
         let continuing = self.entries.contains_key(key);
         match dns_tcp_walk(bytes, base_seq, carry, response_only, continuing) {
-            Some((next_message_seq, pending_high)) => {
-                self.record(key, DnsBoundary { next_message_seq, pending_high, last_seen_ms: now_ms })
-            }
+            Some((next_message_seq, pending_high)) => self.record(
+                key,
+                DnsBoundary {
+                    next_message_seq,
+                    pending_high,
+                    last_seen_ms: now_ms,
+                },
+            ),
             None => self.forget(key),
         }
     }
@@ -1565,8 +1660,9 @@ impl StreamReassembler {
                 },
                 |rejoined| {
                     let resolved_flow = resolve_flow(rejoined);
-                    let resolved_flow_ref =
-                        resolved_flow.as_ref().map(|(key, outbound)| (key, *outbound));
+                    let resolved_flow_ref = resolved_flow
+                        .as_ref()
+                        .map(|(key, outbound)| (key, *outbound));
                     self.sniff_inner(rejoined, resolved_flow_ref, now_ms, resolve_flow)
                 },
             );
@@ -1591,8 +1687,16 @@ impl StreamReassembler {
         // re-unwrapping it further down, means there is no path on which a
         // later edit could reach the buffer with a fabricated offset.
         let stream_target = match (flow, packet.seq) {
-            (Some((flow_key, from_local)), Some(seq)) if packet.protocol == TransportProtocol::Tcp => {
-                Some((TcpStreamKey { flow: flow_key.clone(), from_local }, seq))
+            (Some((flow_key, from_local)), Some(seq))
+                if packet.protocol == TransportProtocol::Tcp =>
+            {
+                Some((
+                    TcpStreamKey {
+                        flow: flow_key.clone(),
+                        from_local,
+                    },
+                    seq,
+                ))
             }
             _ => None,
         };
@@ -1608,9 +1712,20 @@ impl StreamReassembler {
                 // A new connection reusing the four-tuple restarts the sequence space.
                 self.dns_framing.forget(key);
             } else if !self.segments.has_buffer(key)
-                && self.dns_framing.skip_inside_message(key, *seq, &packet.payload, response_only, now_ms)
+                && self.dns_framing.skip_inside_message(
+                    key,
+                    *seq,
+                    &packet.payload,
+                    response_only,
+                    now_ms,
+                )
             {
-                return SniffOutcome { info: L7Info::None, status: None, need_more_bytes: None, reassembled_packet: None };
+                return SniffOutcome {
+                    info: L7Info::None,
+                    status: None,
+                    need_more_bytes: None,
+                    reassembled_packet: None,
+                };
             }
         }
 
@@ -1620,7 +1735,12 @@ impl StreamReassembler {
         // immediately and nothing is buffered at all. See the
         // `has_buffer` check below (JAM-169) for why that standalone
         // decision is not trusted once something is already held.
-        let own = sniff_for_transport(&packet.payload, packet.protocol, packet.src_port, packet.dst_port);
+        let own = sniff_for_transport(
+            &packet.payload,
+            packet.protocol,
+            packet.src_port,
+            packet.dst_port,
+        );
 
         let Some((key, seq)) = stream_target else {
             return match own {
@@ -1630,14 +1750,12 @@ impl StreamReassembler {
                     need_more_bytes: None,
                     reassembled_packet: None,
                 },
-                L7Sniff::NeedMoreBytes { at_least } => {
-                    SniffOutcome {
-                        info: L7Info::None,
-                        status: None,
-                        need_more_bytes: Some(at_least),
-                        reassembled_packet: None,
-                    }
-                }
+                L7Sniff::NeedMoreBytes { at_least } => SniffOutcome {
+                    info: L7Info::None,
+                    status: None,
+                    need_more_bytes: Some(at_least),
+                    reassembled_packet: None,
+                },
                 L7Sniff::Undecided => SniffOutcome {
                     info: L7Info::None,
                     status: None,
@@ -1655,9 +1773,21 @@ impl StreamReassembler {
                 // again immediately.
                 if dns_tcp {
                     let other_protocol = !is_dns_info(&info);
-                    self.dns_framing.record_message(&key, seq, &packet.payload, other_protocol, response_only, now_ms);
+                    self.dns_framing.record_message(
+                        &key,
+                        seq,
+                        &packet.payload,
+                        other_protocol,
+                        response_only,
+                        now_ms,
+                    );
                 }
-                return SniffOutcome { info, status: None, need_more_bytes: None, reassembled_packet: None };
+                return SniffOutcome {
+                    info,
+                    status: None,
+                    need_more_bytes: None,
+                    reassembled_packet: None,
+                };
             }
             // An earlier, incomplete segment already holds first-seen bytes
             // at this direction. Trusting `own` standalone here would let a
@@ -1669,18 +1799,34 @@ impl StreamReassembler {
             // prefix, never from this segment's bytes alone.
         }
 
-        let declared = packet.ip_declared_payload_len.saturating_sub(packet.transport_header_len);
-        let Some(raw_status) = self.segments.feed(&key, seq, &packet.payload, declared, now_ms) else {
+        let declared = packet
+            .ip_declared_payload_len
+            .saturating_sub(packet.transport_header_len);
+        let Some(raw_status) = self
+            .segments
+            .feed(&key, seq, &packet.payload, declared, now_ms)
+        else {
             // Nothing changed — e.g. a retransmission of bytes already held,
             // or a segment consumed by a window release or cleanup. Its bytes
             // still say where DNS messages start.
             if dns_tcp {
-                self.dns_framing.note_consumed(&key, seq, &packet.payload, response_only, now_ms);
+                self.dns_framing
+                    .note_consumed(&key, seq, &packet.payload, response_only, now_ms);
             }
-            return SniffOutcome { info: L7Info::None, status: None, need_more_bytes: None, reassembled_packet: None };
+            return SniffOutcome {
+                info: L7Info::None,
+                status: None,
+                need_more_bytes: None,
+                reassembled_packet: None,
+            };
         };
         let status = self.attribute(raw_status, now_ms);
-        let sniffed = sniff_for_transport(self.segments.prefix(&key), packet.protocol, packet.src_port, packet.dst_port);
+        let sniffed = sniff_for_transport(
+            self.segments.prefix(&key),
+            packet.protocol,
+            packet.src_port,
+            packet.dst_port,
+        );
         // The buffer may start at a message start, in which case its length
         // prefixes say where the message in progress, or the last one it
         // holds, ends. It may not: its first segment can be the tail of a
@@ -1689,19 +1835,37 @@ impl StreamReassembler {
             if let Some(base_seq) = self.segments.base_seq(&key) {
                 let prefix = self.segments.prefix(&key);
                 let at_cap = prefix.len() >= MAX_TCP_STREAM_BYTES;
-                let other_protocol = matches!(&sniffed, L7Sniff::Decided(info) if !is_dns_info(info));
-                self.dns_framing.record_message(&key, base_seq, prefix, other_protocol, response_only, now_ms);
+                let other_protocol =
+                    matches!(&sniffed, L7Sniff::Decided(info) if !is_dns_info(info));
+                self.dns_framing.record_message(
+                    &key,
+                    base_seq,
+                    prefix,
+                    other_protocol,
+                    response_only,
+                    now_ms,
+                );
                 // The cap cut this segment short, so the walk above never saw
                 // its tail, and a message may start there. The segments after
                 // it are cleanup, then read as starts.
                 if at_cap {
-                    self.dns_framing.skip_inside_message(&key, seq, &packet.payload, response_only, now_ms);
+                    self.dns_framing.skip_inside_message(
+                        &key,
+                        seq,
+                        &packet.payload,
+                        response_only,
+                        now_ms,
+                    );
                 }
                 // A complete message `sniff_dns` rejects (a root query, an AXFR
                 // continuation) will never decide, and keeping it would put
                 // the next message behind a prefix that only re-reads this one.
                 if matches!(sniffed, L7Sniff::Undecided)
-                    && self.dns_framing.covers_first_message(&key, base_seq, self.segments.prefix(&key))
+                    && self.dns_framing.covers_first_message(
+                        &key,
+                        base_seq,
+                        self.segments.prefix(&key),
+                    )
                 {
                     self.segments.finish(&key, status);
                 }
@@ -1710,11 +1874,19 @@ impl StreamReassembler {
         match sniffed {
             L7Sniff::Decided(info) => {
                 self.segments.finish(&key, status);
-                SniffOutcome { info, status: Some(status), need_more_bytes: None, reassembled_packet: None }
+                SniffOutcome {
+                    info,
+                    status: Some(status),
+                    need_more_bytes: None,
+                    reassembled_packet: None,
+                }
             }
-            L7Sniff::NeedMoreBytes { at_least } => {
-                SniffOutcome { info: L7Info::None, status: Some(status), need_more_bytes: Some(at_least), reassembled_packet: None }
-            }
+            L7Sniff::NeedMoreBytes { at_least } => SniffOutcome {
+                info: L7Info::None,
+                status: Some(status),
+                need_more_bytes: Some(at_least),
+                reassembled_packet: None,
+            },
             L7Sniff::Undecided => SniffOutcome {
                 info: L7Info::None,
                 status: Some(status),
@@ -1728,9 +1900,9 @@ impl StreamReassembler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flow::FlowTable;
     use crate::l7::build_client_hello;
     use crate::l7::sniff_l7;
-    use crate::flow::FlowTable;
     use crate::parse::Ipv4Fragment;
     use etherparse::{IpFragOffset, IpNumber, Ipv4Header, TcpHeader};
 
@@ -1743,7 +1915,9 @@ mod tests {
     // which must construct a ParsedPacket directly — see their comments.
 
     fn v4(addr: &str) -> [u8; 4] {
-        addr.parse::<std::net::Ipv4Addr>().expect("test fixture address").octets()
+        addr.parse::<std::net::Ipv4Addr>()
+            .expect("test fixture address")
+            .octets()
     }
 
     fn ipv4_fragment(
@@ -1759,7 +1933,8 @@ mod tests {
             .expect("test fixture header");
         ip.identification = identification;
         ip.more_fragments = more_fragments;
-        ip.fragment_offset = IpFragOffset::try_new(offset_bytes / 8).expect("8-byte-aligned offset");
+        ip.fragment_offset =
+            IpFragOffset::try_new(offset_bytes / 8).expect("8-byte-aligned offset");
         ip.header_checksum = ip.calc_header_checksum();
         let mut data = Vec::new();
         ip.write(&mut data).expect("test fixture write");
@@ -1767,11 +1942,24 @@ mod tests {
         parse_packet(&data, LinkType::Raw).expect("a fragment fixture must parse")
     }
 
-    fn tcp_segment(src: &str, dst: &str, sport: u16, dport: u16, seq: u32, payload: &[u8]) -> ParsedPacket {
+    fn tcp_segment(
+        src: &str,
+        dst: &str,
+        sport: u16,
+        dport: u16,
+        seq: u32,
+        payload: &[u8],
+    ) -> ParsedPacket {
         let mut tcp = TcpHeader::new(sport, dport, seq, 65535);
         tcp.ack = true;
-        let mut ip = Ipv4Header::new((tcp.header_len() + payload.len()) as u16, 64, IpNumber::TCP, v4(src), v4(dst))
-            .expect("test fixture header");
+        let mut ip = Ipv4Header::new(
+            (tcp.header_len() + payload.len()) as u16,
+            64,
+            IpNumber::TCP,
+            v4(src),
+            v4(dst),
+        )
+        .expect("test fixture header");
         ip.header_checksum = ip.calc_header_checksum();
         let mut data = Vec::new();
         ip.write(&mut data).expect("test fixture write");
@@ -1826,7 +2014,10 @@ mod tests {
     }
 
     fn stream_key() -> TcpStreamKey {
-        TcpStreamKey { flow: flow_key(), from_local: true }
+        TcpStreamKey {
+            flow: flow_key(),
+            from_local: true,
+        }
     }
 
     // =====================================================================
@@ -1841,11 +2032,18 @@ mod tests {
         let mut r = IpFragmentReassembler::new();
 
         assert!(
-            r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 42, IpNumber::UDP, 0, true, head), 0).is_none(),
+            r.feed(
+                &ipv4_fragment("10.0.0.1", "10.0.0.2", 42, IpNumber::UDP, 0, true, head),
+                0
+            )
+            .is_none(),
             "a first fragment alone cannot complete a datagram"
         );
         let rejoined = r
-            .feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 42, IpNumber::UDP, 16, false, tail), 1)
+            .feed(
+                &ipv4_fragment("10.0.0.1", "10.0.0.2", 42, IpNumber::UDP, 16, false, tail),
+                1,
+            )
             .expect("the last fragment must complete the group");
 
         assert_eq!(rejoined.status, ReassemblyStatus::Reassembled);
@@ -1853,10 +2051,14 @@ mod tests {
 
         // The rebuilt datagram must be a real IPv4 packet that the ordinary
         // parser decodes — ports and payload included.
-        let parsed = parse_packet(&rejoined.bytes, LinkType::Raw).expect("a rebuilt datagram must parse");
+        let parsed =
+            parse_packet(&rejoined.bytes, LinkType::Raw).expect("a rebuilt datagram must parse");
         assert_eq!(parsed.protocol, TransportProtocol::Udp);
         assert_eq!(parsed.dst_port, Some(53));
-        assert!(parsed.ip_fragment.is_none(), "the rebuilt header must have its fragment fields cleared");
+        assert!(
+            parsed.ip_fragment.is_none(),
+            "the rebuilt header must have its fragment fields cleared"
+        );
         match sniff_l7(&parsed.payload, parsed.dst_port) {
             L7Info::Dns { query_name, .. } => assert_eq!(query_name, "a.com"),
             other => panic!("expected the rejoined datagram to decode as DNS, got {other:?}"),
@@ -1879,10 +2081,16 @@ mod tests {
         let first_outcome = reassembly.sniff(&first, None, 0);
         assert!(first_outcome.reassembled_packet.is_none());
         assert!(flows.observe(&first, &first_outcome.info, 0).is_none());
-        assert!(flows.snapshot(0).is_empty(), "an incomplete datagram has no transport flow identity yet");
+        assert!(
+            flows.snapshot(0).is_empty(),
+            "an incomplete datagram has no transport flow identity yet"
+        );
 
         let outcome = reassembly.sniff(&last, None, 1);
-        let reconstructed = outcome.reassembled_packet.as_ref().expect("completed datagram must carry its parsed transport identity");
+        let reconstructed = outcome
+            .reassembled_packet
+            .as_ref()
+            .expect("completed datagram must carry its parsed transport identity");
         assert_eq!(reconstructed.protocol, TransportProtocol::Tcp);
         assert_eq!(reconstructed.src_port, Some(51_000));
         assert_eq!(reconstructed.dst_port, Some(80));
@@ -1893,7 +2101,9 @@ mod tests {
         // physical protocol hierarchy a second time.
         let flow_packet = outcome.reassembled_packet.as_ref().unwrap_or(&last);
         assert!(std::ptr::eq(flow_packet, reconstructed));
-        flows.observe_reassembled(&last, flow_packet, &outcome.info, 1).expect("reconstructed packet must produce a flow");
+        flows
+            .observe_reassembled(&last, flow_packet, &outcome.info, 1)
+            .expect("reconstructed packet must produce a flow");
         let snapshots = flows.snapshot(1);
         assert_eq!(snapshots.len(), 1);
         assert_eq!(snapshots[0].key.protocol, TransportProtocol::Tcp);
@@ -1904,16 +2114,37 @@ mod tests {
 
         let (endpoints, _) = flows.endpoint_snapshot(1);
         assert_eq!(endpoints.len(), 1);
-        assert_eq!(endpoints[0].tx_packets_total, 1, "one reassembled datagram creates one attributed flow packet");
+        assert_eq!(
+            endpoints[0].tx_packets_total, 1,
+            "one reassembled datagram creates one attributed flow packet"
+        );
         assert_eq!(endpoints[0].tx_bytes_total, reconstructed.total_len as u64);
 
         let physical_bytes = first.total_len as u64 + last.total_len as u64;
         let hierarchy = flows.protocol_hierarchy();
-        assert_eq!(hierarchy.bytes, physical_bytes, "protocol hierarchy must count captured frame bytes once");
-        assert_eq!(hierarchy.packets, 2, "protocol hierarchy must count the two captured fragments");
-        let ethernet = hierarchy.children().find(|(name, _)| *name == "Ethernet").map(|(_, node)| node).unwrap();
-        let ip = ethernet.children().find(|(name, _)| *name == "IP").map(|(_, node)| node).unwrap();
-        let fragmented = ip.children().find(|(name, _)| *name == "Other").map(|(_, node)| node).unwrap();
+        assert_eq!(
+            hierarchy.bytes, physical_bytes,
+            "protocol hierarchy must count captured frame bytes once"
+        );
+        assert_eq!(
+            hierarchy.packets, 2,
+            "protocol hierarchy must count the two captured fragments"
+        );
+        let ethernet = hierarchy
+            .children()
+            .find(|(name, _)| *name == "Ethernet")
+            .map(|(_, node)| node)
+            .unwrap();
+        let ip = ethernet
+            .children()
+            .find(|(name, _)| *name == "IP")
+            .map(|(_, node)| node)
+            .unwrap();
+        let fragmented = ip
+            .children()
+            .find(|(name, _)| *name == "Other")
+            .map(|(_, node)| node)
+            .unwrap();
         assert_eq!(fragmented.bytes, physical_bytes);
         assert_eq!(fragmented.packets, 2);
     }
@@ -1953,8 +2184,9 @@ mod tests {
         let flows = FlowTable::new(vec!["10.0.0.1".to_string()]);
         reassembly
             .sniff_with_flow_resolver(&first_fragment, None, 0, |packet| flows.key_for(packet));
-        let from_fragment = reassembly
-            .sniff_with_flow_resolver(&last_fragment, None, 1, |packet| flows.key_for(packet));
+        let from_fragment =
+            reassembly
+                .sniff_with_flow_resolver(&last_fragment, None, 1, |packet| flows.key_for(packet));
         assert!(
             matches!(from_fragment.info, L7Info::None),
             "the reconstructed segment has an incomplete HTTP header"
@@ -1982,9 +2214,17 @@ mod tests {
         let mut r = IpFragmentReassembler::new();
 
         // Last fragment first: it fixes the total length but leaves 0..16 open.
-        assert!(r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 7, IpNumber::UDP, 16, false, tail), 0).is_none());
+        assert!(r
+            .feed(
+                &ipv4_fragment("10.0.0.1", "10.0.0.2", 7, IpNumber::UDP, 16, false, tail),
+                0
+            )
+            .is_none());
         let rejoined = r
-            .feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 7, IpNumber::UDP, 0, true, head), 1)
+            .feed(
+                &ipv4_fragment("10.0.0.1", "10.0.0.2", 7, IpNumber::UDP, 0, true, head),
+                1,
+            )
             .expect("the first fragment must complete the group once it arrives");
         assert_eq!(rejoined.status, ReassemblyStatus::Reassembled);
         let parsed = parse_packet(&rejoined.bytes, LinkType::Raw).expect("must parse");
@@ -1998,33 +2238,71 @@ mod tests {
     #[test]
     fn a_later_last_fragment_cannot_shorten_an_already_known_total_length() {
         let datagram = udp_dns_datagram();
-        assert!(datagram.len() > 24, "fixture must be long enough to split at 16 and forge an end at 16");
+        assert!(
+            datagram.len() > 24,
+            "fixture must be long enough to split at 16 and forge an end at 16"
+        );
         let (head, tail) = datagram.split_at(16);
         let mut r = IpFragmentReassembler::new();
 
         // The genuine last fragment fixes the total length first.
-        assert!(r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 9, IpNumber::UDP, 16, false, tail), 0).is_none());
+        assert!(r
+            .feed(
+                &ipv4_fragment("10.0.0.1", "10.0.0.2", 9, IpNumber::UDP, 16, false, tail),
+                0
+            )
+            .is_none());
         // A forged last fragment claims the datagram ends at byte 16, and
         // carries its own bytes for the still-empty range 8..16.
-        assert!(r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 9, IpNumber::UDP, 8, false, &[0xEE; 8]), 1).is_none());
-        assert_eq!(r.counters().conflicting_terminal_fragments, 1, "the forged end must be counted, not silently ignored");
+        assert!(r
+            .feed(
+                &ipv4_fragment(
+                    "10.0.0.1",
+                    "10.0.0.2",
+                    9,
+                    IpNumber::UDP,
+                    8,
+                    false,
+                    &[0xEE; 8]
+                ),
+                1
+            )
+            .is_none());
+        assert_eq!(
+            r.counters().conflicting_terminal_fragments,
+            1,
+            "the forged end must be counted, not silently ignored"
+        );
         // The genuine head arrives: the whole datagram must come back, not
         // the forged 16-byte prefix.
         let rejoined = r
-            .feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 9, IpNumber::UDP, 0, true, head), 2)
+            .feed(
+                &ipv4_fragment("10.0.0.1", "10.0.0.2", 9, IpNumber::UDP, 0, true, head),
+                2,
+            )
             .expect("the head must complete the group");
         assert_eq!(rejoined.status, ReassemblyStatus::Reassembled);
         let parsed = parse_packet(&rejoined.bytes, LinkType::Raw).expect("must parse");
-        assert_eq!(parsed.payload.len() + 8, datagram.len(), "the rejoined datagram must keep its genuine length");
+        assert_eq!(
+            parsed.payload.len() + 8,
+            datagram.len(),
+            "the rejoined datagram must keep its genuine length"
+        );
         // ...and its genuine bytes: a rejected fragment must not get to
         // fill a hole first and then win under first-seen-wins.
-        assert_eq!(&rejoined.bytes[rejoined.bytes.len() - datagram.len()..], &datagram[..]);
+        assert_eq!(
+            &rejoined.bytes[rejoined.bytes.len() - datagram.len()..],
+            &datagram[..]
+        );
     }
 
     #[test]
     fn a_last_fragment_ending_before_bytes_already_held_is_rejected() {
         let datagram = udp_dns_datagram();
-        assert!(datagram.len() > 24, "fixture must be long enough to hold 24 bytes before the tail");
+        assert!(
+            datagram.len() > 24,
+            "fixture must be long enough to hold 24 bytes before the tail"
+        );
         let (head, tail) = datagram.split_at(24);
         let mut r = IpFragmentReassembler::new();
 
@@ -2032,14 +2310,34 @@ mod tests {
         // claims the datagram ends at byte 16. No real datagram can end
         // before bytes it has already delivered, so this must not cut the
         // held prefix down to 16 and emit it.
-        assert!(r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 11, IpNumber::UDP, 0, true, head), 0).is_none());
+        assert!(r
+            .feed(
+                &ipv4_fragment("10.0.0.1", "10.0.0.2", 11, IpNumber::UDP, 0, true, head),
+                0
+            )
+            .is_none());
         assert!(
-            r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 11, IpNumber::UDP, 8, false, &head[8..16]), 1).is_none(),
+            r.feed(
+                &ipv4_fragment(
+                    "10.0.0.1",
+                    "10.0.0.2",
+                    11,
+                    IpNumber::UDP,
+                    8,
+                    false,
+                    &head[8..16]
+                ),
+                1
+            )
+            .is_none(),
             "a forged short last fragment must not complete the group"
         );
         assert_eq!(r.counters().conflicting_terminal_fragments, 1);
         let rejoined = r
-            .feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 11, IpNumber::UDP, 24, false, tail), 2)
+            .feed(
+                &ipv4_fragment("10.0.0.1", "10.0.0.2", 11, IpNumber::UDP, 24, false, tail),
+                2,
+            )
             .expect("the genuine last fragment must complete the group");
         assert_eq!(rejoined.status, ReassemblyStatus::Reassembled);
         let parsed = parse_packet(&rejoined.bytes, LinkType::Raw).expect("must parse");
@@ -2054,9 +2352,18 @@ mod tests {
         let datagram = udp_dns_datagram();
         let (head, tail) = datagram.split_at(16);
         let mut r = IpFragmentReassembler::new();
-        assert!(r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 1, IpNumber::UDP, 0, true, head), 0).is_none());
+        assert!(r
+            .feed(
+                &ipv4_fragment("10.0.0.1", "10.0.0.2", 1, IpNumber::UDP, 0, true, head),
+                0
+            )
+            .is_none());
         assert!(
-            r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 2, IpNumber::UDP, 16, false, tail), 0).is_none(),
+            r.feed(
+                &ipv4_fragment("10.0.0.1", "10.0.0.2", 2, IpNumber::UDP, 16, false, tail),
+                0
+            )
+            .is_none(),
             "a tail with a different identification must not complete the other group"
         );
         assert_eq!(r.groups_held(), 2);
@@ -2072,16 +2379,40 @@ mod tests {
         let datagram = udp_dns_datagram();
         let (head, tail) = datagram.split_at(16);
         let mut r = IpFragmentReassembler::new();
-        assert!(r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 7, IpNumber::UDP, 0, true, head), 0).is_none());
+        assert!(r
+            .feed(
+                &ipv4_fragment("10.0.0.1", "10.0.0.2", 7, IpNumber::UDP, 0, true, head),
+                0
+            )
+            .is_none());
         assert!(
-            r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 7, IpNumber::UDP, 16, false, tail), FRAGMENT_TIMEOUT_MS + 1)
-                .is_none(),
+            r.feed(
+                &ipv4_fragment("10.0.0.1", "10.0.0.2", 7, IpNumber::UDP, 16, false, tail),
+                FRAGMENT_TIMEOUT_MS + 1
+            )
+            .is_none(),
             "a fragment must not complete a group that expired before it arrived"
         );
-        assert_eq!(r.counters().evicted_idle, 1, "the expired group is counted as evicted");
-        assert_eq!(r.counters().incomplete_missing_frames, 1, "and reported as incomplete");
-        assert_eq!(r.groups_held(), 1, "the late fragment starts a fresh group of its own");
-        let group = r.groups.values().next().expect("late fragment starts one fresh group");
+        assert_eq!(
+            r.counters().evicted_idle,
+            1,
+            "the expired group is counted as evicted"
+        );
+        assert_eq!(
+            r.counters().incomplete_missing_frames,
+            1,
+            "and reported as incomplete"
+        );
+        assert_eq!(
+            r.groups_held(),
+            1,
+            "the late fragment starts a fresh group of its own"
+        );
+        let group = r
+            .groups
+            .values()
+            .next()
+            .expect("late fragment starts one fresh group");
         assert_eq!(
             r.bytes_held(),
             group.accounted_bytes(),
@@ -2095,9 +2426,17 @@ mod tests {
         let datagram = udp_dns_datagram();
         let (head, tail) = datagram.split_at(16);
         let mut r = IpFragmentReassembler::new();
-        assert!(r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 7, IpNumber::UDP, 0, true, head), 0).is_none());
+        assert!(r
+            .feed(
+                &ipv4_fragment("10.0.0.1", "10.0.0.2", 7, IpNumber::UDP, 0, true, head),
+                0
+            )
+            .is_none());
         let rejoined = r
-            .feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 7, IpNumber::UDP, 16, false, tail), FRAGMENT_TIMEOUT_MS)
+            .feed(
+                &ipv4_fragment("10.0.0.1", "10.0.0.2", 7, IpNumber::UDP, 16, false, tail),
+                FRAGMENT_TIMEOUT_MS,
+            )
             .expect("a fragment at the timeout boundary still completes its group");
         assert_eq!(rejoined.status, ReassemblyStatus::Reassembled);
         assert_eq!(r.counters().evicted_idle, 0);
@@ -2127,7 +2466,10 @@ mod tests {
         for frame in 0..=60_000u32 {
             now = clock.now_ms(origin + std::time::Duration::from_micros(500) * frame);
         }
-        assert_eq!(now, 30_000, "60,000 gaps of 0.5 ms are 30 s of recorded time");
+        assert_eq!(
+            now, 30_000,
+            "60,000 gaps of 0.5 ms are 30 s of recorded time"
+        );
     }
 
     #[test]
@@ -2137,8 +2479,16 @@ mod tests {
         let mut clock = ReplayClock::default();
         assert_eq!(clock.now_ms(at_secs(0)), 0);
         assert_eq!(clock.now_ms(at_secs(10)), 10_000);
-        assert_eq!(clock.now_ms(at_secs(9)), 10_000, "a reordered frame holds the clock");
-        assert_eq!(clock.now_ms(at_secs(15)), 15_000, "and the gap it skipped is not counted twice");
+        assert_eq!(
+            clock.now_ms(at_secs(9)),
+            10_000,
+            "a reordered frame holds the clock"
+        );
+        assert_eq!(
+            clock.now_ms(at_secs(15)),
+            15_000,
+            "and the gap it skipped is not counted twice"
+        );
     }
 
     #[test]
@@ -2164,7 +2514,11 @@ mod tests {
         let mut clock = ReplayClock::default();
         clock.now_ms(at_secs(1_000));
         assert_eq!(clock.now_ms(at_secs(1_010)), 10_000);
-        assert_eq!(clock.now_ms(at_secs(0)), 10_000, "an outlier holds the clock");
+        assert_eq!(
+            clock.now_ms(at_secs(0)),
+            10_000,
+            "an outlier holds the clock"
+        );
         assert_eq!(clock.now_ms(at_secs(1_011)), 11_000);
     }
 
@@ -2176,8 +2530,16 @@ mod tests {
         let mut clock = ReplayClock::default();
         clock.now_ms(at_secs(10_000));
         assert_eq!(clock.now_ms(at_secs(10_030)), 30_000);
-        assert_eq!(clock.now_ms(at_secs(6_430)), 30_000, "a backward step holds the clock");
-        assert_eq!(clock.now_ms(at_secs(6_450)), 50_000, "and it advances again with the next forward step");
+        assert_eq!(
+            clock.now_ms(at_secs(6_430)),
+            30_000,
+            "a backward step holds the clock"
+        );
+        assert_eq!(
+            clock.now_ms(at_secs(6_450)),
+            50_000,
+            "and it advances again with the next forward step"
+        );
     }
 
     #[test]
@@ -2185,7 +2547,11 @@ mod tests {
         let mut clock = ReplayClock::default();
         clock.now_ms(at_secs(1_000_000_000));
         assert_eq!(clock.now_ms(at_secs(0)), 0);
-        assert_eq!(clock.now_ms(at_secs(20)), 20_000, "later frames still advance the clock");
+        assert_eq!(
+            clock.now_ms(at_secs(20)),
+            20_000,
+            "later frames still advance the clock"
+        );
     }
 
     /// Replays a recycled IP ID: two fragments with the same key, recorded
@@ -2199,15 +2565,22 @@ mod tests {
         let mut r = StreamReassembler::new();
         let mut clock = ReplayClock::default();
         let first = ipv4_fragment("10.0.0.1", "10.0.0.2", 42, IpNumber::UDP, 0, true, head);
-        assert!(r.sniff(&first, None, clock.now_ms(at_secs(0))).reassembled_packet.is_none());
+        assert!(r
+            .sniff(&first, None, clock.now_ms(at_secs(0)))
+            .reassembled_packet
+            .is_none());
         let last = ipv4_fragment("10.0.0.1", "10.0.0.2", 42, IpNumber::UDP, 16, false, tail);
-        r.sniff(&last, None, clock.now_ms(at_secs(gap_secs))).reassembled_packet.is_some()
+        r.sniff(&last, None, clock.now_ms(at_secs(gap_secs)))
+            .reassembled_packet
+            .is_some()
     }
 
     #[test]
     fn fast_replay_does_not_join_fragments_recorded_past_the_timeout() {
         // JAM-182 acceptance criterion.
-        assert!(!fast_replay_joins_fragments(FRAGMENT_TIMEOUT_MS / 1_000 + 5));
+        assert!(!fast_replay_joins_fragments(
+            FRAGMENT_TIMEOUT_MS / 1_000 + 5
+        ));
     }
 
     #[test]
@@ -2223,10 +2596,35 @@ mod tests {
         let mut r = IpFragmentReassembler::new();
         // A first fragment plus a final fragment, with a hole between them:
         // the middle fragment is never captured.
-        r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 9, IpNumber::UDP, 0, true, &datagram[..8]), 0);
-        r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 9, IpNumber::UDP, 24, false, &datagram[24..]), 0);
+        r.feed(
+            &ipv4_fragment(
+                "10.0.0.1",
+                "10.0.0.2",
+                9,
+                IpNumber::UDP,
+                0,
+                true,
+                &datagram[..8],
+            ),
+            0,
+        );
+        r.feed(
+            &ipv4_fragment(
+                "10.0.0.1",
+                "10.0.0.2",
+                9,
+                IpNumber::UDP,
+                24,
+                false,
+                &datagram[24..],
+            ),
+            0,
+        );
         assert_eq!(r.groups_held(), 1, "an incomplete group is held, waiting");
-        assert!(r.evict_stale(FRAGMENT_TIMEOUT_MS).is_empty(), "not yet past the timeout");
+        assert!(
+            r.evict_stale(FRAGMENT_TIMEOUT_MS).is_empty(),
+            "not yet past the timeout"
+        );
 
         let evicted = r.evict_stale(FRAGMENT_TIMEOUT_MS + 1);
         assert_eq!(evicted.len(), 1);
@@ -2237,17 +2635,39 @@ mod tests {
         assert_eq!(evicted[0].payload_len, 8);
         assert_eq!(r.bytes_held(), 0);
         assert_eq!(r.counters().incomplete_missing_frames, 1);
-        assert_eq!(r.counters().completed, 0, "an incomplete group must never count as completed");
+        assert_eq!(
+            r.counters().completed,
+            0,
+            "an incomplete group must never count as completed"
+        );
     }
 
     #[test]
     fn a_group_that_never_sees_its_first_fragment_yields_nothing_but_is_still_accounted_for() {
         let datagram = udp_dns_datagram();
         let mut r = IpFragmentReassembler::new();
-        r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 3, IpNumber::UDP, 16, false, &datagram[16..]), 0);
+        r.feed(
+            &ipv4_fragment(
+                "10.0.0.1",
+                "10.0.0.2",
+                3,
+                IpNumber::UDP,
+                16,
+                false,
+                &datagram[16..],
+            ),
+            0,
+        );
         let evicted = r.evict_stale(FRAGMENT_TIMEOUT_MS + 1);
-        assert!(evicted.is_empty(), "no first fragment means no header and no prefix to rebuild from");
-        assert_eq!(r.counters().incomplete_missing_frames, 1, "the outcome must still be counted, not vanish");
+        assert!(
+            evicted.is_empty(),
+            "no first fragment means no header and no prefix to rebuild from"
+        );
+        assert_eq!(
+            r.counters().incomplete_missing_frames,
+            1,
+            "the outcome must still be counted, not vanish"
+        );
         assert_eq!(r.bytes_held(), 0);
     }
 
@@ -2261,8 +2681,30 @@ mod tests {
         let mut r = IpFragmentReassembler::new();
         // First fragment claims 0..16 as 'A's; a second, overlapping one tries
         // to rewrite 8..16 as 'B's. Under first-seen-wins the 'A's stand.
-        r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 5, IpNumber::UDP, 0, true, &[b'A'; 16]), 0);
-        r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 5, IpNumber::UDP, 8, false, &[b'B'; 8]), 0);
+        r.feed(
+            &ipv4_fragment(
+                "10.0.0.1",
+                "10.0.0.2",
+                5,
+                IpNumber::UDP,
+                0,
+                true,
+                &[b'A'; 16],
+            ),
+            0,
+        );
+        r.feed(
+            &ipv4_fragment(
+                "10.0.0.1",
+                "10.0.0.2",
+                5,
+                IpNumber::UDP,
+                8,
+                false,
+                &[b'B'; 8],
+            ),
+            0,
+        );
 
         let evicted = r.evict_stale(FRAGMENT_TIMEOUT_MS + 1);
         // Total is 8 + 8 = 16 and 0..16 is covered, so it actually completed
@@ -2280,8 +2722,14 @@ mod tests {
     fn an_identical_duplicate_fragment_is_not_counted_as_a_conflict() {
         let mut r = IpFragmentReassembler::new();
         let payload = [b'A'; 16];
-        r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 6, IpNumber::UDP, 0, true, &payload), 0);
-        r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 6, IpNumber::UDP, 0, true, &payload), 1);
+        r.feed(
+            &ipv4_fragment("10.0.0.1", "10.0.0.2", 6, IpNumber::UDP, 0, true, &payload),
+            0,
+        );
+        r.feed(
+            &ipv4_fragment("10.0.0.1", "10.0.0.2", 6, IpNumber::UDP, 0, true, &payload),
+            1,
+        );
         assert_eq!(
             r.counters().conflicting_overlap_bytes,
             0,
@@ -2303,7 +2751,11 @@ mod tests {
                 i as u64,
             );
 
-            let allocated = r.groups.values().map(|group| group.data.capacity() + group.filled.capacity()).sum::<usize>();
+            let allocated = r
+                .groups
+                .values()
+                .map(|group| group.data.capacity() + group.filled.capacity())
+                .sum::<usize>();
             assert_eq!(
                 r.bytes_held(),
                 allocated,
@@ -2314,7 +2766,10 @@ mod tests {
                 "fragment data and coverage capacities must stay within the total memory budget"
             );
         }
-        assert!(r.counters().evicted_capacity > 0, "coverage storage must count against the total budget");
+        assert!(
+            r.counters().evicted_capacity > 0,
+            "coverage storage must count against the total budget"
+        );
     }
 
     #[test]
@@ -2325,7 +2780,18 @@ mod tests {
         let over = MAX_FRAGMENT_GROUPS + 200;
         for i in 0..over {
             let dst = format!("10.1.{}.{}", (i / 256) % 256, i % 256);
-            r.feed(&ipv4_fragment("10.0.0.1", &dst, i as u16, IpNumber::UDP, 0, true, &[0x41; 1024]), i as u64);
+            r.feed(
+                &ipv4_fragment(
+                    "10.0.0.1",
+                    &dst,
+                    i as u16,
+                    IpNumber::UDP,
+                    0,
+                    true,
+                    &[0x41; 1024],
+                ),
+                i as u64,
+            );
         }
         assert!(
             r.groups_held() <= MAX_FRAGMENT_GROUPS,
@@ -2338,7 +2804,10 @@ mod tests {
             "byte cap must hold, got {}",
             r.bytes_held()
         );
-        assert!(r.counters().evicted_capacity > 0, "the excess must have been evicted, not silently accepted");
+        assert!(
+            r.counters().evicted_capacity > 0,
+            "the excess must have been evicted, not silently accepted"
+        );
     }
 
     #[test]
@@ -2347,10 +2816,22 @@ mod tests {
         // A fragment claiming an offset at the very top of the fragment-offset
         // space, so offset + length lands past the protocol maximum.
         let offset = 65_528u16; // 8-byte aligned, near the 13-bit field's ceiling
-        r.feed(&ipv4_fragment("10.0.0.1", "10.0.0.2", 1, IpNumber::UDP, offset, true, &[0x41; 1024]), 0);
+        r.feed(
+            &ipv4_fragment(
+                "10.0.0.1",
+                "10.0.0.2",
+                1,
+                IpNumber::UDP,
+                offset,
+                true,
+                &[0x41; 1024],
+            ),
+            0,
+        );
         assert!(
             r.groups.values().all(|group| {
-                group.data.len() <= MAX_FRAGMENT_GROUP_BYTES && group.filled.len() <= MAX_FRAGMENT_GROUP_BYTES
+                group.data.len() <= MAX_FRAGMENT_GROUP_BYTES
+                    && group.filled.len() <= MAX_FRAGMENT_GROUP_BYTES
             }),
             "a single group must never exceed the IPv4 maximum buffer length"
         );
@@ -2364,7 +2845,15 @@ mod tests {
         let mut now = 0u64;
         for i in 0..40u16 {
             r.feed(
-                &ipv4_fragment("10.0.0.1", "10.0.0.2", 1, IpNumber::UDP, i * 8, true, &[0x41; 8]),
+                &ipv4_fragment(
+                    "10.0.0.1",
+                    "10.0.0.2",
+                    1,
+                    IpNumber::UDP,
+                    i * 8,
+                    true,
+                    &[0x41; 8],
+                ),
                 now,
             );
             now += 1_000; // well inside the idle timeout every time
@@ -2389,7 +2878,8 @@ mod tests {
         // total-capacity ceilings (see the flood test above), not by this one.
         assert!(
             r.groups.values().all(|group| {
-                group.data.len() <= MAX_FRAGMENT_GROUP_BYTES && group.filled.len() <= MAX_FRAGMENT_GROUP_BYTES
+                group.data.len() <= MAX_FRAGMENT_GROUP_BYTES
+                    && group.filled.len() <= MAX_FRAGMENT_GROUP_BYTES
             }),
             "one group's data and coverage lengths must stay within their per-key caps"
         );
@@ -2409,9 +2899,20 @@ mod tests {
     /// `note_frame_cut_at_snaplen`, exercised separately below). The direct
     /// check is still the correct one and is tested here at the
     /// reassembler's own API boundary.
-    fn short_captured_fragment(identification: u16, offset_bytes: u32, captured: &[u8], declared: u32) -> ParsedPacket {
-        let mut ip = Ipv4Header::new(captured.len() as u16, 64, IpNumber::UDP, v4("10.0.0.1"), v4("10.0.0.2"))
-            .expect("test fixture header");
+    fn short_captured_fragment(
+        identification: u16,
+        offset_bytes: u32,
+        captured: &[u8],
+        declared: u32,
+    ) -> ParsedPacket {
+        let mut ip = Ipv4Header::new(
+            captured.len() as u16,
+            64,
+            IpNumber::UDP,
+            v4("10.0.0.1"),
+            v4("10.0.0.2"),
+        )
+        .expect("test fixture header");
         ip.identification = identification;
         ip.more_fragments = false;
         ip.header_checksum = ip.calc_header_checksum();
@@ -2455,10 +2956,19 @@ mod tests {
         let emitted = r
             .feed(&short_captured_fragment(11, 0, &[0x41; 100], 1480), 0)
             .expect("a hole no future fragment can fill must be reported immediately, not held");
-        assert_eq!(emitted.status, ReassemblyStatus::IncompleteTruncatedAtCapture);
-        assert_eq!(emitted.status.label(), "incomplete — frames truncated at capture");
+        assert_eq!(
+            emitted.status,
+            ReassemblyStatus::IncompleteTruncatedAtCapture
+        );
+        assert_eq!(
+            emitted.status.label(),
+            "incomplete — frames truncated at capture"
+        );
         assert!(!emitted.status.is_complete());
-        assert_eq!(emitted.payload_len, 100, "only the bytes actually captured are handed back");
+        assert_eq!(
+            emitted.payload_len, 100,
+            "only the bytes actually captured are handed back"
+        );
         assert_eq!(r.counters().incomplete_truncated_at_capture, 1);
         assert_eq!(r.counters().completed, 0);
     }
@@ -2469,8 +2979,13 @@ mod tests {
         // must name the truncation: it is a definite fact about this
         // capture's configuration that the operator can act on.
         let mut r = IpFragmentReassembler::new();
-        let emitted = r.feed(&short_captured_fragment(12, 0, &[0x41; 50], 800), 0).expect("reported immediately");
-        assert_eq!(emitted.status, ReassemblyStatus::IncompleteTruncatedAtCapture);
+        let emitted = r
+            .feed(&short_captured_fragment(12, 0, &[0x41; 50], 800), 0)
+            .expect("reported immediately");
+        assert_eq!(
+            emitted.status,
+            ReassemblyStatus::IncompleteTruncatedAtCapture
+        );
     }
 
     // =====================================================================
@@ -2483,38 +2998,71 @@ mod tests {
         // start line, the second's first token is not a method.
         let first = b"GET /index.h";
         let second = b"tml HTTP/1.1\r\nHost: example.com\r\n\r\n";
-        assert!(matches!(sniff_l7(first, Some(80)), L7Info::None), "fixture premise: first segment alone decides nothing");
-        assert!(matches!(sniff_l7(second, Some(80)), L7Info::None), "fixture premise: second segment alone decides nothing");
+        assert!(
+            matches!(sniff_l7(first, Some(80)), L7Info::None),
+            "fixture premise: first segment alone decides nothing"
+        );
+        assert!(
+            matches!(sniff_l7(second, Some(80)), L7Info::None),
+            "fixture premise: second segment alone decides nothing"
+        );
 
         let mut r = StreamReassembler::new();
         let key = flow_key();
 
         let a = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 80, 1000, first);
         let outcome = r.sniff(&a, Some((&key, true)), 0);
-        assert_eq!(outcome.info, L7Info::None, "still undecided after one segment");
-        assert!(outcome.need_more_bytes.is_some(), "and it must say so rather than silently declining");
+        assert_eq!(
+            outcome.info,
+            L7Info::None,
+            "still undecided after one segment"
+        );
+        assert!(
+            outcome.need_more_bytes.is_some(),
+            "and it must say so rather than silently declining"
+        );
 
-        let b = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 80, 1000 + first.len() as u32, second);
+        let b = tcp_segment(
+            "192.168.1.10",
+            "93.184.216.34",
+            51000,
+            80,
+            1000 + first.len() as u32,
+            second,
+        );
         let outcome = r.sniff(&b, Some((&key, true)), 1);
         match outcome.info {
             L7Info::Http { method, path } => {
                 assert_eq!(method, "GET");
-                assert_eq!(path, "/index.html", "the whole path must be recovered, not the first segment's prefix");
+                assert_eq!(
+                    path, "/index.html",
+                    "the whole path must be recovered, not the first segment's prefix"
+                );
             }
             other => panic!("expected the rejoined request to decode as HTTP, got {other:?}"),
         }
         assert_eq!(outcome.status, Some(ReassemblyStatus::Reassembled));
-        assert_eq!(r.bytes_held(), 0, "the buffer must be released the moment a detector decides");
+        assert_eq!(
+            r.bytes_held(),
+            0,
+            "the buffer must be released the moment a detector decides"
+        );
     }
 
     #[test]
     fn a_tls_client_hello_split_across_two_segments_decodes_once_rejoined() {
         let hello = build_client_hello("example.com");
         let (first, second) = hello.split_at(20);
-        assert!(matches!(sniff_l7(first, Some(443)), L7Info::None), "fixture premise: a truncated record decides nothing");
+        assert!(
+            matches!(sniff_l7(first, Some(443)), L7Info::None),
+            "fixture premise: a truncated record decides nothing"
+        );
 
         let mut r = StreamReassembler::new();
-        let key = FlowKey { remote_port: 443, ..flow_key() };
+        let key = FlowKey {
+            remote_port: 443,
+            ..flow_key()
+        };
 
         let a = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 443, 500, first);
         let outcome = r.sniff(&a, Some((&key, true)), 0);
@@ -2524,7 +3072,14 @@ mod tests {
             "a TLS record declares its own length, so the shortfall is an exact number"
         );
 
-        let b = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 443, 500 + first.len() as u32, second);
+        let b = tcp_segment(
+            "192.168.1.10",
+            "93.184.216.34",
+            51000,
+            443,
+            500 + first.len() as u32,
+            second,
+        );
         match r.sniff(&b, Some((&key, true)), 1).info {
             L7Info::TlsClientHello { sni, .. } => assert_eq!(sni, "example.com"),
             other => panic!("expected the rejoined ClientHello to decode, got {other:?}"),
@@ -2536,7 +3091,10 @@ mod tests {
         let hello = build_client_hello("example.com");
         let (first, second) = hello.split_at(20);
         let mut r = StreamReassembler::new();
-        let key = FlowKey { remote_port: 443, ..flow_key() };
+        let key = FlowKey {
+            remote_port: 443,
+            ..flow_key()
+        };
 
         let a = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 443, 500, first);
         r.sniff(&a, Some((&key, true)), 0);
@@ -2562,7 +3120,9 @@ mod tests {
             "the physical completing segment does not contain the reassembled SNI range"
         );
         for field in fields {
-            let end = (field.offset as usize).checked_add(field.len as usize).expect("field range does not overflow");
+            let end = (field.offset as usize)
+                .checked_add(field.len as usize)
+                .expect("field range does not overflow");
             match field.region {
                 crate::fields::ByteRegion::Header => assert!(end <= packet.header_bytes.len()),
                 crate::fields::ByteRegion::Payload => assert!(end <= packet.payload.len()),
@@ -2574,11 +3134,18 @@ mod tests {
     fn packet_fields_keep_sni_range_for_unsplit_client_hello() {
         let hello = build_client_hello("example.com");
         let packet = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 443, 500, &hello);
-        let key = FlowKey { remote_port: 443, ..flow_key() };
+        let key = FlowKey {
+            remote_port: 443,
+            ..flow_key()
+        };
         let outcome = StreamReassembler::new().sniff(&packet, Some((&key, true)), 0);
         assert_eq!(outcome.status, None);
-        let fields = crate::fields::build_packet_fields(&packet, &outcome.info, LinkType::Raw, false);
-        let sni = fields.iter().find(|field| field.path == "tls.handshake.sni").expect("unsplit ClientHello keeps its SNI field");
+        let fields =
+            crate::fields::build_packet_fields(&packet, &outcome.info, LinkType::Raw, false);
+        let sni = fields
+            .iter()
+            .find(|field| field.path == "tls.handshake.sni")
+            .expect("unsplit ClientHello keeps its SNI field");
         let start = sni.offset as usize;
         let end = start + sni.len as usize;
         assert_eq!(&packet.payload[start..end], b"example.com");
@@ -2594,17 +3161,27 @@ mod tests {
         let hello = build_client_hello("example.com");
         let (first, _) = hello.split_at(20);
         let mut r = StreamReassembler::new();
-        let key = FlowKey { remote_port: 443, ..flow_key() };
+        let key = FlowKey {
+            remote_port: 443,
+            ..flow_key()
+        };
 
         let a = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 443, 500, first);
-        assert!(r.sniff(&a, Some((&key, true)), 0).need_more_bytes.is_some(), "A is left waiting");
+        assert!(
+            r.sniff(&a, Some((&key, true)), 0).need_more_bytes.is_some(),
+            "A is left waiting"
+        );
 
         let b = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 443, 9_000, &hello);
         match r.sniff(&b, Some((&key, true)), TCP_STREAM_IDLE_MS + 1).info {
             L7Info::TlsClientHello { sni, .. } => assert_eq!(sni, "example.com"),
             other => panic!("expected B's own ClientHello to decode, got {other:?}"),
         }
-        assert_eq!(r.segment_counters().evicted_idle, 1, "A's stale entry is counted as evicted");
+        assert_eq!(
+            r.segment_counters().evicted_idle,
+            1,
+            "A's stale entry is counted as evicted"
+        );
     }
 
     #[test]
@@ -2620,24 +3197,44 @@ mod tests {
 
         let hello = build_client_hello("example.com");
         let (start, rest) = hello.split_at(20);
-        let key = FlowKey { remote_port: 443, ..flow_key() };
+        let key = FlowKey {
+            remote_port: 443,
+            ..flow_key()
+        };
         let a = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 443, 500, start);
         assert!(r.sniff(&a, Some((&key, true)), 0).need_more_bytes.is_some());
-        assert!(r.bytes_held() > 0, "fixture premise: both reassemblers hold bytes");
+        assert!(
+            r.bytes_held() > 0,
+            "fixture premise: both reassemblers hold bytes"
+        );
 
         r.note_frame_cut_at_snaplen(0);
         r.reset();
         assert_eq!(r.bytes_held(), 0);
-        assert_eq!(r.frames_cut_at_snaplen(), 1, "lifetime counters survive a reset");
+        assert_eq!(
+            r.frames_cut_at_snaplen(),
+            1,
+            "lifetime counters survive a reset"
+        );
 
         let last = ipv4_fragment("10.0.0.1", "10.0.0.2", 7, IpNumber::UDP, 16, false, tail);
         assert!(
             r.sniff(&last, None, 1).reassembled_packet.is_none(),
             "a fragment after the reset must not complete a group from before it"
         );
-        let b = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 443, 500 + start.len() as u32, rest);
+        let b = tcp_segment(
+            "192.168.1.10",
+            "93.184.216.34",
+            51000,
+            443,
+            500 + start.len() as u32,
+            rest,
+        );
         assert!(
-            !matches!(r.sniff(&b, Some((&key, true)), 1).info, L7Info::TlsClientHello { .. }),
+            !matches!(
+                r.sniff(&b, Some((&key, true)), 1).info,
+                L7Info::TlsClientHello { .. }
+            ),
             "a segment after the reset must not complete a ClientHello begun before it"
         );
     }
@@ -2647,10 +3244,20 @@ mod tests {
         // The common case must cost nothing: no buffer is created at all.
         let mut r = StreamReassembler::new();
         let key = flow_key();
-        let packet = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 80, 1, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+        let packet = tcp_segment(
+            "192.168.1.10",
+            "93.184.216.34",
+            51000,
+            80,
+            1,
+            b"GET / HTTP/1.1\r\nHost: x\r\n\r\n",
+        );
         let outcome = r.sniff(&packet, Some((&key, true)), 0);
         assert!(matches!(outcome.info, L7Info::Http { .. }));
-        assert_eq!(outcome.status, None, "no reassembly happened, so there is no completeness claim to make");
+        assert_eq!(
+            outcome.status, None,
+            "no reassembly happened, so there is no completeness claim to make"
+        );
         assert_eq!(r.bytes_held(), 0);
     }
 
@@ -2669,18 +3276,37 @@ mod tests {
         let key = flow_key();
 
         // "GET /safe" alone has no line terminator -- undecided, buffered.
-        let first = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 80, 100, b"GET /safe");
+        let first = tcp_segment(
+            "192.168.1.10",
+            "93.184.216.34",
+            51000,
+            80,
+            100,
+            b"GET /safe",
+        );
         let outcome = r.sniff(&first, Some((&key, true)), 0);
-        assert!(outcome.need_more_bytes.is_some(), "an unterminated start line must not decide yet");
+        assert!(
+            outcome.need_more_bytes.is_some(),
+            "an unterminated start line must not decide yet"
+        );
 
         // Same sequence number, different bytes that -- on their own, in
         // isolation -- are a complete, independently decodable request.
-        let forged =
-            tcp_segment("192.168.1.10", "93.184.216.34", 51000, 80, 100, b"GET /evil HTTP/1.1\r\n\r\n");
+        let forged = tcp_segment(
+            "192.168.1.10",
+            "93.184.216.34",
+            51000,
+            80,
+            100,
+            b"GET /evil HTTP/1.1\r\n\r\n",
+        );
         let outcome = r.sniff(&forged, Some((&key, true)), 1);
         match outcome.info {
             L7Info::Http { path, .. } => {
-                assert_eq!(path, "/safe", "first-seen bytes must win, not the later forged segment")
+                assert_eq!(
+                    path, "/safe",
+                    "first-seen bytes must win, not the later forged segment"
+                )
             }
             other => panic!("expected the first-seen path to decide, got {other:?}"),
         }
@@ -2715,8 +3341,14 @@ mod tests {
         // complete, independently decodable request must not be trusted
         // directly just because the capped stream's `finished` flag made it
         // look buffer-free.
-        let forged =
-            tcp_segment("192.168.1.10", "93.184.216.34", 51000, 80, 100, b"GET /evil HTTP/1.1\r\n\r\n");
+        let forged = tcp_segment(
+            "192.168.1.10",
+            "93.184.216.34",
+            51000,
+            80,
+            100,
+            b"GET /evil HTTP/1.1\r\n\r\n",
+        );
         let outcome = r.sniff(&forged, Some((&key, true)), 1);
         assert!(
             !matches!(outcome.info, L7Info::Http { ref path, .. } if path == "/evil"),
@@ -2746,16 +3378,36 @@ mod tests {
 
         // First segment after giving up: pays the cleanup cost, decides
         // nothing (covered by the test above too).
-        let cleanup = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 80, 50_000, b"GET /first HTTP/1.1\r\n\r\n");
+        let cleanup = tcp_segment(
+            "192.168.1.10",
+            "93.184.216.34",
+            51000,
+            80,
+            50_000,
+            b"GET /first HTTP/1.1\r\n\r\n",
+        );
         let outcome = r.sniff(&cleanup, Some((&key, true)), 1);
-        assert!(matches!(outcome.info, L7Info::None), "the cleanup segment itself must not decide");
+        assert!(
+            matches!(outcome.info, L7Info::None),
+            "the cleanup segment itself must not decide"
+        );
 
         // A fresh, unrelated, genuinely standalone request on the same
         // direction must decide normally -- the lockout must not persist.
-        let next = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 80, 60_000, b"GET /second HTTP/1.1\r\n\r\n");
+        let next = tcp_segment(
+            "192.168.1.10",
+            "93.184.216.34",
+            51000,
+            80,
+            60_000,
+            b"GET /second HTTP/1.1\r\n\r\n",
+        );
         let outcome = r.sniff(&next, Some((&key, true)), 2);
         match outcome.info {
-            L7Info::Http { path, .. } => assert_eq!(path, "/second", "a fresh request must decide, not stay locked out"),
+            L7Info::Http { path, .. } => assert_eq!(
+                path, "/second",
+                "a fresh request must decide, not stay locked out"
+            ),
             other => panic!("expected the fresh request to decide standalone, got {other:?}"),
         }
     }
@@ -2771,7 +3423,11 @@ mod tests {
         // The later segment arrives first, so the buffer must be shifted
         // backwards when the earlier one turns up.
         assert!(r.feed(&key, 1012, b"tml HTTP/1.1\r\n", 14, 0).is_some());
-        assert_eq!(r.prefix(&key), b"tml HTTP/1.1\r\n", "on its own it is the only thing held");
+        assert_eq!(
+            r.prefix(&key),
+            b"tml HTTP/1.1\r\n",
+            "on its own it is the only thing held"
+        );
 
         assert!(r.feed(&key, 1000, b"GET /index.h", 12, 1).is_some());
         assert_eq!(
@@ -2794,7 +3450,11 @@ mod tests {
             b"AAAAAAAABBBB",
             "bytes 104..108 were already held as 'A's and must stay 'A's; only 108..112 are new"
         );
-        assert_eq!(r.counters().conflicting_overlap_bytes, 4, "the four rewritten bytes differed and are counted");
+        assert_eq!(
+            r.counters().conflicting_overlap_bytes,
+            4,
+            "the four rewritten bytes differed and are counted"
+        );
     }
 
     #[test]
@@ -2808,7 +3468,11 @@ mod tests {
             "a retransmission of bytes already held changes nothing, so there is nothing to re-sniff"
         );
         assert_eq!(r.prefix(&key), held.as_slice());
-        assert_eq!(r.counters().conflicting_overlap_bytes, 0, "identical bytes are not an overlap conflict");
+        assert_eq!(
+            r.counters().conflicting_overlap_bytes,
+            0,
+            "identical bytes are not an overlap conflict"
+        );
     }
 
     #[test]
@@ -2821,7 +3485,11 @@ mod tests {
         r.feed(&key, 100, b"GET /safe", 9, 0);
         r.feed(&key, 100, b"GET /evil", 9, 1);
         assert_eq!(r.prefix(&key), b"GET /safe");
-        assert_eq!(r.counters().conflicting_overlap_bytes, 4, "'safe' vs 'evil' differ in four bytes");
+        assert_eq!(
+            r.counters().conflicting_overlap_bytes,
+            4,
+            "'safe' vs 'evil' differ in four bytes"
+        );
     }
 
     #[test]
@@ -2833,7 +3501,11 @@ mod tests {
         let base = u32::MAX - 3;
         r.feed(&key, base, b"ABCD", 4, 0);
         r.feed(&key, base.wrapping_add(4), b"EFGH", 4, 1);
-        assert_eq!(r.prefix(&key), b"ABCDEFGH", "the wrap must not be read as a gap or a wild offset");
+        assert_eq!(
+            r.prefix(&key),
+            b"ABCDEFGH",
+            "the wrap must not be read as a gap or a wild offset"
+        );
     }
 
     #[test]
@@ -2877,7 +3549,10 @@ mod tests {
     fn a_gap_between_segments_is_reported_as_missing_frames() {
         let mut r = TcpReassembler::new();
         let key = stream_key();
-        assert_eq!(r.feed(&key, 100, b"GET ", 4, 0), Some(ReassemblyStatus::Reassembled));
+        assert_eq!(
+            r.feed(&key, 100, b"GET ", 4, 0),
+            Some(ReassemblyStatus::Reassembled)
+        );
         assert_eq!(
             r.feed(&key, 200, b"HTTP/1.1\r\n", 10, 1),
             Some(ReassemblyStatus::IncompleteMissingFrames),
@@ -2928,7 +3603,14 @@ mod tests {
         let a = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 80, 100, b"GET ");
         r.sniff(&a, Some((&key, true)), 0);
 
-        let far = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 80, 400, b"HTTP/1.1\r\n");
+        let far = tcp_segment(
+            "192.168.1.10",
+            "93.184.216.34",
+            51000,
+            80,
+            400,
+            b"HTTP/1.1\r\n",
+        );
         assert_eq!(
             r.sniff(&far, Some((&key, true)), 1).status,
             Some(ReassemblyStatus::IncompleteMissingFrames),
@@ -2952,7 +3634,14 @@ mod tests {
         let key = flow_key();
         r.note_frame_cut_at_snaplen(0);
         let a = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 80, 100, b"GET ");
-        let far = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 80, 400, b"HTTP/1.1\r\n");
+        let far = tcp_segment(
+            "192.168.1.10",
+            "93.184.216.34",
+            51000,
+            80,
+            400,
+            b"HTTP/1.1\r\n",
+        );
         let late = CUT_ATTRIBUTION_WINDOW_MS + 1;
         r.sniff(&a, Some((&key, true)), late);
         assert_eq!(
@@ -2972,13 +3661,20 @@ mod tests {
         let payload = vec![0x41; MAX_TCP_STREAM_BYTES];
         for i in 0..160u16 {
             let key = TcpStreamKey {
-                flow: FlowKey { remote_port: i, ..flow_key() },
+                flow: FlowKey {
+                    remote_port: i,
+                    ..flow_key()
+                },
                 from_local: true,
             };
             r.feed(&key, 100, &payload, payload.len() as u32, i as u64);
 
             assert!(r.max_buffered_len() <= MAX_TCP_STREAM_BYTES);
-            let allocated = r.streams.values().map(|stream| stream.data.capacity() + stream.filled.capacity()).sum::<usize>();
+            let allocated = r
+                .streams
+                .values()
+                .map(|stream| stream.data.capacity() + stream.filled.capacity())
+                .sum::<usize>();
             assert_eq!(
                 r.bytes_held(),
                 allocated,
@@ -2989,7 +3685,10 @@ mod tests {
                 "TCP data and coverage capacities must stay within the total memory budget"
             );
         }
-        assert!(r.counters().evicted_capacity > 0, "coverage storage must count against the total budget");
+        assert!(
+            r.counters().evicted_capacity > 0,
+            "coverage storage must count against the total budget"
+        );
     }
 
     #[test]
@@ -2998,7 +3697,11 @@ mod tests {
         let over = MAX_TCP_STREAMS + 200;
         for i in 0..over {
             let key = TcpStreamKey {
-                flow: FlowKey { remote_port: (i % 65535) as u16, remote_addr: format!("10.2.{}.{}", (i / 256) % 256, i % 256), ..flow_key() },
+                flow: FlowKey {
+                    remote_port: (i % 65535) as u16,
+                    remote_addr: format!("10.2.{}.{}", (i / 256) % 256, i % 256),
+                    ..flow_key()
+                },
                 from_local: true,
             };
             // Each is an unterminated prefix that can never decide.
@@ -3010,8 +3713,15 @@ mod tests {
             r.streams_held(),
             MAX_TCP_STREAMS
         );
-        assert!(r.bytes_held() <= MAX_TCP_BYTES_TOTAL, "byte cap must hold, got {}", r.bytes_held());
-        assert!(r.counters().evicted_capacity > 0, "the excess must have been evicted");
+        assert!(
+            r.bytes_held() <= MAX_TCP_BYTES_TOTAL,
+            "byte cap must hold, got {}",
+            r.bytes_held()
+        );
+        assert!(
+            r.counters().evicted_capacity > 0,
+            "the excess must have been evicted"
+        );
     }
 
     #[test]
@@ -3028,11 +3738,15 @@ mod tests {
         }
         assert!(
             r.streams.values().all(|stream| {
-                stream.data.len() <= MAX_TCP_STREAM_BYTES && stream.filled.len() <= MAX_TCP_STREAM_BYTES
+                stream.data.len() <= MAX_TCP_STREAM_BYTES
+                    && stream.filled.len() <= MAX_TCP_STREAM_BYTES
             }),
             "a single direction's data and coverage lengths must stay within their per-key caps"
         );
-        assert!(r.counters().abandoned_without_completing > 0, "reaching the cap without deciding must be recorded");
+        assert!(
+            r.counters().abandoned_without_completing > 0,
+            "reaching the cap without deciding must be recorded"
+        );
     }
 
     #[test]
@@ -3042,7 +3756,8 @@ mod tests {
         r.feed(&key, 100, b"GET /still-going", 16, 0);
         assert!(r.bytes_held() > 0);
         assert!(
-            r.feed(&key, 200, b"and-more", 8, TCP_DECISION_WINDOW_MS + 1).is_none(),
+            r.feed(&key, 200, b"and-more", 8, TCP_DECISION_WINDOW_MS + 1)
+                .is_none(),
             "past the window this direction gives up rather than buffering indefinitely"
         );
         assert_eq!(r.bytes_held(), 0, "and releases what it held");
@@ -3067,9 +3782,31 @@ mod tests {
     fn dropping_a_flow_releases_both_of_its_directions() {
         let mut r = TcpReassembler::new();
         let flow = flow_key();
-        r.feed(&TcpStreamKey { flow: flow.clone(), from_local: true }, 1, b"GET /a", 6, 0);
-        r.feed(&TcpStreamKey { flow: flow.clone(), from_local: false }, 1, b"HTTP/1.", 7, 0);
-        assert_eq!(r.streams_held(), 2, "the two directions are independent byte streams");
+        r.feed(
+            &TcpStreamKey {
+                flow: flow.clone(),
+                from_local: true,
+            },
+            1,
+            b"GET /a",
+            6,
+            0,
+        );
+        r.feed(
+            &TcpStreamKey {
+                flow: flow.clone(),
+                from_local: false,
+            },
+            1,
+            b"HTTP/1.",
+            7,
+            0,
+        );
+        assert_eq!(
+            r.streams_held(),
+            2,
+            "the two directions are independent byte streams"
+        );
         r.drop_flow(&flow);
         assert_eq!(r.streams_held(), 0);
         assert_eq!(r.bytes_held(), 0);
@@ -3079,8 +3816,14 @@ mod tests {
     fn the_two_directions_of_one_flow_never_share_a_buffer() {
         let mut r = TcpReassembler::new();
         let flow = flow_key();
-        let out = TcpStreamKey { flow: flow.clone(), from_local: true };
-        let inb = TcpStreamKey { flow, from_local: false };
+        let out = TcpStreamKey {
+            flow: flow.clone(),
+            from_local: true,
+        };
+        let inb = TcpStreamKey {
+            flow,
+            from_local: false,
+        };
         r.feed(&out, 100, b"AAAA", 4, 0);
         r.feed(&inb, 100, b"BBBB", 4, 0);
         assert_eq!(r.prefix(&out), b"AAAA");
@@ -3105,7 +3848,11 @@ mod tests {
         // Far beyond the per-stream cap in both directions.
         r.feed(&key, 100u32.wrapping_add(1 << 30), b"far-forward", 11, 0);
         r.feed(&key, 100u32.wrapping_sub(1 << 30), b"far-backward", 12, 0);
-        assert_eq!(r.bytes_held(), before, "neither wild offset may cause an allocation");
+        assert_eq!(
+            r.bytes_held(),
+            before,
+            "neither wild offset may cause an allocation"
+        );
         assert!(r.streams.values().all(|stream| {
             stream.data.len() <= MAX_TCP_STREAM_BYTES && stream.filled.len() <= MAX_TCP_STREAM_BYTES
         }));
@@ -3116,17 +3863,29 @@ mod tests {
         let mut r = StreamReassembler::new();
         let packet = tcp_segment("8.8.8.8", "8.8.4.4", 1234, 80, 1, b"GET / HTTP/1.1\r\n\r\n");
         let outcome = r.sniff(&packet, None, 0);
-        assert!(matches!(outcome.info, L7Info::Http { .. }), "no flow identity just means no desegmentation");
+        assert!(
+            matches!(outcome.info, L7Info::Http { .. }),
+            "no flow identity just means no desegmentation"
+        );
         assert_eq!(r.bytes_held(), 0);
     }
 
     #[test]
     fn a_udp_packet_is_sniffed_per_packet_and_never_desegmented() {
         let mut r = StreamReassembler::new();
-        let key = FlowKey { protocol: TransportProtocol::Udp, ..flow_key() };
+        let key = FlowKey {
+            protocol: TransportProtocol::Udp,
+            ..flow_key()
+        };
         let dns = dns_query();
-        let mut ip = Ipv4Header::new((8 + dns.len()) as u16, 64, IpNumber::UDP, v4("192.168.1.10"), v4("93.184.216.34"))
-            .expect("fixture");
+        let mut ip = Ipv4Header::new(
+            (8 + dns.len()) as u16,
+            64,
+            IpNumber::UDP,
+            v4("192.168.1.10"),
+            v4("93.184.216.34"),
+        )
+        .expect("fixture");
         ip.header_checksum = ip.calc_header_checksum();
         let mut data = Vec::new();
         ip.write(&mut data).expect("fixture");
@@ -3139,7 +3898,11 @@ mod tests {
 
         let outcome = r.sniff(&packet, Some((&key, true)), 0);
         assert!(matches!(outcome.info, L7Info::Dns { .. }));
-        assert_eq!(r.bytes_held(), 0, "UDP pseudo-streams are explicitly out of scope");
+        assert_eq!(
+            r.bytes_held(),
+            0,
+            "UDP pseudo-streams are explicitly out of scope"
+        );
     }
 
     // ---- DNS over TCP (JAM-21) -------------------------------------------
@@ -3160,7 +3923,10 @@ mod tests {
     }
 
     fn dns_flow() -> FlowKey {
-        FlowKey { remote_port: 53, ..flow_key() }
+        FlowKey {
+            remote_port: 53,
+            ..flow_key()
+        }
     }
 
     /// A client-to-server TCP/53 segment.
@@ -3177,9 +3943,20 @@ mod tests {
             let key = dns_flow();
             let first = r.sniff(&dns_out(1000, &stream[..cut]), Some((&key, true)), 0);
             assert_eq!(first.info, L7Info::None, "cut {cut}: incomplete");
-            assert!(first.need_more_bytes.is_some(), "cut {cut}: must ask for more");
-            let done = r.sniff(&dns_out(1000 + cut as u32, &stream[cut..]), Some((&key, true)), 1);
-            assert!(matches!(done.info, L7Info::Dns { id: 0x1234, .. }), "cut {cut}: {:?}", done.info);
+            assert!(
+                first.need_more_bytes.is_some(),
+                "cut {cut}: must ask for more"
+            );
+            let done = r.sniff(
+                &dns_out(1000 + cut as u32, &stream[cut..]),
+                Some((&key, true)),
+                1,
+            );
+            assert!(
+                matches!(done.info, L7Info::Dns { id: 0x1234, .. }),
+                "cut {cut}: {:?}",
+                done.info
+            );
             assert_eq!(done.status, Some(ReassemblyStatus::Reassembled));
             assert_eq!(r.bytes_held(), 0, "cut {cut}: released on decision");
         }
@@ -3194,7 +3971,11 @@ mod tests {
         let late = r.sniff(&dns_out(1004, &stream[4..]), Some((&key, true)), 0);
         assert_eq!(late.info, L7Info::None);
         let done = r.sniff(&dns_out(1000, &stream[..4]), Some((&key, true)), 1);
-        assert!(matches!(done.info, L7Info::Dns { id: 0x1234, .. }), "{:?}", done.info);
+        assert!(
+            matches!(done.info, L7Info::Dns { id: 0x1234, .. }),
+            "{:?}",
+            done.info
+        );
     }
 
     #[test]
@@ -3209,17 +3990,33 @@ mod tests {
         // buffer is held" path, which must not trust it.
         let forged_stream = framed_dns(&crate::l7::dns_test_support::query(0x9999, "a.com", 1));
         assert!(
-            matches!(crate::l7::sniff_dns_tcp(&forged_stream), crate::l7::L7Sniff::Decided(L7Info::Dns { id: 0x9999, .. })),
+            matches!(
+                crate::l7::sniff_dns_tcp(&forged_stream),
+                crate::l7::L7Sniff::Decided(L7Info::Dns { id: 0x9999, .. })
+            ),
             "fixture premise: the forged segment decodes standalone"
         );
         let done = r.sniff(&dns_out(1000, &forged_stream), Some((&key, true)), 1);
-        assert!(matches!(done.info, L7Info::Dns { id: 0x1234, .. }), "first-seen id wins: {:?}", done.info);
-        assert!(r.segment_counters().conflicting_overlap_bytes > 0, "the rewrite attempt is counted");
+        assert!(
+            matches!(done.info, L7Info::Dns { id: 0x1234, .. }),
+            "first-seen id wins: {:?}",
+            done.info
+        );
+        assert!(
+            r.segment_counters().conflicting_overlap_bytes > 0,
+            "the rewrite attempt is counted"
+        );
     }
 
     #[test]
     fn tcp_dns_response_from_port_53_uses_framing() {
-        let msg = crate::l7::dns_test_support::response(0xbeef, "example.com", 1, 0, &[(1, 30, vec![1, 2, 3, 4])]);
+        let msg = crate::l7::dns_test_support::response(
+            0xbeef,
+            "example.com",
+            1,
+            0,
+            &[(1, 30, vec![1, 2, 3, 4])],
+        );
         let stream = framed_dns(&msg);
         let mut r = StreamReassembler::new();
         let key = dns_flow();
@@ -3227,7 +4024,12 @@ mod tests {
         let packet = tcp_segment("93.184.216.34", "192.168.1.10", 53, 51000, 5000, &stream);
         let outcome = r.sniff(&packet, Some((&key, false)), 0);
         match outcome.info {
-            L7Info::DnsResponse { id, query_name, answers, .. } => {
+            L7Info::DnsResponse {
+                id,
+                query_name,
+                answers,
+                ..
+            } => {
                 assert_eq!(id, 0xbeef);
                 assert_eq!(query_name, "example.com");
                 assert_eq!(answers[0].data, "1.2.3.4");
@@ -3251,7 +4053,11 @@ mod tests {
             seq = seq.wrapping_add(chunk.len() as u32);
         }
         let done = last.expect("at least one segment");
-        assert!(matches!(done.info, L7Info::Dns { id: 0x0042, .. }), "{:?}", done.info);
+        assert!(
+            matches!(done.info, L7Info::Dns { id: 0x0042, .. }),
+            "{:?}",
+            done.info
+        );
         assert_eq!(r.bytes_held(), 0);
     }
 
@@ -3262,7 +4068,9 @@ mod tests {
         // it), bounded by the existing caps. What the over-limit rule
         // guarantees is that it never reports a partial-message shortfall
         // and never decodes a field.
-        let mut stream = (crate::l7::MAX_DNS_TCP_MESSAGE_BYTES as u16 + 1).to_be_bytes().to_vec();
+        let mut stream = (crate::l7::MAX_DNS_TCP_MESSAGE_BYTES as u16 + 1)
+            .to_be_bytes()
+            .to_vec();
         stream.extend_from_slice(&dns_message_of(1, crate::l7::MAX_DNS_TCP_MESSAGE_BYTES + 1));
         let mut r = StreamReassembler::new();
         let key = dns_flow();
@@ -3280,7 +4088,11 @@ mod tests {
         );
         // The next segment after the decision window finds nothing held.
         r.sniff(&dns_out(seq, &[0xaa; 64]), Some((&key, true)), 3_000);
-        assert_eq!(r.bytes_held(), 0, "released once the decision window has passed");
+        assert_eq!(
+            r.bytes_held(),
+            0,
+            "released once the decision window has passed"
+        );
     }
 
     // ---- DNS over TCP message boundaries (JAM-21) ------------------------
@@ -3326,9 +4138,16 @@ mod tests {
                 gave_up_after += 1;
             }
         }
-        assert!(!r.segments.has_buffer(&TcpStreamKey { flow: dns_flow(), from_local: true }));
+        assert!(!r.segments.has_buffer(&TcpStreamKey {
+            flow: dns_flow(),
+            from_local: true
+        }));
         let forged = sniff_out(&mut r, seq, &dns_query_stream(0x666, "forged.example"), 0);
-        assert!(!is_forged(&forged), "a segment inside a declared message is not a message start: {:?}", forged.info);
+        assert!(
+            !is_forged(&forged),
+            "a segment inside a declared message is not a message start: {:?}",
+            forged.info
+        );
     }
 
     #[test]
@@ -3346,7 +4165,12 @@ mod tests {
             assert_eq!(outcome.info, L7Info::None, "segment {i}");
             seq += filler.len() as u32;
         }
-        let forged = sniff_out(&mut r, seq, &dns_query_stream(0x666, "forged.example"), 3_002);
+        let forged = sniff_out(
+            &mut r,
+            seq,
+            &dns_query_stream(0x666, "forged.example"),
+            3_002,
+        );
         assert!(!is_forged(&forged), "{:?}", forged.info);
     }
 
@@ -3357,9 +4181,18 @@ mod tests {
         let mut a = one.clone();
         a.extend_from_slice(&partial_message(60, 8));
         let outcome = sniff_out(&mut r, 100, &a, 0);
-        assert!(matches!(outcome.info, L7Info::Dns { id: 1, .. }), "{:?}", outcome.info);
+        assert!(
+            matches!(outcome.info, L7Info::Dns { id: 1, .. }),
+            "{:?}",
+            outcome.info
+        );
         // The rest of message two happens to hold a whole framed query.
-        let inside = sniff_out(&mut r, 100 + a.len() as u32, &dns_query_stream(0x666, "forged.example"), 0);
+        let inside = sniff_out(
+            &mut r,
+            100 + a.len() as u32,
+            &dns_query_stream(0x666, "forged.example"),
+            0,
+        );
         assert!(!is_forged(&inside), "{:?}", inside.info);
     }
 
@@ -3369,8 +4202,17 @@ mod tests {
         let one = dns_query_stream(1, "a.com");
         let first = sniff_out(&mut r, 100, &one, 0);
         assert!(matches!(first.info, L7Info::Dns { id: 1, .. }));
-        let second = sniff_out(&mut r, 100 + one.len() as u32, &dns_query_stream(2, "b.com"), 0);
-        assert!(matches!(second.info, L7Info::Dns { id: 2, .. }), "{:?}", second.info);
+        let second = sniff_out(
+            &mut r,
+            100 + one.len() as u32,
+            &dns_query_stream(2, "b.com"),
+            0,
+        );
+        assert!(
+            matches!(second.info, L7Info::Dns { id: 2, .. }),
+            "{:?}",
+            second.info
+        );
     }
 
     #[test]
@@ -3380,16 +4222,26 @@ mod tests {
         let one = dns_query_stream(1, "a.com");
         let mut a = one.clone();
         a.extend_from_slice(&partial_message(60, 8));
-        assert!(matches!(sniff_out(&mut r, base, &a, 0).info, L7Info::Dns { id: 1, .. }));
+        assert!(matches!(
+            sniff_out(&mut r, base, &a, 0).info,
+            L7Info::Dns { id: 1, .. }
+        ));
         let a_end = base.wrapping_add(a.len() as u32);
-        assert!(a_end < base, "fixture premise: the boundary wrapped past zero");
+        assert!(
+            a_end < base,
+            "fixture premise: the boundary wrapped past zero"
+        );
         // Inside message two, now at a small wrapped sequence number.
         let inside = sniff_out(&mut r, a_end, &dns_query_stream(0x666, "forged.example"), 0);
         assert!(!is_forged(&inside), "{:?}", inside.info);
         // Message three starts exactly at message two's wrapped end.
         let boundary = base.wrapping_add(one.len() as u32 + 2 + 60);
         let third = sniff_out(&mut r, boundary, &dns_query_stream(3, "c.com"), 0);
-        assert!(matches!(third.info, L7Info::Dns { id: 3, .. }), "{:?}", third.info);
+        assert!(
+            matches!(third.info, L7Info::Dns { id: 3, .. }),
+            "{:?}",
+            third.info
+        );
     }
 
     #[test]
@@ -3397,8 +4249,16 @@ mod tests {
         let mut r = StreamReassembler::new();
         let mut a = dns_query_stream(1, "a.com");
         a.push(0x00); // one byte of message two's length prefix
-        assert!(matches!(sniff_out(&mut r, 100, &a, 0).info, L7Info::Dns { id: 1, .. }));
-        let next = sniff_out(&mut r, 100 + a.len() as u32, &dns_query_stream(0x666, "forged.example"), 0);
+        assert!(matches!(
+            sniff_out(&mut r, 100, &a, 0).info,
+            L7Info::Dns { id: 1, .. }
+        ));
+        let next = sniff_out(
+            &mut r,
+            100 + a.len() as u32,
+            &dns_query_stream(0x666, "forged.example"),
+            0,
+        );
         assert!(!is_forged(&next), "{:?}", next.info);
     }
 
@@ -3406,7 +4266,10 @@ mod tests {
     fn tcp_dns_retransmit_of_a_decided_message_does_not_decode_again() {
         let mut r = StreamReassembler::new();
         let one = dns_query_stream(1, "a.com");
-        assert!(matches!(sniff_out(&mut r, 100, &one, 0).info, L7Info::Dns { id: 1, .. }));
+        assert!(matches!(
+            sniff_out(&mut r, 100, &one, 0).info,
+            L7Info::Dns { id: 1, .. }
+        ));
         assert_eq!(sniff_out(&mut r, 100, &one, 1).info, L7Info::None);
     }
 
@@ -3417,17 +4280,35 @@ mod tests {
         tcp_segment("93.184.216.34", "192.168.1.10", 53, dst_port, seq, payload)
     }
 
-    fn sniff_from_53(r: &mut StreamReassembler, dst_port: u16, seq: u32, payload: &[u8], now_ms: u64) -> SniffOutcome {
+    fn sniff_from_53(
+        r: &mut StreamReassembler,
+        dst_port: u16,
+        seq: u32,
+        payload: &[u8],
+        now_ms: u64,
+    ) -> SniffOutcome {
         let key = dns_flow();
-        r.sniff(&from_53(dst_port, seq, payload), Some((&key, false)), now_ms)
+        r.sniff(
+            &from_53(dst_port, seq, payload),
+            Some((&key, false)),
+            now_ms,
+        )
     }
 
     #[test]
     fn a_client_hello_from_source_53_to_8443_decodes() {
         let mut r = StreamReassembler::new();
         let outcome = sniff_from_53(&mut r, 8443, 1, &build_client_hello("example.com"), 0);
-        assert!(matches!(outcome.info, L7Info::TlsClientHello { .. }), "{:?}", outcome.info);
-        assert_eq!(r.dns_framing_len(), 0, "a ClientHello is not a response and records no boundary");
+        assert!(
+            matches!(outcome.info, L7Info::TlsClientHello { .. }),
+            "{:?}",
+            outcome.info
+        );
+        assert_eq!(
+            r.dns_framing_len(),
+            0,
+            "a ClientHello is not a response and records no boundary"
+        );
     }
 
     #[test]
@@ -3436,9 +4317,17 @@ mod tests {
         let one = b"GET /one HTTP/1.1\r\nHost: a\r\n\r\n";
         let two = b"GET /two HTTP/1.1\r\nHost: a\r\n\r\n";
         let first = sniff_from_53(&mut r, 8080, 1, one, 0);
-        assert!(matches!(&first.info, L7Info::Http { path, .. } if path == "/one"), "{:?}", first.info);
+        assert!(
+            matches!(&first.info, L7Info::Http { path, .. } if path == "/one"),
+            "{:?}",
+            first.info
+        );
         let second = sniff_from_53(&mut r, 8080, 1 + one.len() as u32, two, 0);
-        assert!(matches!(&second.info, L7Info::Http { path, .. } if path == "/two"), "{:?}", second.info);
+        assert!(
+            matches!(&second.info, L7Info::Http { path, .. } if path == "/two"),
+            "{:?}",
+            second.info
+        );
     }
 
     #[test]
@@ -3448,16 +4337,25 @@ mod tests {
         let first = sniff_from_53(&mut r, 8443, 1, &hello[..20], 0);
         assert_eq!(first.info, L7Info::None);
         let done = sniff_from_53(&mut r, 8443, 21, &hello[20..], 1);
-        assert!(matches!(done.info, L7Info::TlsClientHello { .. }), "{:?}", done.info);
+        assert!(
+            matches!(done.info, L7Info::TlsClientHello { .. }),
+            "{:?}",
+            done.info
+        );
     }
 
     #[test]
     fn an_over_limit_response_from_source_53_suppresses_interior_segments() {
         let mut r = StreamReassembler::new();
         let key = dns_flow();
-        let tcb = TcpStreamKey { flow: key.clone(), from_local: false };
+        let tcb = TcpStreamKey {
+            flow: key.clone(),
+            from_local: false,
+        };
         // Declares 60,000 bytes; id 0x0001, flags 0x8180 (a response), one question.
-        let mut first = vec![0xea, 0x60, 0x00, 0x01, 0x81, 0x80, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+        let mut first = vec![
+            0xea, 0x60, 0x00, 0x01, 0x81, 0x80, 0x00, 0x01, 0, 0, 0, 0, 0, 0,
+        ];
         first.resize(1400, 0xaa);
         sniff_from_53(&mut r, 51000, 1, &first, 0);
         let mut seq = 1 + first.len() as u32;
@@ -3470,9 +4368,20 @@ mod tests {
             }
         }
         assert!(!r.segments.has_buffer(&tcb));
-        let forged = framed_dns(&crate::l7::dns_test_support::response(0x666, "forged.example", 1, 0, &[]));
+        let forged = framed_dns(&crate::l7::dns_test_support::response(
+            0x666,
+            "forged.example",
+            1,
+            0,
+            &[],
+        ));
         let outcome = sniff_from_53(&mut r, 51000, seq, &forged, 0);
-        assert_eq!(outcome.info, L7Info::None, "inside the declared message: {:?}", outcome.info);
+        assert_eq!(
+            outcome.info,
+            L7Info::None,
+            "inside the declared message: {:?}",
+            outcome.info
+        );
     }
 
     #[test]
@@ -3493,11 +4402,25 @@ mod tests {
         sniff_out(&mut r, 100, &a, 0);
         let inside = 100 + a.len() as u32;
         // Exactly at the timeout the entry still applies, and skips...
-        let at_limit = sniff_out(&mut r, inside, &dns_query_stream(0x666, "forged.example"), TCP_STREAM_IDLE_MS);
+        let at_limit = sniff_out(
+            &mut r,
+            inside,
+            &dns_query_stream(0x666, "forged.example"),
+            TCP_STREAM_IDLE_MS,
+        );
         assert!(!is_forged(&at_limit), "{:?}", at_limit.info);
         // ...but that skip did not refresh it, so one millisecond later it lapsed.
-        let after = sniff_out(&mut r, inside, &dns_query_stream(0x666, "forged.example"), TCP_STREAM_IDLE_MS + 1);
-        assert!(is_forged(&after), "a skipped segment must not keep the entry alive: {:?}", after.info);
+        let after = sniff_out(
+            &mut r,
+            inside,
+            &dns_query_stream(0x666, "forged.example"),
+            TCP_STREAM_IDLE_MS + 1,
+        );
+        assert!(
+            is_forged(&after),
+            "a skipped segment must not keep the entry alive: {:?}",
+            after.info
+        );
     }
 
     // ---- Messages that start inside a skipped segment (JAM-21 round 3) ----
@@ -3516,7 +4439,11 @@ mod tests {
             let mut r = StreamReassembler::new();
             for (i, chunk) in stream.chunks(1400).enumerate() {
                 let outcome = sniff_out(&mut r, 1 + (i * 1400) as u32, chunk, 0);
-                assert!(!is_forged(&outcome), "query at segment {k}, seen at {i}: {:?}", outcome.info);
+                assert!(
+                    !is_forged(&outcome),
+                    "query at segment {k}, seen at {i}: {:?}",
+                    outcome.info
+                );
             }
         }
     }
@@ -3526,7 +4453,10 @@ mod tests {
         let mut r = StreamReassembler::new();
         let mut seg1 = dns_query_stream(1, "a.com");
         seg1.extend_from_slice(&partial_message(50, 10));
-        assert!(matches!(sniff_out(&mut r, 100, &seg1, 0).info, L7Info::Dns { id: 1, .. }));
+        assert!(matches!(
+            sniff_out(&mut r, 100, &seg1, 0).info,
+            L7Info::Dns { id: 1, .. }
+        ));
         // The rest of message two, then a prefix declaring 60,000.
         let mut seg2 = vec![0xaa; 40];
         seg2.extend_from_slice(&60_000u16.to_be_bytes());
@@ -3543,12 +4473,20 @@ mod tests {
         let mut r = StreamReassembler::new();
         let mut seg1 = dns_query_stream(1, "a.com");
         seg1.push(0xea); // high byte of a 60,000-byte declaration
-        assert!(matches!(sniff_out(&mut r, 100, &seg1, 0).info, L7Info::Dns { id: 1, .. }));
+        assert!(matches!(
+            sniff_out(&mut r, 100, &seg1, 0).info,
+            L7Info::Dns { id: 1, .. }
+        ));
         let mut seg2 = vec![0x60];
         seg2.resize(100, 0xaa);
         let seq2 = 100 + seg1.len() as u32;
         assert_eq!(sniff_out(&mut r, seq2, &seg2, 0).info, L7Info::None);
-        let third = sniff_out(&mut r, seq2 + 100, &dns_query_stream(0x666, "forged.example"), 0);
+        let third = sniff_out(
+            &mut r,
+            seq2 + 100,
+            &dns_query_stream(0x666, "forged.example"),
+            0,
+        );
         assert!(!is_forged(&third), "{:?}", third.info);
     }
 
@@ -3569,7 +4507,12 @@ mod tests {
         let seq3 = seq2 + declaring.len() as u32;
         let filler = sniff_out(&mut r, seq3, &[0xaa; 100], 3_001);
         assert_eq!(filler.info, L7Info::None);
-        let forged = sniff_out(&mut r, seq3 + 100, &dns_query_stream(0x666, "forged.example"), 3_002);
+        let forged = sniff_out(
+            &mut r,
+            seq3 + 100,
+            &dns_query_stream(0x666, "forged.example"),
+            3_002,
+        );
         assert!(!is_forged(&forged), "{:?}", forged.info);
     }
 
@@ -3586,7 +4529,13 @@ mod tests {
     }
 
     fn dns_response_stream(id: u16) -> Vec<u8> {
-        framed_dns(&crate::l7::dns_test_support::response(id, "a.com", 1, 0, &[]))
+        framed_dns(&crate::l7::dns_test_support::response(
+            id,
+            "a.com",
+            1,
+            0,
+            &[],
+        ))
     }
 
     #[test]
@@ -3608,7 +4557,11 @@ mod tests {
                 for (i, chunk) in stream[first_len..].chunks(1400).enumerate() {
                     let seq = 1 + (first_len + i * 1400) as u32;
                     let outcome = sniff_from_53(&mut r, 51000, seq, chunk, 0);
-                    assert!(!is_forged(&outcome), "straddle {straddle}, query at {k}, seen at {i}: {:?}", outcome.info);
+                    assert!(
+                        !is_forged(&outcome),
+                        "straddle {straddle}, query at {k}, seen at {i}: {:?}",
+                        outcome.info
+                    );
                 }
             }
         }
@@ -3623,15 +4576,28 @@ mod tests {
             let mut seg1 = dns_response_stream(1);
             seg1.extend_from_slice(&two[..12]);
             let first = sniff_from_53(&mut r, 51000, 100, &seg1, 0);
-            assert!(matches!(first.info, L7Info::DnsResponse { id: 1, .. }), "{:?}", first.info);
+            assert!(
+                matches!(first.info, L7Info::DnsResponse { id: 1, .. }),
+                "{:?}",
+                first.info
+            );
             // The rest of message two, then too little of message three to
             // show its flags byte.
             let mut seg2 = two[12..].to_vec();
             seg2.extend_from_slice(&three[..straddle]);
             let seq2 = 100 + seg1.len() as u32;
-            assert_eq!(sniff_from_53(&mut r, 51000, seq2, &seg2, 0).info, L7Info::None);
+            assert_eq!(
+                sniff_from_53(&mut r, 51000, seq2, &seg2, 0).info,
+                L7Info::None
+            );
             let seq3 = seq2 + seg2.len() as u32;
-            let third = sniff_from_53(&mut r, 51000, seq3, &dns_query_stream(0x666, "forged.example"), 0);
+            let third = sniff_from_53(
+                &mut r,
+                51000,
+                seq3,
+                &dns_query_stream(0x666, "forged.example"),
+                0,
+            );
             assert!(!is_forged(&third), "straddle {straddle}: {:?}", third.info);
         }
     }
@@ -3644,12 +4610,29 @@ mod tests {
             let mut seg1 = dns_response_stream(1);
             seg1.push(hidden[0]);
             let first = sniff_from_53(&mut r, 51000, 100, &seg1, 0);
-            assert!(matches!(first.info, L7Info::DnsResponse { id: 1, .. }), "{:?}", first.info);
+            assert!(
+                matches!(first.info, L7Info::DnsResponse { id: 1, .. }),
+                "{:?}",
+                first.info
+            );
             let seq2 = 100 + seg1.len() as u32;
-            assert_eq!(sniff_from_53(&mut r, 51000, seq2, &hidden[1..1 + low_len], 0).info, L7Info::None);
+            assert_eq!(
+                sniff_from_53(&mut r, 51000, seq2, &hidden[1..1 + low_len], 0).info,
+                L7Info::None
+            );
             let seq3 = seq2 + low_len as u32;
-            let third = sniff_from_53(&mut r, 51000, seq3, &dns_query_stream(0x666, "forged.example"), 0);
-            assert!(!is_forged(&third), "low segment of {low_len} bytes: {:?}", third.info);
+            let third = sniff_from_53(
+                &mut r,
+                51000,
+                seq3,
+                &dns_query_stream(0x666, "forged.example"),
+                0,
+            );
+            assert!(
+                !is_forged(&third),
+                "low segment of {low_len} bytes: {:?}",
+                third.info
+            );
         }
     }
 
@@ -3673,10 +4656,20 @@ mod tests {
         let mut r = StreamReassembler::new();
         let mut last = None;
         for (i, chunk) in stream.chunks(1400).enumerate() {
-            last = Some(sniff_from_53(&mut r, 51000, 1 + (i * 1400) as u32, chunk, 0));
+            last = Some(sniff_from_53(
+                &mut r,
+                51000,
+                1 + (i * 1400) as u32,
+                chunk,
+                0,
+            ));
         }
         let done = last.expect("at least one segment");
-        assert!(matches!(done.info, L7Info::DnsResponse { id: 1, .. }), "{:?}", done.info);
+        assert!(
+            matches!(done.info, L7Info::DnsResponse { id: 1, .. }),
+            "{:?}",
+            done.info
+        );
         // The server acknowledges the client's next query from the boundary.
         sniff_from_53(&mut r, 51000, 1 + stream.len() as u32, &[], 1);
         let again = sniff_from_53(&mut r, 51000, 1401, &stream[1400..2800], 2);
@@ -3687,11 +4680,18 @@ mod tests {
     fn tcp_dns_ack_ahead_of_the_stream_does_not_move_the_boundary() {
         let mut r = StreamReassembler::new();
         let one = dns_query_stream(1, "a.com");
-        assert!(matches!(sniff_out(&mut r, 100, &one, 0).info, L7Info::Dns { id: 1, .. }));
+        assert!(matches!(
+            sniff_out(&mut r, 100, &one, 0).info,
+            L7Info::Dns { id: 1, .. }
+        ));
         let boundary = 100 + one.len() as u32;
         sniff_out(&mut r, boundary + 50_000, &[], 1);
         let second = sniff_out(&mut r, boundary, &dns_query_stream(2, "b.com"), 2);
-        assert!(matches!(second.info, L7Info::Dns { id: 2, .. }), "{:?}", second.info);
+        assert!(
+            matches!(second.info, L7Info::Dns { id: 2, .. }),
+            "{:?}",
+            second.info
+        );
     }
 
     #[test]
@@ -3702,8 +4702,17 @@ mod tests {
         sniff_out(&mut r, 100, &a, 0);
         let inside = 100 + a.len() as u32;
         sniff_out(&mut r, inside + 52, &[], TCP_STREAM_IDLE_MS);
-        let after = sniff_out(&mut r, inside, &dns_query_stream(0x666, "forged.example"), TCP_STREAM_IDLE_MS + 1);
-        assert!(is_forged(&after), "an empty segment must not keep the entry alive: {:?}", after.info);
+        let after = sniff_out(
+            &mut r,
+            inside,
+            &dns_query_stream(0x666, "forged.example"),
+            TCP_STREAM_IDLE_MS + 1,
+        );
+        assert!(
+            is_forged(&after),
+            "an empty segment must not keep the entry alive: {:?}",
+            after.info
+        );
     }
 
     #[test]
@@ -3711,7 +4720,10 @@ mod tests {
         let key = dns_flow();
         let mut r = StreamReassembler::new();
         let mut syn = dns_out(5, &[]);
-        syn.tcp_flags = Some(crate::parse::TcpFlags { syn: true, ..Default::default() });
+        syn.tcp_flags = Some(crate::parse::TcpFlags {
+            syn: true,
+            ..Default::default()
+        });
         r.sniff(&syn, Some((&key, true)), 0);
         assert_eq!(r.dns_framing_len(), 0, "bare SYN");
         sniff_out(&mut r, 6, &[], 1);
@@ -3732,8 +4744,17 @@ mod tests {
         sniff_out(&mut r, 114, &[0xaa; 28], 3_000);
         let two = dns_query_stream(2, "b.com");
         sniff_out(&mut r, 142, &two, 3_001);
-        let three = sniff_out(&mut r, 142 + two.len() as u32, &dns_query_stream(3, "c.com"), 3_002);
-        assert!(matches!(three.info, L7Info::Dns { id: 3, .. }), "{:?}", three.info);
+        let three = sniff_out(
+            &mut r,
+            142 + two.len() as u32,
+            &dns_query_stream(3, "c.com"),
+            3_002,
+        );
+        assert!(
+            matches!(three.info, L7Info::Dns { id: 3, .. }),
+            "{:?}",
+            three.info
+        );
     }
 
     #[test]
@@ -3755,7 +4776,11 @@ mod tests {
                     } else {
                         sniff_from_53(&mut r, 51000, seq, chunk, 0)
                     };
-                    assert!(!is_forged(&outcome), "from_local {from_local}, query at {k}, seen at {i}: {:?}", outcome.info);
+                    assert!(
+                        !is_forged(&outcome),
+                        "from_local {from_local}, query at {k}, seen at {i}: {:?}",
+                        outcome.info
+                    );
                 }
             }
         }
@@ -3768,14 +4793,25 @@ mod tests {
         let one = dns_query_stream(1, "a.com");
         sniff_out(&mut r, 1_000_000, &one, 0);
         let mut syn = dns_out(5, &[]);
-        syn.tcp_flags = Some(crate::parse::TcpFlags { syn: true, ..Default::default() });
+        syn.tcp_flags = Some(crate::parse::TcpFlags {
+            syn: true,
+            ..Default::default()
+        });
         r.sniff(&syn, Some((&key, true)), 1);
         let fresh = sniff_out(&mut r, 6, &dns_query_stream(2, "b.com"), 2);
-        assert!(matches!(fresh.info, L7Info::Dns { id: 2, .. }), "{:?}", fresh.info);
+        assert!(
+            matches!(fresh.info, L7Info::Dns { id: 2, .. }),
+            "{:?}",
+            fresh.info
+        );
     }
 
     fn dns_flow_n(n: usize) -> FlowKey {
-        FlowKey { local_port: 1024 + (n % 60_000) as u16, remote_addr: format!("10.9.{}.{}", (n / 256) % 256, n % 256), ..dns_flow() }
+        FlowKey {
+            local_port: 1024 + (n % 60_000) as u16,
+            remote_addr: format!("10.9.{}.{}", (n / 256) % 256, n % 256),
+            ..dns_flow()
+        }
     }
 
     #[test]
@@ -3788,16 +4824,39 @@ mod tests {
         }
         assert_eq!(r.dns_framing_len(), MAX_TCP_STREAMS);
         let key = dns_flow_n(MAX_TCP_STREAMS);
-        r.sniff(&dns_out_on(&key, 100, &one), Some((&key, true)), MAX_TCP_STREAMS as u64);
-        assert_eq!(r.dns_framing_len(), MAX_TCP_STREAMS, "limit + 1 evicts the oldest");
+        r.sniff(
+            &dns_out_on(&key, 100, &one),
+            Some((&key, true)),
+            MAX_TCP_STREAMS as u64,
+        );
+        assert_eq!(
+            r.dns_framing_len(),
+            MAX_TCP_STREAMS,
+            "limit + 1 evicts the oldest"
+        );
         // The oldest (n = 0) is the one gone: its retransmit decodes again.
         let oldest = dns_flow_n(0);
-        let again = r.sniff(&dns_out_on(&oldest, 100, &one), Some((&oldest, true)), 5_000);
-        assert!(matches!(again.info, L7Info::Dns { id: 1, .. }), "{:?}", again.info);
+        let again = r.sniff(
+            &dns_out_on(&oldest, 100, &one),
+            Some((&oldest, true)),
+            5_000,
+        );
+        assert!(
+            matches!(again.info, L7Info::Dns { id: 1, .. }),
+            "{:?}",
+            again.info
+        );
     }
 
     fn dns_out_on(key: &FlowKey, seq: u32, payload: &[u8]) -> ParsedPacket {
-        tcp_segment(&key.local_addr, &key.remote_addr, key.local_port, 53, seq, payload)
+        tcp_segment(
+            &key.local_addr,
+            &key.remote_addr,
+            key.local_port,
+            53,
+            seq,
+            payload,
+        )
     }
 
     #[test]
@@ -3808,8 +4867,17 @@ mod tests {
         sniff_out(&mut r, 100, &a, 0);
         assert_eq!(r.dns_framing_len(), 1);
         // Past the idle timeout the boundary no longer applies on arrival.
-        let late = sniff_out(&mut r, 100 + a.len() as u32, &dns_query_stream(0x666, "forged.example"), TCP_STREAM_IDLE_MS + 1);
-        assert!(is_forged(&late), "an idle entry must not keep skipping: {:?}", late.info);
+        let late = sniff_out(
+            &mut r,
+            100 + a.len() as u32,
+            &dns_query_stream(0x666, "forged.example"),
+            TCP_STREAM_IDLE_MS + 1,
+        );
+        assert!(
+            is_forged(&late),
+            "an idle entry must not keep skipping: {:?}",
+            late.info
+        );
         // And the periodic sweep drops it.
         let mut r = StreamReassembler::new();
         sniff_out(&mut r, 100, &a, 0);
@@ -3842,7 +4910,11 @@ mod tests {
         continuation.extend_from_slice(&[0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01]);
         let mut non_utf8 = header(1);
         non_utf8.extend_from_slice(&[2, 0xff, 0xfe, 0, 0x00, 0x01, 0x00, 0x01]);
-        vec![("root query", root), ("QDCOUNT=0", continuation), ("non-UTF-8 label", non_utf8)]
+        vec![
+            ("root query", root),
+            ("QDCOUNT=0", continuation),
+            ("non-UTF-8 label", non_utf8),
+        ]
     }
 
     #[test]
@@ -3850,10 +4922,27 @@ mod tests {
         for (what, message) in undecodable_messages() {
             let mut r = StreamReassembler::new();
             let rejected = framed_dns(&message);
-            assert_eq!(sniff_out(&mut r, 100, &rejected, 0).info, L7Info::None, "{what}");
-            assert_eq!(r.bytes_held(), 0, "{what}: the boundary already covers it, so nothing is held");
-            let next = sniff_out(&mut r, 100 + rejected.len() as u32, &dns_query_stream(2, "b.com"), 1);
-            assert!(matches!(next.info, L7Info::Dns { id: 2, .. }), "{what}: {:?}", next.info);
+            assert_eq!(
+                sniff_out(&mut r, 100, &rejected, 0).info,
+                L7Info::None,
+                "{what}"
+            );
+            assert_eq!(
+                r.bytes_held(),
+                0,
+                "{what}: the boundary already covers it, so nothing is held"
+            );
+            let next = sniff_out(
+                &mut r,
+                100 + rejected.len() as u32,
+                &dns_query_stream(2, "b.com"),
+                1,
+            );
+            assert!(
+                matches!(next.info, L7Info::Dns { id: 2, .. }),
+                "{what}: {:?}",
+                next.info
+            );
         }
     }
 
@@ -3864,10 +4953,22 @@ mod tests {
             let rejected = framed_dns(&message);
             let (head, tail) = rejected.split_at(8);
             sniff_out(&mut r, 100, head, 0);
-            assert!(r.bytes_held() > 0, "{what}: an incomplete message is still held");
+            assert!(
+                r.bytes_held() > 0,
+                "{what}: an incomplete message is still held"
+            );
             sniff_out(&mut r, 108, tail, 0);
-            let next = sniff_out(&mut r, 100 + rejected.len() as u32, &dns_query_stream(2, "b.com"), 1);
-            assert!(matches!(next.info, L7Info::Dns { id: 2, .. }), "{what}: {:?}", next.info);
+            let next = sniff_out(
+                &mut r,
+                100 + rejected.len() as u32,
+                &dns_query_stream(2, "b.com"),
+                1,
+            );
+            assert!(
+                matches!(next.info, L7Info::Dns { id: 2, .. }),
+                "{what}: {:?}",
+                next.info
+            );
         }
     }
 
@@ -3875,12 +4976,27 @@ mod tests {
     fn tcp_dns_from_53_response_after_a_complete_undecodable_one_decodes() {
         // The AXFR continuation shape: a response with no question section.
         let mut continuation = vec![0x12, 0x34, 0x84, 0x00, 0, 0, 0, 1, 0, 0, 0, 0];
-        continuation.extend_from_slice(&[0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0, 0, 1, 0x2c, 0, 4, 1, 2, 3, 4]);
+        continuation.extend_from_slice(&[
+            0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0, 0, 1, 0x2c, 0, 4, 1, 2, 3, 4,
+        ]);
         let rejected = framed_dns(&continuation);
         let mut r = StreamReassembler::new();
-        assert_eq!(sniff_from_53(&mut r, 51000, 100, &rejected, 0).info, L7Info::None);
-        let next = sniff_from_53(&mut r, 51000, 100 + rejected.len() as u32, &dns_response_stream(2), 1);
-        assert!(matches!(next.info, L7Info::DnsResponse { id: 2, .. }), "{:?}", next.info);
+        assert_eq!(
+            sniff_from_53(&mut r, 51000, 100, &rejected, 0).info,
+            L7Info::None
+        );
+        let next = sniff_from_53(
+            &mut r,
+            51000,
+            100 + rejected.len() as u32,
+            &dns_response_stream(2),
+            1,
+        );
+        assert!(
+            matches!(next.info, L7Info::DnsResponse { id: 2, .. }),
+            "{:?}",
+            next.info
+        );
     }
 
     #[test]
@@ -3917,7 +5033,10 @@ mod tests {
             ("query with EDNS", head(40, query, [1, 0, 0, 1])),
             ("response", head(60, [0x81, 0x80], [1, 2, 0, 0])),
             ("NXDOMAIN", head(90, [0x81, 0x83], [1, 0, 1, 0])),
-            ("AXFR continuation", head(60_000, [0x84, 0x00], [0, 500, 0, 0])),
+            (
+                "AXFR continuation",
+                head(60_000, [0x84, 0x00], [0, 500, 0, 0]),
+            ),
             ("inverse query opcode", head(30, [0x08, 0x00], [1, 0, 0, 0])),
             ("status opcode", head(30, [0x10, 0x00], [1, 0, 0, 0])),
             ("NOTIFY", head(30, [0x20, 0x00], [1, 0, 0, 0])),
@@ -3927,12 +5046,18 @@ mod tests {
             ("NOTZONE", head(30, [0xa8, 0x0a], [1, 0, 0, 0])),
             ("AD and CD set", head(30, [0x01, 0x30], [1, 0, 0, 0])),
             ("header alone", head(12, query, [0, 0, 0, 0])),
-            ("two questions on a response", head(60, [0x81, 0x80], [2, 0, 0, 0])),
+            (
+                "two questions on a response",
+                head(60, [0x81, 0x80], [2, 0, 0, 0]),
+            ),
             ("exact question fit", head(17, query, [1, 0, 0, 0])),
             ("exact answer fit", head(23, [0x81, 0x80], [0, 1, 0, 0])),
             ("exact authority fit", head(23, [0x81, 0x80], [0, 0, 1, 0])),
             ("exact additional fit", head(23, [0x81, 0x80], [0, 0, 0, 1])),
-            ("exact fit of all four", head(50, [0x81, 0x80], [1, 1, 1, 1])),
+            (
+                "exact fit of all four",
+                head(50, [0x81, 0x80], [1, 1, 1, 1]),
+            ),
         ] {
             assert!(looks_like_dns_tcp_start(&bytes), "{what}");
         }
@@ -3942,7 +5067,10 @@ mod tests {
     fn start_check_rejects_one_head_per_clause() {
         let query = [0x01, 0x00];
         let mut cases = vec![
-            ("header cut one byte short", head(30, query, [1, 0, 0, 0])[..13].to_vec()),
+            (
+                "header cut one byte short",
+                head(30, query, [1, 0, 0, 0])[..13].to_vec(),
+            ),
             ("Z set", head(30, [0x01, 0x40], [1, 0, 0, 0])),
             ("rcode 12", head(30, [0x81, 0x0c], [1, 0, 0, 0])),
             ("rcode on a query", head(30, [0x01, 0x01], [1, 0, 0, 0])),
@@ -3950,14 +5078,29 @@ mod tests {
             ("declared below the header", head(11, query, [0, 0, 0, 0])),
             ("question one byte over", head(16, query, [1, 0, 0, 0])),
             ("answer one byte over", head(22, [0x81, 0x80], [0, 1, 0, 0])),
-            ("authority one byte over", head(22, [0x81, 0x80], [0, 0, 1, 0])),
-            ("additional one byte over", head(22, [0x81, 0x80], [0, 0, 0, 1])),
-            ("all four one byte over", head(49, [0x81, 0x80], [1, 1, 1, 1])),
-            ("every count at its maximum", head(u16::MAX, [0x81, 0x80], [u16::MAX; 4])),
+            (
+                "authority one byte over",
+                head(22, [0x81, 0x80], [0, 0, 1, 0]),
+            ),
+            (
+                "additional one byte over",
+                head(22, [0x81, 0x80], [0, 0, 0, 1]),
+            ),
+            (
+                "all four one byte over",
+                head(49, [0x81, 0x80], [1, 1, 1, 1]),
+            ),
+            (
+                "every count at its maximum",
+                head(u16::MAX, [0x81, 0x80], [u16::MAX; 4]),
+            ),
             ("two questions on a query", head(60, query, [2, 0, 0, 0])),
         ];
         for opcode in [3u8, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
-            cases.push(("unassigned opcode", head(30, [opcode << 3, 0x00], [1, 0, 0, 0])));
+            cases.push((
+                "unassigned opcode",
+                head(30, [opcode << 3, 0x00], [1, 0, 0, 0]),
+            ));
         }
         for (what, bytes) in cases {
             assert!(!looks_like_dns_tcp_start(&bytes), "{what}: {bytes:02x?}");
@@ -3972,19 +5115,35 @@ mod tests {
         let mut r = StreamReassembler::new();
         assert_eq!(sniff_out(&mut r, 100, &frame, 0).info, L7Info::None);
         assert_eq!(r.dns_framing_len(), 1);
-        let next = sniff_out(&mut r, 100 + frame.len() as u32, &dns_query_stream(2, "b.com"), 1);
-        assert!(matches!(next.info, L7Info::Dns { id: 2, .. }), "{:?}", next.info);
+        let next = sniff_out(
+            &mut r,
+            100 + frame.len() as u32,
+            &dns_query_stream(2, "b.com"),
+            1,
+        );
+        assert!(
+            matches!(next.info, L7Info::Dns { id: 2, .. }),
+            "{:?}",
+            next.info
+        );
     }
 
     #[test]
     fn a_frame_declaring_less_than_a_header_at_a_boundary_stays_held() {
         let mut r = StreamReassembler::new();
         let one = dns_query_stream(1, "a.com");
-        assert!(matches!(sniff_out(&mut r, 100, &one, 0).info, L7Info::Dns { id: 1, .. }));
+        assert!(matches!(
+            sniff_out(&mut r, 100, &one, 0).info,
+            L7Info::Dns { id: 1, .. }
+        ));
         let mut tiny = 5u16.to_be_bytes().to_vec();
         tiny.extend_from_slice(&[0; 5]);
         sniff_out(&mut r, 100 + one.len() as u32, &tiny, 1);
-        assert_eq!(r.dns_framing_len(), 0, "the walk stops at it, so no boundary covers it");
+        assert_eq!(
+            r.dns_framing_len(),
+            0,
+            "the walk stops at it, so no boundary covers it"
+        );
         assert!(r.bytes_held() > 0);
     }
 
@@ -4069,14 +5228,22 @@ mod tests {
         let ascii = b"10.0.0.0/8 ip4:192.0.2.0/24 ~all ".repeat(24);
         let mut answers = Vec::new();
         for _ in 0..40 {
-            answers.extend_from_slice(&[0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0, 0, 1, 0x2c, 0, 4, 1, 2, 3, 4]);
+            answers.extend_from_slice(&[
+                0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0, 0, 1, 0x2c, 0, 4, 1, 2, 3, 4,
+            ]);
         }
         let mut tails = Vec::new();
         for offset in 0..33 {
-            tails.push((format!("ascii at {offset}"), ascii[offset..offset + 600].to_vec()));
+            tails.push((
+                format!("ascii at {offset}"),
+                ascii[offset..offset + 600].to_vec(),
+            ));
         }
         for offset in 0..16 {
-            tails.push((format!("answers at {offset}"), answers[offset..offset + 600].to_vec()));
+            tails.push((
+                format!("answers at {offset}"),
+                answers[offset..offset + 600].to_vec(),
+            ));
         }
         tails
     }
@@ -4098,7 +5265,11 @@ mod tests {
             sniff_out(&mut r, 100, &tail, 0);
             assert_eq!(r.dns_framing_len(), 0, "{what}");
             let real = third_message_after_the_window(&mut r, 100 + tail.len() as u32);
-            assert!(matches!(real.info, L7Info::Dns { id: 9, .. }), "{what}: {:?}", real.info);
+            assert!(
+                matches!(real.info, L7Info::Dns { id: 9, .. }),
+                "{what}: {:?}",
+                real.info
+            );
         }
     }
 
@@ -4107,15 +5278,25 @@ mod tests {
         for (what, tail) in message_tails() {
             let mut r = StreamReassembler::new();
             let one = dns_query_stream(1, "a.com");
-            assert!(matches!(sniff_out(&mut r, 100, &one, 0).info, L7Info::Dns { id: 1, .. }));
+            assert!(matches!(
+                sniff_out(&mut r, 100, &one, 0).info,
+                L7Info::Dns { id: 1, .. }
+            ));
             let boundary = 100 + one.len() as u32;
             // The head of the next message never reached the capture.
             let tail_seq = boundary + 500;
             sniff_out(&mut r, tail_seq, &tail, 1);
-            let entry = r.dns_framing.entries[&TcpStreamKey { flow: dns_flow(), from_local: true }];
+            let entry = r.dns_framing.entries[&TcpStreamKey {
+                flow: dns_flow(),
+                from_local: true,
+            }];
             assert_eq!(entry.next_message_seq, boundary, "{what}");
             let real = third_message_after_the_window(&mut r, tail_seq + tail.len() as u32);
-            assert!(matches!(real.info, L7Info::Dns { id: 9, .. }), "{what}: {:?}", real.info);
+            assert!(
+                matches!(real.info, L7Info::Dns { id: 9, .. }),
+                "{what}: {:?}",
+                real.info
+            );
         }
     }
 
@@ -4133,10 +5314,17 @@ mod tests {
     #[test]
     fn a_head_too_short_to_show_its_header_records_its_boundary_once_it_arrives() {
         let first = partial_message(5_000, 1398);
-        let key = TcpStreamKey { flow: dns_flow(), from_local: true };
+        let key = TcpStreamKey {
+            flow: dns_flow(),
+            from_local: true,
+        };
         let mut r = StreamReassembler::new();
         sniff_out(&mut r, 100, &first[..13], 0);
-        assert_eq!(r.dns_framing_len(), 0, "a head without all its counts proves nothing about the start");
+        assert_eq!(
+            r.dns_framing_len(),
+            0,
+            "a head without all its counts proves nothing about the start"
+        );
         sniff_out(&mut r, 113, &first[13..], 0);
         assert_eq!(r.dns_framing.entries[&key].next_message_seq, 100 + 5_002);
     }
@@ -4145,15 +5333,27 @@ mod tests {
     fn a_reordered_tail_leaves_the_verified_boundary_for_its_head() {
         let mut r = StreamReassembler::new();
         let one = dns_query_stream(1, "a.com");
-        assert!(matches!(sniff_out(&mut r, 100, &one, 0).info, L7Info::Dns { id: 1, .. }));
+        assert!(matches!(
+            sniff_out(&mut r, 100, &one, 0).info,
+            L7Info::Dns { id: 1, .. }
+        ));
         let boundary = 100 + one.len() as u32;
         let (_, tail) = message_tails().remove(0);
         let head = partial_message(5_000, 98);
-        let key = TcpStreamKey { flow: dns_flow(), from_local: true };
+        let key = TcpStreamKey {
+            flow: dns_flow(),
+            from_local: true,
+        };
         sniff_out(&mut r, boundary + 100, &tail, 1);
-        assert_eq!(r.dns_framing.entries[&key].next_message_seq, boundary, "the tail moved nothing");
+        assert_eq!(
+            r.dns_framing.entries[&key].next_message_seq, boundary,
+            "the tail moved nothing"
+        );
         sniff_out(&mut r, boundary, &head, 2);
-        assert_eq!(r.dns_framing.entries[&key].next_message_seq, boundary + 5_002);
+        assert_eq!(
+            r.dns_framing.entries[&key].next_message_seq,
+            boundary + 5_002
+        );
     }
 
     #[test]
@@ -4161,8 +5361,14 @@ mod tests {
         // Through the real parser and reassembler, as the capture loop does:
         // the UDP payload is the bare message, so a decode must start at byte 0.
         let udp_packet = |payload: &[u8]| {
-            let mut ip = Ipv4Header::new((8 + payload.len()) as u16, 64, IpNumber::UDP, v4("192.168.1.10"), v4("93.184.216.34"))
-                .expect("fixture");
+            let mut ip = Ipv4Header::new(
+                (8 + payload.len()) as u16,
+                64,
+                IpNumber::UDP,
+                v4("192.168.1.10"),
+                v4("93.184.216.34"),
+            )
+            .expect("fixture");
             ip.header_checksum = ip.calc_header_checksum();
             let mut data = Vec::new();
             ip.write(&mut data).expect("fixture");
@@ -4173,15 +5379,27 @@ mod tests {
             data.extend_from_slice(payload);
             parse_packet(&data, LinkType::Raw).expect("fixture must parse")
         };
-        let key = FlowKey { protocol: TransportProtocol::Udp, remote_port: 53, ..flow_key() };
+        let key = FlowKey {
+            protocol: TransportProtocol::Udp,
+            remote_port: 53,
+            ..flow_key()
+        };
         let mut r = StreamReassembler::new();
         let bare = crate::l7::dns_test_support::query(0x1234, "a.com", 1);
         let outcome = r.sniff(&udp_packet(&bare), Some((&key, true)), 0);
-        assert!(matches!(outcome.info, L7Info::Dns { id: 0x1234, .. }), "{:?}", outcome.info);
+        assert!(
+            matches!(outcome.info, L7Info::Dns { id: 0x1234, .. }),
+            "{:?}",
+            outcome.info
+        );
         // A length-prefixed message over UDP is not TCP framing: the prefix
         // shifts every field, so it must not decode as the framed message.
         let outcome = r.sniff(&udp_packet(&framed_dns(&bare)), Some((&key, true)), 0);
-        assert!(!matches!(outcome.info, L7Info::Dns { id: 0x1234, .. }), "{:?}", outcome.info);
+        assert!(
+            !matches!(outcome.info, L7Info::Dns { id: 0x1234, .. }),
+            "{:?}",
+            outcome.info
+        );
         assert_eq!(r.bytes_held(), 0);
         assert_eq!(r.dns_framing_len(), 0, "UDP keeps no framing state");
     }
@@ -4193,7 +5411,10 @@ mod tests {
             ReassemblyStatus::IncompleteTruncatedAtCapture.label(),
             "incomplete — frames truncated at capture"
         );
-        assert_eq!(ReassemblyStatus::IncompleteMissingFrames.label(), "incomplete — frames missing");
+        assert_eq!(
+            ReassemblyStatus::IncompleteMissingFrames.label(),
+            "incomplete — frames missing"
+        );
         assert!(ReassemblyStatus::Reassembled.is_complete());
         assert!(!ReassemblyStatus::IncompleteTruncatedAtCapture.is_complete());
         assert!(!ReassemblyStatus::IncompleteMissingFrames.is_complete());
@@ -4204,17 +5425,43 @@ mod tests {
         let mut r = StreamReassembler::new();
         assert_eq!(r.bytes_held(), 0);
         let key = flow_key();
-        let a = tcp_segment("192.168.1.10", "93.184.216.34", 51000, 80, 100, b"GET /partial");
+        let a = tcp_segment(
+            "192.168.1.10",
+            "93.184.216.34",
+            51000,
+            80,
+            100,
+            b"GET /partial",
+        );
         r.sniff(&a, Some((&key, true)), 0);
-        assert_eq!(r.bytes_held(), r.segments.bytes_held(), "the facade reports retained vector capacities");
+        assert_eq!(
+            r.bytes_held(),
+            r.segments.bytes_held(),
+            "the facade reports retained vector capacities"
+        );
 
         let datagram = udp_dns_datagram();
-        let fragment = ipv4_fragment("10.0.0.1", "10.0.0.2", 99, IpNumber::UDP, 0, true, &datagram[..16]);
+        let fragment = ipv4_fragment(
+            "10.0.0.1",
+            "10.0.0.2",
+            99,
+            IpNumber::UDP,
+            0,
+            true,
+            &datagram[..16],
+        );
         r.sniff(&fragment, None, 0);
-        assert_eq!(r.bytes_held(), r.fragments.bytes_held() + r.segments.bytes_held());
+        assert_eq!(
+            r.bytes_held(),
+            r.fragments.bytes_held() + r.segments.bytes_held()
+        );
 
         r.maybe_evict(TCP_STREAM_IDLE_MS + 2_000);
-        assert_eq!(r.bytes_held(), 0, "eviction must actually release the memory it accounts for");
+        assert_eq!(
+            r.bytes_held(),
+            0,
+            "eviction must actually release the memory it accounts for"
+        );
     }
 
     #[test]

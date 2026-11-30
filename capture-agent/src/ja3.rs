@@ -9,8 +9,18 @@ pub struct ClientHelloFields {
 /// Standard JA3 field string: TLSVersion,CipherSuites,Extensions,EllipticCurves,ECPointFormats
 /// (dash-joined within each field, comma-joined between fields), MD5-hashed to hex.
 fn ja3_string(fields: &ClientHelloFields) -> String {
-    let join_u16 = |v: &[u16]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("-");
-    let join_u8 = |v: &[u8]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("-");
+    let join_u16 = |v: &[u16]| {
+        v.iter()
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join("-")
+    };
+    let join_u8 = |v: &[u8]| {
+        v.iter()
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join("-")
+    };
     format!(
         "{},{},{},{},{}",
         fields.tls_version,
@@ -35,7 +45,10 @@ const KNOWN_LABELS: &[(&str, &str)] = &[
 ];
 
 pub fn label_for_ja3(hash: &str) -> Option<&'static str> {
-    KNOWN_LABELS.iter().find(|(h, _)| *h == hash).map(|(_, label)| *label)
+    KNOWN_LABELS
+        .iter()
+        .find(|(h, _)| *h == hash)
+        .map(|(_, label)| *label)
 }
 
 // Test module
@@ -62,8 +75,15 @@ mod tests {
         let f = chrome_like_fields();
         let hash1 = compute_ja3(&f);
         let hash2 = compute_ja3(&f);
-        assert_eq!(hash1, hash2, "JA3 must be deterministic for identical input");
-        assert_eq!(hash1.len(), 32, "JA3 is the hex-encoded MD5 of the field string, always 32 chars");
+        assert_eq!(
+            hash1, hash2,
+            "JA3 must be deterministic for identical input"
+        );
+        assert_eq!(
+            hash1.len(),
+            32,
+            "JA3 is the hex-encoded MD5 of the field string, always 32 chars"
+        );
     }
 
     #[test]

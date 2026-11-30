@@ -41,7 +41,10 @@ pub struct ControlLines<R> {
 
 impl<R: AsyncBufRead + Unpin> ControlLines<R> {
     pub fn new(reader: R) -> Self {
-        ControlLines { reader, buf: Vec::new() }
+        ControlLines {
+            reader,
+            buf: Vec::new(),
+        }
     }
 
     pub async fn next_line(&mut self) -> std::io::Result<ControlRead> {
@@ -106,7 +109,10 @@ mod tests {
         let mut out = Vec::new();
         loop {
             let r = lines.next_line().await.unwrap();
-            let stop = matches!(r, ControlRead::Eof | ControlRead::TooLong | ControlRead::NotUtf8);
+            let stop = matches!(
+                r,
+                ControlRead::Eof | ControlRead::TooLong | ControlRead::NotUtf8
+            );
             out.push(r);
             if stop {
                 return out;
@@ -163,7 +169,13 @@ mod tests {
     async fn a_line_exactly_at_the_cap_is_read() {
         let input = line_of(MAX_CONTROL_LINE_BYTES);
         let out = read_all(&input).await;
-        assert_eq!(out, vec![ControlRead::Line("a".repeat(MAX_CONTROL_LINE_BYTES - 1)), ControlRead::Eof]);
+        assert_eq!(
+            out,
+            vec![
+                ControlRead::Line("a".repeat(MAX_CONTROL_LINE_BYTES - 1)),
+                ControlRead::Eof
+            ]
+        );
     }
 
     #[tokio::test]
@@ -178,20 +190,35 @@ mod tests {
         let input = vec![b'{'; 4 * MAX_CONTROL_LINE_BYTES];
         let mut lines = ControlLines::new(BufReader::with_capacity(512, &input[..]));
         assert_eq!(lines.next_line().await.unwrap(), ControlRead::TooLong);
-        assert!(lines.buf.capacity() <= MAX_CONTROL_LINE_BYTES, "buffered {}", lines.buf.capacity());
+        assert!(
+            lines.buf.capacity() <= MAX_CONTROL_LINE_BYTES,
+            "buffered {}",
+            lines.buf.capacity()
+        );
     }
 
     #[tokio::test]
     async fn lines_split_across_reads_are_joined() {
         let (mut tx, rx) = tokio::io::duplex(8);
         let writer = tokio::spawn(async move {
-            for chunk in [&b"{\"type\":"[..], b"\"pause\"}", b"\n{\"type\":\"res", b"ume\"}\n"] {
+            for chunk in [
+                &b"{\"type\":"[..],
+                b"\"pause\"}",
+                b"\n{\"type\":\"res",
+                b"ume\"}\n",
+            ] {
                 tx.write_all(chunk).await.unwrap();
             }
         });
         let mut lines = ControlLines::new(BufReader::new(rx));
-        assert_eq!(lines.next_line().await.unwrap(), ControlRead::Line("{\"type\":\"pause\"}".into()));
-        assert_eq!(lines.next_line().await.unwrap(), ControlRead::Line("{\"type\":\"resume\"}".into()));
+        assert_eq!(
+            lines.next_line().await.unwrap(),
+            ControlRead::Line("{\"type\":\"pause\"}".into())
+        );
+        assert_eq!(
+            lines.next_line().await.unwrap(),
+            ControlRead::Line("{\"type\":\"resume\"}".into())
+        );
         writer.await.unwrap();
         assert_eq!(lines.next_line().await.unwrap(), ControlRead::Eof);
     }
@@ -213,7 +240,10 @@ mod tests {
     async fn a_final_line_without_lf_still_counts_as_lines_did() {
         assert_eq!(
             read_all(b"{\"type\":\"pause\"}").await,
-            vec![ControlRead::Line("{\"type\":\"pause\"}".into()), ControlRead::Eof]
+            vec![
+                ControlRead::Line("{\"type\":\"pause\"}".into()),
+                ControlRead::Eof
+            ]
         );
         assert_eq!(read_all(b"").await, vec![ControlRead::Eof]);
     }
@@ -221,7 +251,13 @@ mod tests {
     #[tokio::test]
     async fn a_final_line_without_lf_counts_its_missing_lf_against_the_cap() {
         let fits = vec![b'a'; MAX_CONTROL_LINE_BYTES - 1];
-        assert_eq!(read_all(&fits).await, vec![ControlRead::Line("a".repeat(MAX_CONTROL_LINE_BYTES - 1)), ControlRead::Eof]);
+        assert_eq!(
+            read_all(&fits).await,
+            vec![
+                ControlRead::Line("a".repeat(MAX_CONTROL_LINE_BYTES - 1)),
+                ControlRead::Eof
+            ]
+        );
         let over = vec![b'a'; MAX_CONTROL_LINE_BYTES];
         assert_eq!(read_all(&over).await, vec![ControlRead::TooLong]);
     }
@@ -229,7 +265,11 @@ mod tests {
     #[tokio::test]
     async fn a_trickled_line_never_grows_the_buffer_past_the_cap() {
         let input = line_of(MAX_CONTROL_LINE_BYTES);
-        let mut lines = ControlLines::new(Trickle { data: &input, pos: 0, ready: false });
+        let mut lines = ControlLines::new(Trickle {
+            data: &input,
+            pos: 0,
+            ready: false,
+        });
         let (mut seen, mut grows) = (0, 0);
         // Each read yields once per byte; a zero timeout cancels it there.
         loop {
@@ -254,14 +294,19 @@ mod tests {
 
     #[tokio::test]
     async fn non_utf8_is_reported_not_lossily_decoded() {
-        assert_eq!(read_all(b"{\"type\":\"pa\xffuse\"}\n").await, vec![ControlRead::NotUtf8]);
+        assert_eq!(
+            read_all(b"{\"type\":\"pa\xffuse\"}\n").await,
+            vec![ControlRead::NotUtf8]
+        );
     }
 
     #[tokio::test]
     async fn a_long_unknown_field_under_the_cap_reaches_the_parser() {
         let line = format!("{{\"type\":\"pause\",\"x\":\"{}\"}}\n", "z".repeat(30_000));
         let out = read_all(line.as_bytes()).await;
-        let ControlRead::Line(text) = &out[0] else { panic!("{out:?}") };
+        let ControlRead::Line(text) = &out[0] else {
+            panic!("{out:?}")
+        };
         assert!(matches!(
             crate::wire::classify_control_line(text),
             crate::wire::ControlLine::Message(crate::wire::ControlMessage::Pause)
@@ -275,9 +320,12 @@ mod tests {
         let line = format!("{{\"type\":\"register_decrypt_eligible\",\"pid\":4294967295,\"keylogPath\":\"{path}\"}}\n");
         assert!(line.len() < MAX_CONTROL_LINE_BYTES, "{} bytes", line.len());
         let out = read_all(line.as_bytes()).await;
-        let ControlRead::Line(text) = &out[0] else { panic!("{out:?}") };
-        let crate::wire::ControlLine::Message(crate::wire::ControlMessage::RegisterDecryptEligible { keylog_path, .. }) =
-            crate::wire::classify_control_line(text)
+        let ControlRead::Line(text) = &out[0] else {
+            panic!("{out:?}")
+        };
+        let crate::wire::ControlLine::Message(
+            crate::wire::ControlMessage::RegisterDecryptEligible { keylog_path, .. },
+        ) = crate::wire::classify_control_line(text)
         else {
             panic!("not a register_decrypt_eligible control")
         };
@@ -305,7 +353,9 @@ mod tests {
         );
         assert!(line.len() <= MAX_CONTROL_LINE_BYTES, "{} bytes", line.len());
         let out = read_all(line.as_bytes()).await;
-        let ControlRead::Line(text) = &out[0] else { panic!("{out:?}") };
+        let ControlRead::Line(text) = &out[0] else {
+            panic!("{out:?}")
+        };
         assert!(matches!(
             crate::wire::classify_control_line(text),
             crate::wire::ControlLine::Message(crate::wire::ControlMessage::SetIoSeries { .. })
@@ -318,9 +368,13 @@ mod tests {
         let mut lines = ControlLines::new(BufReader::new(rx));
         tx.write_all(b"{\"type\":").await.unwrap();
         // Poll until it blocks waiting for more, then drop that future.
-        let pending = tokio::time::timeout(std::time::Duration::from_millis(50), lines.next_line()).await;
+        let pending =
+            tokio::time::timeout(std::time::Duration::from_millis(50), lines.next_line()).await;
         assert!(pending.is_err(), "read finished without an LF");
         tx.write_all(b"\"pause\"}\n").await.unwrap();
-        assert_eq!(lines.next_line().await.unwrap(), ControlRead::Line("{\"type\":\"pause\"}".into()));
+        assert_eq!(
+            lines.next_line().await.unwrap(),
+            ControlRead::Line("{\"type\":\"pause\"}".into())
+        );
     }
 }

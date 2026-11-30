@@ -14,18 +14,41 @@ use capture_agent::fields::{ByteRegion, Field, FieldType, FieldValue};
 use libfuzzer_sys::fuzz_target;
 
 fn field(path: &str, field_type: FieldType, value: Option<FieldValue>) -> Field {
-    Field { path: path.into(), label: path.into(), group: None, field_type, value, region: ByteRegion::Header, offset: 0, len: 0 }
+    Field {
+        path: path.into(),
+        label: path.into(),
+        group: None,
+        field_type,
+        value,
+        region: ByteRegion::Header,
+        offset: 0,
+        len: 0,
+    }
 }
 
 fuzz_target!(|data: &[u8]| {
-    let Ok(source) = std::str::from_utf8(data) else { return };
+    let Ok(source) = std::str::from_utf8(data) else {
+        return;
+    };
     let fields = [
         field("tcp", FieldType::Group, None),
         field("tcp.dst_port", FieldType::Uint, Some(FieldValue::Uint(443))),
         field("big", FieldType::Uint, Some(FieldValue::Uint(u64::MAX))),
-        field("tcp.flags.syn", FieldType::Bool, Some(FieldValue::Bool(true))),
-        field("dns.qry.name", FieldType::Str, Some(FieldValue::Str("Example.COM".into()))),
-        field("ip.src", FieldType::Addr, Some(FieldValue::Str("2001:DB8::1".into()))),
+        field(
+            "tcp.flags.syn",
+            FieldType::Bool,
+            Some(FieldValue::Bool(true)),
+        ),
+        field(
+            "dns.qry.name",
+            FieldType::Str,
+            Some(FieldValue::Str("Example.COM".into())),
+        ),
+        field(
+            "ip.src",
+            FieldType::Addr,
+            Some(FieldValue::Str("2001:DB8::1".into())),
+        ),
         field("app.bytes", FieldType::Bytes, None),
     ];
     match compile(source) {
@@ -37,8 +60,16 @@ fuzz_target!(|data: &[u8]| {
         }
         Err(error) => {
             if let Ok(all) = compile_for_series(source) {
-                assert!(source.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}').is_empty(), "series wrapper accepted a rejected filter");
-                assert!(all.matches(&fields, 0), "an empty series filter must match every frame");
+                assert!(
+                    source
+                        .trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}')
+                        .is_empty(),
+                    "series wrapper accepted a rejected filter"
+                );
+                assert!(
+                    all.matches(&fields, 0),
+                    "an empty series filter must match every frame"
+                );
             }
             assert!(!error.message.is_empty());
         }

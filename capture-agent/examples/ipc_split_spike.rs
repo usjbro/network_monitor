@@ -22,7 +22,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn now_nanos() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64
 }
 
 /// Child role: reads [4-byte LE length][8-byte LE send-time-nanos][payload]
@@ -56,7 +59,11 @@ fn run_child() {
     let n = latencies_ns.len().max(1);
     let pct = |p: f64| -> u64 { latencies_ns[((n - 1) as f64 * p) as usize] };
     let sum: u128 = latencies_ns.iter().map(|&x| x as u128).sum();
-    let mean_ns = if latencies_ns.is_empty() { 0 } else { (sum / n as u128) as u64 };
+    let mean_ns = if latencies_ns.is_empty() {
+        0
+    } else {
+        (sum / n as u128) as u64
+    };
 
     println!(
         "CHILD_RESULT frames={} bytes={} min_us={:.1} mean_us={:.1} p50_us={:.1} p99_us={:.1} max_us={:.1}",
@@ -122,7 +129,9 @@ fn run_scenario(name: &str, payload_size: usize, duration: Duration, target_pps:
     drop(stdin); // EOF to child
 
     let mut summary = String::new();
-    stdout.read_to_string(&mut summary).expect("read child summary");
+    stdout
+        .read_to_string(&mut summary)
+        .expect("read child summary");
     let elapsed = start.elapsed();
     child.wait().expect("wait child");
 
@@ -144,10 +153,32 @@ fn main() {
     }
 
     println!("IPC split-process spike (issue #91) -- capture-agent process boundary cost");
-    println!("Each scenario: real two-process pipe, length-prefixed frames, measured one-way latency.\n");
+    println!(
+        "Each scenario: real two-process pipe, length-prefixed frames, measured one-way latency.\n"
+    );
 
-    run_scenario("64B unpaced (max throughput, small-packet worst case)", 64, Duration::from_secs(2), None);
-    run_scenario("64B @ 50,000 pps (aggressive small-packet rate)", 64, Duration::from_secs(2), Some(50_000));
-    run_scenario("1500B unpaced (max throughput, bandwidth ceiling)", 1500, Duration::from_secs(2), None);
-    run_scenario("1500B @ 50,000 pps (600 Mbps -- above home-gigabit sustained)", 1500, Duration::from_secs(2), Some(50_000));
+    run_scenario(
+        "64B unpaced (max throughput, small-packet worst case)",
+        64,
+        Duration::from_secs(2),
+        None,
+    );
+    run_scenario(
+        "64B @ 50,000 pps (aggressive small-packet rate)",
+        64,
+        Duration::from_secs(2),
+        Some(50_000),
+    );
+    run_scenario(
+        "1500B unpaced (max throughput, bandwidth ceiling)",
+        1500,
+        Duration::from_secs(2),
+        None,
+    );
+    run_scenario(
+        "1500B @ 50,000 pps (600 Mbps -- above home-gigabit sustained)",
+        1500,
+        Duration::from_secs(2),
+        Some(50_000),
+    );
 }

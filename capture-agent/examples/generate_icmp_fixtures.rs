@@ -42,7 +42,11 @@ fn build_echo_request(identifier: u16, sequence: u16) -> [u8; 8] {
 
 fn open_icmp_socket() -> UdpSocket {
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, libc::IPPROTO_ICMP) };
-    assert!(fd >= 0, "socket() failed: {}", std::io::Error::last_os_error());
+    assert!(
+        fd >= 0,
+        "socket() failed: {}",
+        std::io::Error::last_os_error()
+    );
     unsafe { UdpSocket::from_raw_fd(fd) }
 }
 
@@ -59,7 +63,12 @@ fn set_ttl(socket: &UdpSocket, ttl: u32) {
             std::mem::size_of::<libc::c_int>() as libc::socklen_t,
         )
     };
-    assert_eq!(ret, 0, "setsockopt(IP_TTL) failed: {}", std::io::Error::last_os_error());
+    assert_eq!(
+        ret,
+        0,
+        "setsockopt(IP_TTL) failed: {}",
+        std::io::Error::last_os_error()
+    );
 }
 
 fn main() {
@@ -70,12 +79,19 @@ fn main() {
     {
         let socket = open_icmp_socket();
         set_ttl(&socket, 1);
-        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
         let packet = build_echo_request(0x1234, 1);
         socket.send_to(&packet, dest).expect("send_to failed");
         let mut buf = [0u8; 128];
-        let (n, from) = socket.recv_from(&mut buf).expect("no Time Exceeded reply received");
-        println!("Time Exceeded fixture: {n} bytes from {from}: {:02x?}", &buf[..n]);
+        let (n, from) = socket
+            .recv_from(&mut buf)
+            .expect("no Time Exceeded reply received");
+        println!(
+            "Time Exceeded fixture: {n} bytes from {from}: {:02x?}",
+            &buf[..n]
+        );
         std::fs::create_dir_all("tests/fixtures/icmp").unwrap();
         std::fs::write("tests/fixtures/icmp/time_exceeded.bin", &buf[..n]).unwrap();
     }
@@ -83,12 +99,17 @@ fn main() {
     // --- Echo Reply fixture: default TTL, real reachable destination. ---
     {
         let socket = open_icmp_socket();
-        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
         let packet = build_echo_request(0x1234, 1);
         socket.send_to(&packet, dest).expect("send_to failed");
         let mut buf = [0u8; 128];
         let (n, from) = socket.recv_from(&mut buf).expect("no Echo Reply received");
-        println!("Echo Reply fixture: {n} bytes from {from}: {:02x?}", &buf[..n]);
+        println!(
+            "Echo Reply fixture: {n} bytes from {from}: {:02x?}",
+            &buf[..n]
+        );
         std::fs::write("tests/fixtures/icmp/echo_reply.bin", &buf[..n]).unwrap();
     }
 

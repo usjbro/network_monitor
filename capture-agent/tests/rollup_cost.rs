@@ -61,7 +61,9 @@ fn check(raw: Raw, e: &Expect) -> (Vec<EndpointSnapshot>, Vec<ConversationSnapsh
             assert_eq!(endpoints.len(), sent.len());
             assert_eq!(conversations.len(), sent.len());
             assert!(endpoints.iter().all(|r| sent.contains(r.host.as_str())));
-            assert!(conversations.iter().all(|r| sent.contains(r.remote_addr.as_str())));
+            assert!(conversations
+                .iter()
+                .all(|r| sent.contains(r.remote_addr.as_str())));
             assert!(endpoints.iter().all(|r| r.observed_name.is_some()));
         }
         None => {
@@ -100,10 +102,15 @@ impl Shape {
         }
     }
     fn parse(name: &str) -> Shape {
-        [Shape::Original, Shape::ScanZero, Shape::ScanEqual, Shape::Evicting]
-            .into_iter()
-            .find(|s| s.name() == name)
-            .unwrap_or_else(|| panic!("unknown ROLLUP_COST_SHAPE {name}"))
+        [
+            Shape::Original,
+            Shape::ScanZero,
+            Shape::ScanEqual,
+            Shape::Evicting,
+        ]
+        .into_iter()
+        .find(|s| s.name() == name)
+        .unwrap_or_else(|| panic!("unknown ROLLUP_COST_SHAPE {name}"))
     }
 }
 
@@ -191,7 +198,11 @@ impl Feed {
         self.mix(&len.to_le_bytes());
         self.mix(&now_ms.to_le_bytes());
         self.packets += 1;
-        let seen = self.table.get_mut().unwrap().observe(&p, &L7Info::None, now_ms);
+        let seen = self
+            .table
+            .get_mut()
+            .unwrap()
+            .observe(&p, &L7Info::None, now_ms);
         assert_eq!(seen.map(|r| r.is_outbound), Some(outbound));
         // Keeps the loading phase from holding one live flow per key.
         if self.packets.is_multiple_of(20_000) {
@@ -199,7 +210,10 @@ impl Feed {
         }
     }
     fn drop_flows(&mut self, now_ms: u64) {
-        self.table.get_mut().unwrap().evict_stale(now_ms + PAST_IDLE_MS);
+        self.table
+            .get_mut()
+            .unwrap()
+            .evict_stale(now_ms + PAST_IDLE_MS);
     }
     fn learn_name(&mut self, i: usize, now_ms: u64) {
         let name = format!("host-{i:08}.edge.cdn.example.net");
@@ -211,7 +225,10 @@ impl Feed {
             data: self.addrs[i].clone(),
             data_truncated: false,
         };
-        self.table.get_mut().unwrap().learn_dns_response(&name, &[answer], now_ms);
+        self.table
+            .get_mut()
+            .unwrap()
+            .learn_dns_response(&name, &[answer], now_ms);
     }
 }
 
@@ -224,12 +241,7 @@ struct Sample {
 
 /// Both snapshots in one lock hold, as in the emitter, with the rows kept past
 /// it. Checked against `expect` outside the timed region.
-fn timed(
-    f: &Feed,
-    shape: Shape,
-    now: u64,
-    expect: &Expect,
-) -> Sample {
+fn timed(f: &Feed, shape: Shape, now: u64, expect: &Expect) -> Sample {
     let mut guard = f.table.lock().unwrap();
     let start = Instant::now();
     let endpoints = black_box(guard.endpoint_snapshot(black_box(now)));
@@ -254,7 +266,10 @@ fn timed(
         ms: elapsed.as_secs_f64() * 1e3,
         endpoints: endpoints.len(),
         conversations: conversations.len(),
-        named: endpoints.iter().filter(|r| r.observed_name.is_some()).count(),
+        named: endpoints
+            .iter()
+            .filter(|r| r.observed_name.is_some())
+            .count(),
     }
 }
 
@@ -268,7 +283,11 @@ fn untimed(f: &Feed, now: u64) {
 /// tick, then TICKS timed ones, each after its own traffic. Every tick's rows
 /// are checked, the untimed one's included.
 fn run(shape: Shape, k: usize, n: usize) -> (Vec<Sample>, u64, u64) {
-    let keys = if shape == Shape::Evicting { k * (TICKS + 2) } else { k };
+    let keys = if shape == Shape::Evicting {
+        k * (TICKS + 2)
+    } else {
+        k
+    };
     let mut f = Feed {
         table: Mutex::new(new_table(k, n)),
         addrs: (0..keys).map(remote).collect(),
@@ -423,7 +442,12 @@ fn run_evicting(f: &mut Feed, k: usize, n: usize) -> Vec<Sample> {
     for _ in 0..=TICKS {
         let keys_seen;
         (now, keys_seen) = fill(f, now);
-        let expect = Expect { k, n, keys_seen, sent: None };
+        let expect = Expect {
+            k,
+            n,
+            keys_seen,
+            sent: None,
+        };
         samples.push(timed(f, Shape::Evicting, now, &expect));
     }
     samples
@@ -457,7 +481,10 @@ fn report(shape: Shape, k: usize, n: usize, runs: usize) {
         medians.push(m);
     }
     if runs > 1 {
-        println!("{label} median_of_{runs}_runs_ms={:.3}", median(medians.into_iter()));
+        println!(
+            "{label} median_of_{runs}_runs_ms={:.3}",
+            median(medians.into_iter())
+        );
     }
 }
 
@@ -465,9 +492,18 @@ fn report(shape: Shape, k: usize, n: usize, runs: usize) {
 #[ignore = "measurement, not a check; prints the lock-hold time of both snapshots"]
 fn rollup_cost() {
     let var = |name: &str| std::env::var(name).ok();
-    let one = (var("ROLLUP_COST_SHAPE"), var("ROLLUP_COST_K"), var("ROLLUP_COST_N"));
+    let one = (
+        var("ROLLUP_COST_SHAPE"),
+        var("ROLLUP_COST_K"),
+        var("ROLLUP_COST_N"),
+    );
     if let (Some(shape), Some(k), Some(n)) = one {
-        report(Shape::parse(&shape), k.parse().unwrap(), n.parse().unwrap(), 1);
+        report(
+            Shape::parse(&shape),
+            k.parse().unwrap(),
+            n.parse().unwrap(),
+            1,
+        );
         return;
     }
     for k in [10_000, 50_000, 100_000, 500_000] {

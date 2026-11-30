@@ -3,8 +3,7 @@ use capture_agent::{
     control_auth::{self, Admission, AgentToken, CredentialPath, PublishedCredential},
     fields,
     flow::{self, FlowKey, FlowTable},
-    follow, follow_response,
-    host_stats,
+    follow, follow_response, host_stats,
     http2::{FrameOutcome, Http2Reassembler},
     keylog::{KeyLogWatcher, SessionSecret},
     l7, parse, pcapng, process_lookup,
@@ -21,10 +20,10 @@ use capture_agent::{
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -512,8 +511,10 @@ const DECRYPT_RING_CAP_BYTES: usize = 256 * 1024;
 fn packet_osi_layer(protocol: parse::TransportProtocol, l7_info: &l7::L7Info) -> u8 {
     // Reassembled L7 can describe bytes from other frames; only promote the
     // physical packet event to layer 7 when this frame has a parsed L4 header.
-    if matches!(protocol, parse::TransportProtocol::Tcp | parse::TransportProtocol::Udp)
-        && !matches!(l7_info, l7::L7Info::None)
+    if matches!(
+        protocol,
+        parse::TransportProtocol::Tcp | parse::TransportProtocol::Udp
+    ) && !matches!(l7_info, l7::L7Info::None)
     {
         7
     } else if matches!(
@@ -553,7 +554,10 @@ fn build_packet_json(
         src: format!("{}:{}", parsed.src_ip, parsed.src_port.unwrap_or(0)),
         dst: format!("{}:{}", parsed.dst_ip, parsed.dst_port.unwrap_or(0)),
         length: parsed.total_len as u32,
-        summary: format!("{:?} {} -> {}", parsed.protocol, parsed.src_ip, parsed.dst_ip),
+        summary: format!(
+            "{:?} {} -> {}",
+            parsed.protocol, parsed.src_ip, parsed.dst_ip
+        ),
         hex_dump: parsed
             .payload
             .iter()
@@ -1461,7 +1465,11 @@ fn resolve_max_observed_dns_names() -> usize {
 }
 
 fn parse_max_observed_dns_names(raw: Option<String>) -> usize {
-    parse_positive_env("MAX_OBSERVED_DNS_NAMES", raw, capture_agent::dns_names::DEFAULT_MAX_OBSERVED_DNS_NAMES)
+    parse_positive_env(
+        "MAX_OBSERVED_DNS_NAMES",
+        raw,
+        capture_agent::dns_names::DEFAULT_MAX_OBSERVED_DNS_NAMES,
+    )
 }
 
 /// The only responses that feed the observed name table: a UDP/53 response
@@ -1474,8 +1482,16 @@ fn learnable_dns_response<'a>(
 ) -> Option<(&'a str, &'a [l7::DnsAnswer])> {
     match (l7, event) {
         (
-            l7::L7Info::DnsResponse { query_name, rcode: 0, answers, .. },
-            TxnEvent::Answered { protocol: TxnProtocol::Dns, .. },
+            l7::L7Info::DnsResponse {
+                query_name,
+                rcode: 0,
+                answers,
+                ..
+            },
+            TxnEvent::Answered {
+                protocol: TxnProtocol::Dns,
+                ..
+            },
         ) => Some((query_name, answers)),
         _ => None,
     }
@@ -1629,7 +1645,11 @@ const LIVE_READ_WAIT_MS: libc::c_int = 1000;
 /// Waits up to `timeout_ms` for `fd` to become readable. An error or a
 /// signal counts as a wake-up: the caller just reads again.
 fn wait_readable(fd: std::os::fd::RawFd, timeout_ms: libc::c_int) {
-    let mut pollfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let mut pollfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
     // SAFETY: `pollfd` is one valid, initialised entry that outlives the call.
     unsafe { libc::poll(&mut pollfd, 1, timeout_ms) };
 }
@@ -2713,12 +2733,11 @@ async fn main() -> std::io::Result<()> {
     // `MAX_FLOWS` (JAM-6/GitHub #73) overrides the table's capacity ceiling;
     // resolved here rather than inside `FlowTable::new` so the env-var
     // policy stays with the other startup-override reads in this file.
-    let flow_table = Arc::new(Mutex::new(FlowTable::new_with_capacity(
-        local_addrs,
-        resolve_max_flows(),
-    )
-    .with_observed_name_capacity(resolve_max_observed_dns_names())
-    .with_rollup_config(resolve_rollup_config())));
+    let flow_table = Arc::new(Mutex::new(
+        FlowTable::new_with_capacity(local_addrs, resolve_max_flows())
+            .with_observed_name_capacity(resolve_max_observed_dns_names())
+            .with_rollup_config(resolve_rollup_config()),
+    ));
     // JAM-15: written by the capture thread's `TransactionTracker`, read by
     // the periodic emitter for `service_time_update`.
     let service_time_stats = Arc::new(Mutex::new(ServiceTimeStats::default()));
@@ -3071,7 +3090,9 @@ async fn main() -> std::io::Result<()> {
             let mut io_send = |piece: capture_agent::io_series::Piece| {
                 if io_replaying {
                     let _ = io_piece_tx.send(piece);
-                } else if let Err(std::sync::mpsc::TrySendError::Full(piece)) = io_piece_tx.try_send(piece) {
+                } else if let Err(std::sync::mpsc::TrySendError::Full(piece)) =
+                    io_piece_tx.try_send(piece)
+                {
                     io_loss.record_backlog(&piece);
                 }
             };
@@ -3091,7 +3112,8 @@ async fn main() -> std::io::Result<()> {
                     match (&mut packet_source, device_for_reopen.as_mut()) {
                         (PacketSource::Live(cap), Some(device_for_reopen)) => match request {
                             CaptureConfigRequest::SwitchInterface(name) => {
-                                let io_switch_from_ms = system_time_us(std::time::SystemTime::now()) / 1000;
+                                let io_switch_from_ms =
+                                    system_time_us(std::time::SystemTime::now()) / 1000;
                                 let replaced = apply_interface_switch_request(
                                     &name,
                                     cap,
@@ -3110,8 +3132,13 @@ async fn main() -> std::io::Result<()> {
                                 if replaced {
                                     io_drops.handle_replaced();
                                     if let Some(acc) = io_acc.as_mut() {
-                                        let to_ms = system_time_us(std::time::SystemTime::now()) / 1000;
-                                        acc.mark_not_observed(io_switch_from_ms, to_ms, "interface_switch");
+                                        let to_ms =
+                                            system_time_us(std::time::SystemTime::now()) / 1000;
+                                        acc.mark_not_observed(
+                                            io_switch_from_ms,
+                                            to_ms,
+                                            "interface_switch",
+                                        );
                                     }
                                 }
                             }
@@ -3230,8 +3257,14 @@ async fn main() -> std::io::Result<()> {
                             continue;
                         }
                         let note_follow_cut = |parsed: Option<&parse::ParsedPacket>| {
-                            if let (true, Some(store)) = (capture_truncated && cut_reaches_follow(parsed), &follow_store) {
-                                store.lock().unwrap().note_frame_cut_at_snaplen(reassembly_now_ms);
+                            if let (true, Some(store)) = (
+                                capture_truncated && cut_reaches_follow(parsed),
+                                &follow_store,
+                            ) {
+                                store
+                                    .lock()
+                                    .unwrap()
+                                    .note_frame_cut_at_snaplen(reassembly_now_ms);
                             }
                         };
                         let Ok(parsed) = parsed_result else {
@@ -3324,7 +3357,9 @@ async fn main() -> std::io::Result<()> {
                                 if let Some(store) = &follow_store {
                                     feed_follow_store(
                                         store,
-                                        observed.as_ref().and_then(|result| result.closed_key.as_ref()),
+                                        observed
+                                            .as_ref()
+                                            .and_then(|result| result.closed_key.as_ref()),
                                         txn_flow.as_ref(),
                                         flow_packet,
                                         reassembly_now_ms,
@@ -3353,10 +3388,11 @@ async fn main() -> std::io::Result<()> {
                         if let Some((query_name, answers)) =
                             learnable_dns_response(&l7_info, &txn_event)
                         {
-                            flow_table
-                                .lock()
-                                .unwrap()
-                                .learn_dns_response(query_name, answers, flow_now_ms);
+                            flow_table.lock().unwrap().learn_dns_response(
+                                query_name,
+                                answers,
+                                flow_now_ms,
+                            );
                         }
                         emit_unanswered_findings(
                             transactions.expire(capture_ts_us),
@@ -3460,18 +3496,28 @@ async fn main() -> std::io::Result<()> {
                         // complete rather than sampled. The field tree is the
                         // browser's (build_packet_json's) and is only built
                         // while a series set is active.
-                        capture_agent::io_series::sync_accumulator(&io_shared, &mut io_acc, &mut io_generation, &mut io_send);
+                        capture_agent::io_series::sync_accumulator(
+                            &io_shared,
+                            &mut io_acc,
+                            &mut io_generation,
+                            &mut io_send,
+                        );
                         if let Some(acc) = io_acc.as_mut() {
-                            acc.observe_with(system_time_us(timestamp), original_len, parsed.total_len as u32, || {
-                                let mut tree = fields::build_packet_fields(
-                                    &parsed,
-                                    &l7_info,
-                                    link_type,
-                                    sniff_outcome.status.is_some(),
-                                );
-                                tree.extend(fields::transaction_fields(&txn_event));
-                                tree
-                            });
+                            acc.observe_with(
+                                system_time_us(timestamp),
+                                original_len,
+                                parsed.total_len as u32,
+                                || {
+                                    let mut tree = fields::build_packet_fields(
+                                        &parsed,
+                                        &l7_info,
+                                        link_type,
+                                        sniff_outcome.status.is_some(),
+                                    );
+                                    tree.extend(fields::transaction_fields(&txn_event));
+                                    tree
+                                },
+                            );
                             // Closing clock: the newest frame time seen, in
                             // replay and live alike (live idle time is
                             // advanced on read timeouts, below).
@@ -3547,8 +3593,15 @@ async fn main() -> std::io::Result<()> {
                             let now_us = system_time_us(std::time::SystemTime::now());
                             // JAM-18: a quiet link still closes its buckets
                             // and keeps publishing covered zero-traffic time.
-                            capture_agent::io_series::sync_accumulator(&io_shared, &mut io_acc, &mut io_generation, &mut io_send);
-                            if let Some(piece) = io_acc.as_mut().and_then(|acc| acc.advance(now_us / 1000)) {
+                            capture_agent::io_series::sync_accumulator(
+                                &io_shared,
+                                &mut io_acc,
+                                &mut io_generation,
+                                &mut io_send,
+                            );
+                            if let Some(piece) =
+                                io_acc.as_mut().and_then(|acc| acc.advance(now_us / 1000))
+                            {
                                 io_send(piece);
                             }
                             emit_unanswered_findings(
@@ -3799,10 +3852,11 @@ async fn main() -> std::io::Result<()> {
                         wire::ConversationJson::from_snapshot(conversation, process_name, pid)
                     })
                     .collect();
-                let conversation_rollup = wire::encode_event(&wire::AgentEvent::ConversationRollup {
-                    conversations,
-                    bounds: conversation_bounds.into(),
-                });
+                let conversation_rollup =
+                    wire::encode_event(&wire::AgentEvent::ConversationRollup {
+                        conversations,
+                        bounds: conversation_bounds.into(),
+                    });
 
                 // Per-layer aggregates for the layer_update event, accumulated
                 // alongside the per-connection events below. This agent only
@@ -3992,8 +4046,12 @@ async fn main() -> std::io::Result<()> {
                         evaluation_skipped: io_loss.evaluation_skipped.swap(0, Ordering::Relaxed),
                     };
                     io_reported = (kernel, iface, unparseable);
-                    let (lines, rest) =
-                        capture_agent::io_series::build_lines(io_shared.epoch(), io_pieces, loss, io_loss.take_backlog());
+                    let (lines, rest) = capture_agent::io_series::build_lines(
+                        io_shared.epoch(),
+                        io_pieces,
+                        loss,
+                        io_loss.take_backlog(),
+                    );
                     io_carry = rest;
                     for line in lines {
                         let _ = tx.send(line);
@@ -4509,13 +4567,13 @@ mod third_party_capture;
 #[cfg(test)]
 mod tests {
     use super::{
-        build_capture_stats_json, build_packet_json, build_system_stats_json, datalink_to_link_type,
-        emit_unanswered_findings, find_device_by_name, flow_aging_now_ms, is_capturable,
-        is_meaningful_override, learnable_dns_response, looks_like_pcapng, malformed_frame_summary,
-        note_capture_truncation, packet_osi_layer, parse_max_flows,
-        parse_max_conversations, parse_max_endpoints, parse_max_observed_dns_names,
-        parse_replay_local_addrs, parse_rollup_top_n,
-        parse_replay_speed, protocol_node_to_json, reassembly_now_ms, resolve_link_type,
+        build_capture_stats_json, build_packet_json, build_system_stats_json,
+        datalink_to_link_type, emit_unanswered_findings, find_device_by_name, flow_aging_now_ms,
+        is_capturable, is_meaningful_override, learnable_dns_response, looks_like_pcapng,
+        malformed_frame_summary, note_capture_truncation, packet_osi_layer,
+        parse_max_conversations, parse_max_endpoints, parse_max_flows,
+        parse_max_observed_dns_names, parse_replay_local_addrs, parse_replay_speed,
+        parse_rollup_top_n, protocol_node_to_json, reassembly_now_ms, resolve_link_type,
         validate_capture_file_path, validate_capture_filter_len, validate_interface_name_len,
         validate_snaplen, with_flow_observation, ReplayClock, ReplaySpeed, MAX_CAPTURE_FILTER_LEN,
         MAX_INTERFACE_NAME_LEN,
@@ -4523,8 +4581,8 @@ mod tests {
     use capture_agent::flow::FlowTable;
     use capture_agent::l7::{DnsAnswer, L7Info};
     use capture_agent::parse::{parse_packet, LinkType, TransportProtocol};
-    use capture_agent::reassembly::StreamReassembler;
     use capture_agent::rate_limit::PacketEventLimiter;
+    use capture_agent::reassembly::StreamReassembler;
     use capture_agent::transaction::{TxnEvent, TxnProtocol, Unanswered};
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -4794,8 +4852,8 @@ mod tests {
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // no answer/authority/additional records
         ];
         dns.extend_from_slice(&[
-            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0,
-            0x00, 0x01, // A
+            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0, 0x00,
+            0x01, // A
             0x00, 0x01, // IN
         ]);
         let mut datagram = Vec::new();
@@ -4842,7 +4900,10 @@ mod tests {
         assert_eq!(packet.src, "192.0.2.1:0");
         assert_eq!(packet.dst, "198.51.100.53:0");
         assert!(
-            packet.fields.iter().all(|field| !field.path.starts_with("dns.")),
+            packet
+                .fields
+                .iter()
+                .all(|field| !field.path.starts_with("dns.")),
             "reassembled DNS fields must not be attached to the physical fragment event"
         );
     }
@@ -5464,9 +5525,24 @@ mod tests {
         use capture_agent::rollup::*;
         type Parser = fn(Option<String>) -> usize;
         let cases: [(&str, Parser, usize, usize); 3] = [
-            ("MAX_ENDPOINTS", parse_max_endpoints, DEFAULT_MAX_ENDPOINTS, MAX_ROLLUP_CAP),
-            ("MAX_CONVERSATIONS", parse_max_conversations, DEFAULT_MAX_CONVERSATIONS, MAX_ROLLUP_CAP),
-            ("ROLLUP_TOP_N", parse_rollup_top_n, DEFAULT_ROLLUP_TOP_N, MAX_ROLLUP_TOP_N),
+            (
+                "MAX_ENDPOINTS",
+                parse_max_endpoints,
+                DEFAULT_MAX_ENDPOINTS,
+                MAX_ROLLUP_CAP,
+            ),
+            (
+                "MAX_CONVERSATIONS",
+                parse_max_conversations,
+                DEFAULT_MAX_CONVERSATIONS,
+                MAX_ROLLUP_CAP,
+            ),
+            (
+                "ROLLUP_TOP_N",
+                parse_rollup_top_n,
+                DEFAULT_ROLLUP_TOP_N,
+                MAX_ROLLUP_TOP_N,
+            ),
         ];
         for (name, parse, default, max) in cases {
             assert_eq!(parse(None), default, "{name}");
@@ -5474,7 +5550,12 @@ mod tests {
             assert_eq!(parse(Some("  ".to_string())), default, "{name}");
             assert_eq!(parse(Some("1".to_string())), 1, "{name}");
             assert_eq!(parse(Some(max.to_string())), max, "{name}");
-            for bad in ["0".to_string(), "-1".to_string(), "x".to_string(), (max + 1).to_string()] {
+            for bad in [
+                "0".to_string(),
+                "-1".to_string(),
+                "x".to_string(),
+                (max + 1).to_string(),
+            ] {
                 let result = std::panic::catch_unwind(|| parse(Some(bad.clone())));
                 let payload = result.expect_err(&format!("{name}={bad} must panic"));
                 let message = payload
@@ -5509,7 +5590,11 @@ mod tests {
     }
 
     fn answered(protocol: TxnProtocol) -> TxnEvent {
-        TxnEvent::Answered { protocol, service_time_us: 1, request_frame_id: None }
+        TxnEvent::Answered {
+            protocol,
+            service_time_us: 1,
+            request_frame_id: None,
+        }
     }
 
     #[test]
@@ -5532,9 +5617,7 @@ mod tests {
 
     #[test]
     fn duplicate_response_is_not_learnable() {
-        assert!(
-            learnable_dns_response(&dns_response(0), &TxnEvent::DuplicateResponse).is_none()
-        );
+        assert!(learnable_dns_response(&dns_response(0), &TxnEvent::DuplicateResponse).is_none());
     }
 
     #[test]
@@ -5701,7 +5784,10 @@ mod control_capture_privacy_tests {
 
     /// Follow Stream on with this relay port and the default front door.
     fn on(relay: u16) -> Option<FollowPorts> {
-        Some(FollowPorts { relay, front_door: 8443 })
+        Some(FollowPorts {
+            relay,
+            front_door: 8443,
+        })
     }
 
     fn frame(
@@ -5750,7 +5836,12 @@ mod control_capture_privacy_tests {
             assert!(!exclude_live_control_capture(&p, true, None));
         }
     }
-    fn frame6(src: std::net::Ipv6Addr, dst: std::net::Ipv6Addr, src_port: u16, dst_port: u16) -> parse::ParsedPacket {
+    fn frame6(
+        src: std::net::Ipv6Addr,
+        dst: std::net::Ipv6Addr,
+        src_port: u16,
+        dst_port: u16,
+    ) -> parse::ParsedPacket {
         let mut data = Vec::new();
         etherparse::PacketBuilder::ethernet2([0; 6], [1; 6])
             .ipv6(src.octets(), dst.octets(), 64)
@@ -5772,7 +5863,12 @@ mod control_capture_privacy_tests {
 
     /// An IPv6 TCP fragment: the parser keeps no IPv6 fragment state, so it
     /// arrives with no transport and no ports.
-    fn fragment6(src: std::net::Ipv6Addr, dst: std::net::Ipv6Addr, offset: u16, more: bool) -> parse::ParsedPacket {
+    fn fragment6(
+        src: std::net::Ipv6Addr,
+        dst: std::net::Ipv6Addr,
+        offset: u16,
+        more: bool,
+    ) -> parse::ParsedPacket {
         let frag = etherparse::Ipv6FragmentHeader::new(
             etherparse::IpNumber::TCP,
             etherparse::IpFragOffset::try_new(offset).unwrap(),
@@ -5801,14 +5897,38 @@ mod control_capture_privacy_tests {
         let lo6 = std::net::Ipv6Addr::LOCALHOST;
         for port in [3000, 3100] {
             for p in [
-                frame([127, 0, 0, 1], [127, 0, 0, 1], 52000, port, b"POST /api/follow-stream"),
-                frame([127, 0, 0, 1], [127, 0, 0, 1], port, 52000, b"{\"data\":\"...\"}"),
-                frame([127, 0, 0, 2], [127, 0, 0, 3], 52000, port, b"other loopback address"),
+                frame(
+                    [127, 0, 0, 1],
+                    [127, 0, 0, 1],
+                    52000,
+                    port,
+                    b"POST /api/follow-stream",
+                ),
+                frame(
+                    [127, 0, 0, 1],
+                    [127, 0, 0, 1],
+                    port,
+                    52000,
+                    b"{\"data\":\"...\"}",
+                ),
+                frame(
+                    [127, 0, 0, 2],
+                    [127, 0, 0, 3],
+                    52000,
+                    port,
+                    b"other loopback address",
+                ),
                 frame6(lo6, lo6, 52000, port),
                 frame6(lo6, lo6, port, 52000),
             ] {
-                assert!(exclude_live_control_capture(&p, true, on(port)), "relay {port} frame kept");
-                assert!(!exclude_live_control_capture(&p, false, on(port)), "replay data must remain intact");
+                assert!(
+                    exclude_live_control_capture(&p, true, on(port)),
+                    "relay {port} frame kept"
+                );
+                assert!(
+                    !exclude_live_control_capture(&p, false, on(port)),
+                    "replay data must remain intact"
+                );
             }
         }
         // The agent's own transport stays excluded too.
@@ -5818,9 +5938,18 @@ mod control_capture_privacy_tests {
 
     #[test]
     fn with_follow_stream_on_unrelated_traffic_is_kept() {
-        let (doc1, doc2) = ("2001:db8::1".parse().unwrap(), "2001:db8::2".parse().unwrap());
+        let (doc1, doc2) = (
+            "2001:db8::1".parse().unwrap(),
+            "2001:db8::2".parse().unwrap(),
+        );
         for p in [
-            frame([127, 0, 0, 1], [127, 0, 0, 1], 52000, 8080, b"other loopback app"),
+            frame(
+                [127, 0, 0, 1],
+                [127, 0, 0, 1],
+                52000,
+                8080,
+                b"other loopback app",
+            ),
             frame([192, 0, 2, 1], [192, 0, 2, 2], 52000, 3100, b"remote 3100"),
             frame6(doc1, doc2, 52000, 3100),
             udp([127, 0, 0, 1], [127, 0, 0, 1], 3100),
@@ -5850,7 +5979,11 @@ mod control_capture_privacy_tests {
             parse::parse_packet(&icmp6, parse::LinkType::Ethernet).unwrap(),
         ] {
             assert!(!matches!(p.protocol, parse::TransportProtocol::Other));
-            assert!(!exclude_live_control_capture(&p, true, on(3100)), "{:?} on ::1 dropped", p.protocol);
+            assert!(
+                !exclude_live_control_capture(&p, true, on(3100)),
+                "{:?} on ::1 dropped",
+                p.protocol
+            );
         }
     }
 
@@ -5858,20 +5991,33 @@ mod control_capture_privacy_tests {
     fn with_follow_stream_on_undecoded_loopback_ipv4_is_excluded() {
         // An AH-carrying IPv4 fragment reaches here with no fragment record
         // and no transport; any undecoded loopback IPv4 does the same.
-        let ip = etherparse::Ipv4Header::new(8, 64, etherparse::IpNumber::SCTP, [127, 0, 0, 1], [127, 0, 0, 1]).unwrap();
+        let ip = etherparse::Ipv4Header::new(
+            8,
+            64,
+            etherparse::IpNumber::SCTP,
+            [127, 0, 0, 1],
+            [127, 0, 0, 1],
+        )
+        .unwrap();
         let mut data = ip.to_bytes().to_vec();
         data.extend([b'a'; 8]);
         let p = parse::parse_packet(&data, parse::LinkType::Raw).unwrap();
         assert!(p.ip_fragment.is_none() && matches!(p.protocol, parse::TransportProtocol::Other));
         assert!(exclude_live_control_capture(&p, true, on(3000)));
-        assert!(!exclude_live_control_capture(&p, true, None), "feature off is unchanged");
+        assert!(
+            !exclude_live_control_capture(&p, true, None),
+            "feature off is unchanged"
+        );
         assert!(!exclude_live_control_capture(&p, false, on(3000)));
     }
 
     #[test]
     fn with_follow_stream_off_a_loopback_app_on_the_default_relay_port_is_kept() {
         let lo6 = std::net::Ipv6Addr::LOCALHOST;
-        for p in [frame([127, 0, 0, 1], [127, 0, 0, 1], 52000, 3000, b"some app"), frame6(lo6, lo6, 52000, 3000)] {
+        for p in [
+            frame([127, 0, 0, 1], [127, 0, 0, 1], 52000, 3000, b"some app"),
+            frame6(lo6, lo6, 52000, 3000),
+        ] {
             assert!(!exclude_live_control_capture(&p, true, None));
         }
     }
@@ -5880,23 +6026,45 @@ mod control_capture_privacy_tests {
     fn with_follow_stream_on_every_loopback_tcp_fragment_is_excluded() {
         let lo6 = std::net::Ipv6Addr::LOCALHOST;
         for (offset, more) in [(0, true), (8, false)] {
-            let mut ip = etherparse::Ipv4Header::new(64, 64, etherparse::IpNumber::TCP, [127, 0, 0, 2], [127, 0, 0, 3]).unwrap();
+            let mut ip = etherparse::Ipv4Header::new(
+                64,
+                64,
+                etherparse::IpNumber::TCP,
+                [127, 0, 0, 2],
+                [127, 0, 0, 3],
+            )
+            .unwrap();
             ip.more_fragments = more;
             ip.fragment_offset = etherparse::IpFragOffset::try_new(offset).unwrap();
             let mut data = ip.to_bytes().to_vec();
             data.extend([b'a'; 64]);
             let v4 = parse::parse_packet(&data, parse::LinkType::Raw).unwrap();
-            assert!(!exclude_live_control_capture(&v4, true, None), "feature off keeps the 127.0.0.1-only rule");
+            assert!(
+                !exclude_live_control_capture(&v4, true, None),
+                "feature off keeps the 127.0.0.1-only rule"
+            );
             assert!(exclude_live_control_capture(&v4, true, on(3000)));
             assert!(!exclude_live_control_capture(&v4, false, on(3000)));
 
             let v6 = fragment6(lo6, lo6, offset, more);
-            assert!(v6.src_port.is_none() && matches!(v6.protocol, parse::TransportProtocol::Other));
-            assert!(!exclude_live_control_capture(&v6, true, None), "feature off is unchanged for IPv6");
+            assert!(
+                v6.src_port.is_none() && matches!(v6.protocol, parse::TransportProtocol::Other)
+            );
+            assert!(
+                !exclude_live_control_capture(&v6, true, None),
+                "feature off is unchanged for IPv6"
+            );
             assert!(exclude_live_control_capture(&v6, true, on(3000)));
             assert!(!exclude_live_control_capture(&v6, false, on(3000)));
-            let (doc1, doc2) = ("2001:db8::1".parse().unwrap(), "2001:db8::2".parse().unwrap());
-            assert!(!exclude_live_control_capture(&fragment6(doc1, doc2, offset, more), true, on(3000)));
+            let (doc1, doc2) = (
+                "2001:db8::1".parse().unwrap(),
+                "2001:db8::2".parse().unwrap(),
+            );
+            assert!(!exclude_live_control_capture(
+                &fragment6(doc1, doc2, offset, more),
+                true,
+                on(3000)
+            ));
         }
     }
 
@@ -5936,15 +6104,36 @@ mod control_capture_privacy_tests {
     fn with_follow_stream_on_front_door_frames_are_excluded_both_ways() {
         let lo6 = std::net::Ipv6Addr::LOCALHOST;
         for front_door in [8443, 9443] {
-            let ports = Some(FollowPorts { relay: 3000, front_door });
+            let ports = Some(FollowPorts {
+                relay: 3000,
+                front_door,
+            });
             for p in [
-                frame([127, 0, 0, 1], [127, 0, 0, 1], 52000, front_door, b"\x16\x03\x01 client hello"),
-                frame([127, 0, 0, 1], [127, 0, 0, 1], front_door, 52000, b"\x17\x03\x03 app data"),
+                frame(
+                    [127, 0, 0, 1],
+                    [127, 0, 0, 1],
+                    52000,
+                    front_door,
+                    b"\x16\x03\x01 client hello",
+                ),
+                frame(
+                    [127, 0, 0, 1],
+                    [127, 0, 0, 1],
+                    front_door,
+                    52000,
+                    b"\x17\x03\x03 app data",
+                ),
                 frame6(lo6, lo6, 52000, front_door),
                 frame6(lo6, lo6, front_door, 52000),
             ] {
-                assert!(exclude_live_control_capture(&p, true, ports), "front door {front_door} frame kept");
-                assert!(!exclude_live_control_capture(&p, false, ports), "replay data must remain intact");
+                assert!(
+                    exclude_live_control_capture(&p, true, ports),
+                    "front door {front_door} frame kept"
+                );
+                assert!(
+                    !exclude_live_control_capture(&p, false, ports),
+                    "replay data must remain intact"
+                );
             }
         }
     }
@@ -5958,11 +6147,18 @@ mod control_capture_privacy_tests {
                 frame([192, 0, 2, 5], [192, 0, 2, 5], 52000, port, b"lan self"),
                 frame([192, 0, 2, 5], [192, 0, 2, 5], port, 52000, b"lan self"),
             ] {
-                assert!(exclude_live_control_capture(&p, true, on(3000)), "self traffic on {port} kept");
+                assert!(
+                    exclude_live_control_capture(&p, true, on(3000)),
+                    "self traffic on {port} kept"
+                );
             }
         }
         // The same host to itself on another port stays visible.
-        assert!(!exclude_live_control_capture(&frame([192, 0, 2, 5], [192, 0, 2, 5], 52000, 8080, b"x"), true, on(3000)));
+        assert!(!exclude_live_control_capture(
+            &frame([192, 0, 2, 5], [192, 0, 2, 5], 52000, 8080, b"x"),
+            true,
+            on(3000)
+        ));
     }
 
     #[test]
@@ -5970,7 +6166,14 @@ mod control_capture_privacy_tests {
         // Its later fragments carry no ports, as on loopback.
         let own6: std::net::Ipv6Addr = "2001:db8::5".parse().unwrap();
         for (offset, more) in [(0, true), (8, false)] {
-            let mut ip = etherparse::Ipv4Header::new(64, 64, etherparse::IpNumber::TCP, [192, 0, 2, 5], [192, 0, 2, 5]).unwrap();
+            let mut ip = etherparse::Ipv4Header::new(
+                64,
+                64,
+                etherparse::IpNumber::TCP,
+                [192, 0, 2, 5],
+                [192, 0, 2, 5],
+            )
+            .unwrap();
             ip.more_fragments = more;
             ip.fragment_offset = etherparse::IpFragOffset::try_new(offset).unwrap();
             let mut data = ip.to_bytes().to_vec();
@@ -5979,7 +6182,10 @@ mod control_capture_privacy_tests {
             let v6 = fragment6(own6, own6, offset, more);
             for p in [&v4, &v6] {
                 assert!(exclude_live_control_capture(p, true, on(3000)));
-                assert!(!exclude_live_control_capture(p, true, None), "feature off keeps it");
+                assert!(
+                    !exclude_live_control_capture(p, true, None),
+                    "feature off keeps it"
+                );
             }
         }
     }
@@ -5991,18 +6197,38 @@ mod control_capture_privacy_tests {
             udp([127, 0, 0, 1], [127, 0, 0, 1], 8443),
             udp([192, 0, 2, 5], [192, 0, 2, 5], 8443),
         ] {
-            assert!(exclude_live_control_capture(&p, true, on(3000)), "front-door QUIC kept");
+            assert!(
+                exclude_live_control_capture(&p, true, on(3000)),
+                "front-door QUIC kept"
+            );
             assert!(!exclude_live_control_capture(&p, true, None));
         }
-        assert!(!exclude_live_control_capture(&udp([192, 0, 2, 9], [192, 0, 2, 5], 8443), true, on(3000)));
-        assert!(!exclude_live_control_capture(&udp([127, 0, 0, 1], [127, 0, 0, 1], 3000), true, on(3000)), "the relay serves no UDP");
+        assert!(!exclude_live_control_capture(
+            &udp([192, 0, 2, 9], [192, 0, 2, 5], 8443),
+            true,
+            on(3000)
+        ));
+        assert!(
+            !exclude_live_control_capture(
+                &udp([127, 0, 0, 1], [127, 0, 0, 1], 3000),
+                true,
+                on(3000)
+            ),
+            "the relay serves no UDP"
+        );
     }
 
     #[test]
     fn with_follow_stream_on_another_hosts_front_door_traffic_is_kept() {
         // Another LAN client's mTLS session: not this host's own content, and
         // its keys never reach this agent.
-        let p = frame([192, 0, 2, 9], [192, 0, 2, 5], 52000, 8443, b"\x17\x03\x03 app data");
+        let p = frame(
+            [192, 0, 2, 9],
+            [192, 0, 2, 5],
+            52000,
+            8443,
+            b"\x17\x03\x03 app data",
+        );
         assert!(!exclude_live_control_capture(&p, true, on(3000)));
     }
 
@@ -6417,7 +6643,11 @@ fn feed_follow_store(
 /// every flow it removed, idle or for capacity, so a flow re-created after
 /// the sweep is not dropped, then capture time on the clock published under
 /// that lock, so a fast replay ticks the same times at every speed.
-fn tick_follow_store(store: &Mutex<follow::FollowStore>, evicted: &flow::EvictedFlows, now_ms: u64) {
+fn tick_follow_store(
+    store: &Mutex<follow::FollowStore>,
+    evicted: &flow::EvictedFlows,
+    now_ms: u64,
+) {
     let mut store = store.lock().unwrap();
     store.expire_replay(Instant::now());
     for key in evicted.iter() {
@@ -6514,7 +6744,12 @@ mod tcp_samples_reply_path_tests {
                 protocol: parse::TransportProtocol::Tcp,
                 src_port: Some(51000),
                 dst_port: Some(443),
-                tcp_flags: Some(parse::TcpFlags { ack: true, ack_number: 1, window_size: 500, ..Default::default() }),
+                tcp_flags: Some(parse::TcpFlags {
+                    ack: true,
+                    ack_number: 1,
+                    window_size: 500,
+                    ..Default::default()
+                }),
                 seq: Some(1000 + i),
                 ttl: 64,
                 total_len: 55,
@@ -6528,12 +6763,17 @@ mod tcp_samples_reply_path_tests {
                 ip_declared_payload_len: 21,
                 ip_fragment: None,
             };
-            table.observe(&packet, &l7::L7Info::None, 10 + u64::from(i)).unwrap();
+            table
+                .observe(&packet, &l7::L7Info::None, 10 + u64::from(i))
+                .unwrap();
         }
         Arc::new(Mutex::new(table))
     }
 
-    fn shared(trace_tx: &broadcast::Sender<String>, flow_table: &Arc<Mutex<FlowTable>>) -> ConnectionShared {
+    fn shared(
+        trace_tx: &broadcast::Sender<String>,
+        flow_table: &Arc<Mutex<FlowTable>>,
+    ) -> ConnectionShared {
         let (capture_config_tx, _) = mpsc::channel();
         let (writer_tx, _) = mpsc::sync_channel(1);
         ConnectionShared {
@@ -6545,7 +6785,10 @@ mod tcp_samples_reply_path_tests {
             capture_config_tx,
             writer_tx,
             writer_active: Arc::new(AtomicBool::new(false)),
-            capture_config_state: Arc::new(Mutex::new(wire::CaptureConfigJson { filter: None, snaplen: 65535 })),
+            capture_config_state: Arc::new(Mutex::new(wire::CaptureConfigJson {
+                filter: None,
+                snaplen: 65535,
+            })),
             current_interface: Arc::new(Mutex::new(("en0".into(), LOCAL.into()))),
             current_link_type: Arc::new(Mutex::new(parse::LinkType::Ethernet)),
             hostname: "test-host".into(),
@@ -6582,8 +6825,14 @@ mod tcp_samples_reply_path_tests {
         )
     }
 
-    async fn next_line<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>) -> serde_json::Value {
-        let line = timeout(Duration::from_secs(5), lines.next_line()).await.expect("a line in time").unwrap().expect("open");
+    async fn next_line<R: tokio::io::AsyncBufRead + Unpin>(
+        lines: &mut tokio::io::Lines<R>,
+    ) -> serde_json::Value {
+        let line = timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .expect("a line in time")
+            .unwrap()
+            .expect("open");
         serde_json::from_str(&line).unwrap()
     }
 
@@ -6610,9 +6859,14 @@ mod tcp_samples_reply_path_tests {
         write.write_all(&padded_pause(max + 1)).await.unwrap();
         // Were it parsed, this would be answered.
         write.write_all(request_line(1).as_bytes()).await.unwrap();
-        let end = timeout(Duration::from_secs(5), lines.next_line()).await.expect("closed in time");
+        let end = timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .expect("closed in time");
         assert!(matches!(end, Ok(None)), "connection stayed open: {end:?}");
-        assert!(!shared.paused.load(Ordering::Relaxed), "the oversized line was acted on");
+        assert!(
+            !shared.paused.load(Ordering::Relaxed),
+            "the oversized line was acted on"
+        );
     }
 
     #[tokio::test]
@@ -6623,9 +6877,14 @@ mod tcp_samples_reply_path_tests {
         let (read, mut write) = tokio::io::split(peer);
         let mut lines = BufReader::new(read).lines();
         assert_eq!(next_line(&mut lines).await["type"], "io_series_status");
-        write.write_all(b"{\"type\":\"pause\",\"x\":\"\xff\"}\n").await.unwrap();
+        write
+            .write_all(b"{\"type\":\"pause\",\"x\":\"\xff\"}\n")
+            .await
+            .unwrap();
         write.write_all(request_line(3).as_bytes()).await.unwrap();
-        let end = timeout(Duration::from_secs(5), lines.next_line()).await.expect("closed in time");
+        let end = timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .expect("closed in time");
         assert!(matches!(end, Ok(None)), "connection stayed open: {end:?}");
         assert!(!shared.paused.load(Ordering::Relaxed));
     }
@@ -6638,22 +6897,38 @@ mod tcp_samples_reply_path_tests {
         let (read, mut write) = tokio::io::split(peer);
         let mut lines = BufReader::new(read).lines();
         assert_eq!(next_line(&mut lines).await["type"], "io_series_status");
-        write.write_all(&padded_pause(capture_agent::control_line::MAX_CONTROL_LINE_BYTES)).await.unwrap();
+        write
+            .write_all(&padded_pause(
+                capture_agent::control_line::MAX_CONTROL_LINE_BYTES,
+            ))
+            .await
+            .unwrap();
         write.write_all(request_line(2).as_bytes()).await.unwrap();
         assert_eq!(next_line(&mut lines).await["type"], "tcp_samples");
-        assert!(shared.paused.load(Ordering::Relaxed), "the line at the cap was not acted on");
+        assert!(
+            shared.paused.load(Ordering::Relaxed),
+            "the line at the cap was not acted on"
+        );
     }
 
     #[tokio::test]
     async fn a_reply_goes_only_to_the_requester_and_blocks_only_its_own_connection() {
         let (trace_tx, _keep) = broadcast::channel::<String>(4);
         let flow_table = flow_table_with_samples(200);
-        let one_reply = wire::answer_tcp_samples(&flow_table, &match wire::classify_control_line(&request_line(1)) {
-            wire::ControlLine::Message(wire::ControlMessage::GetTcpSamples(r)) => r,
-            _ => unreachable!(),
-        }, wire::TCP_SAMPLES_MAX_LINE_BYTES).unwrap();
+        let one_reply = wire::answer_tcp_samples(
+            &flow_table,
+            &match wire::classify_control_line(&request_line(1)) {
+                wire::ControlLine::Message(wire::ControlMessage::GetTcpSamples(r)) => r,
+                _ => unreachable!(),
+            },
+            wire::TCP_SAMPLES_MAX_LINE_BYTES,
+        )
+        .unwrap();
         let buffer = 1024;
-        assert!(one_reply.len() > 4 * buffer, "the reply must not fit the pipe");
+        assert!(
+            one_reply.len() > 4 * buffer,
+            "the reply must not fit the pipe"
+        );
 
         let (mut requester, requester_state) = connect(&trace_tx, &flow_table, buffer);
         let (bystander, _bystander_state) = connect(&trace_tx, &flow_table, 64 * 1024);
@@ -6663,18 +6938,34 @@ mod tcp_samples_reply_path_tests {
         // Two requests with a `pause` between them; the requester reads
         // nothing, so the first reply fills the pipe and parks its task.
         requester
-            .write_all(format!("{}{}{}", request_line(1), "{\"type\":\"pause\"}\n", request_line(2)).as_bytes())
+            .write_all(
+                format!(
+                    "{}{}{}",
+                    request_line(1),
+                    "{\"type\":\"pause\"}\n",
+                    request_line(2)
+                )
+                .as_bytes(),
+            )
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(!requester_state.paused.load(Ordering::Relaxed), "the line after the first request is still unread");
+        assert!(
+            !requester_state.paused.load(Ordering::Relaxed),
+            "the line after the first request is still unread"
+        );
 
         // The other connection keeps receiving broadcast events, and none of
         // them is a tcp_samples reply.
         for n in 0..10 {
-            trace_tx.send(format!("{{\"type\":\"test_event\",\"n\":{n}}}\n")).unwrap();
+            trace_tx
+                .send(format!("{{\"type\":\"test_event\",\"n\":{n}}}\n"))
+                .unwrap();
             let event = next_line(&mut bystander).await;
-            assert_eq!((event["type"].as_str(), event["n"].as_u64()), (Some("test_event"), Some(n)));
+            assert_eq!(
+                (event["type"].as_str(), event["n"].as_u64()),
+                (Some("test_event"), Some(n))
+            );
         }
         assert!(!requester_state.paused.load(Ordering::Relaxed));
 
@@ -6686,18 +6977,25 @@ mod tcp_samples_reply_path_tests {
         while replies.len() < 2 || events.len() < 4 {
             let line = next_line(&mut requester).await;
             match line["type"].as_str() {
-                Some("tcp_samples") => replies.push(line["requestId"].as_str().unwrap().to_string()),
+                Some("tcp_samples") => {
+                    replies.push(line["requestId"].as_str().unwrap().to_string())
+                }
                 Some("test_event") => events.push(line["n"].as_u64().unwrap()),
                 other => panic!("unexpected {other:?}"),
             }
         }
         assert_eq!(replies, vec![format!("{:032x}", 1), format!("{:032x}", 2)]);
         assert_eq!(events, vec![6, 7, 8, 9]);
-        assert_eq!(requester_state.relay_lagged_events.load(Ordering::Relaxed), 6);
+        assert_eq!(
+            requester_state.relay_lagged_events.load(Ordering::Relaxed),
+            6
+        );
         assert!(requester_state.paused.load(Ordering::Relaxed));
 
         // No tcp_samples line ever reached the broadcast channel.
-        trace_tx.send("{\"type\":\"test_event\",\"n\":99}\n".into()).unwrap();
+        trace_tx
+            .send("{\"type\":\"test_event\",\"n\":99}\n".into())
+            .unwrap();
         assert_eq!(next_line(&mut bystander).await["n"], 99);
     }
 
@@ -6707,8 +7005,24 @@ mod tcp_samples_reply_path_tests {
     const FOLLOW_ID: &str = "Tcp-192.168.1.10:51000-93.184.216.34:80";
     const SECRET: &str = "s3cr3t-bearer-value";
 
-    fn follow_segment_at(seq: u32, ack_number: u32, syn: bool, ack: bool, payload: &[u8], now_ms: u64) -> follow::FollowSegment<'_> {
-        follow::FollowSegment { seq, ack_number, syn, ack, fin: false, rst: false, payload, now_ms }
+    fn follow_segment_at(
+        seq: u32,
+        ack_number: u32,
+        syn: bool,
+        ack: bool,
+        payload: &[u8],
+        now_ms: u64,
+    ) -> follow::FollowSegment<'_> {
+        follow::FollowSegment {
+            seq,
+            ack_number,
+            syn,
+            ack,
+            fin: false,
+            rst: false,
+            payload,
+            now_ms,
+        }
     }
 
     /// A store holding one classified cleartext HTTP exchange whose request
@@ -6716,11 +7030,31 @@ mod tcp_samples_reply_path_tests {
     fn store_with_exchange() -> Arc<Mutex<follow::FollowStore>> {
         let mut store = follow::FollowStore::new(0xfeed);
         let key = FlowKey::from_connection_id(FOLLOW_ID).unwrap();
-        let request = format!("GET / HTTP/1.1\r\nAuthorization: Bearer {SECRET}\r\nHost: a\r\n\r\n");
+        let request =
+            format!("GET / HTTP/1.1\r\nAuthorization: Bearer {SECRET}\r\nHost: a\r\n\r\n");
         store.ingest(&key, true, follow_segment_at(1000, 0, true, false, b"", 0));
-        store.ingest(&key, false, follow_segment_at(5000, 1001, true, true, b"", 0));
-        store.ingest(&key, true, follow_segment_at(1001, 5001, false, true, request.as_bytes(), 0));
-        store.ingest(&key, false, follow_segment_at(5001, 1001 + request.len() as u32, false, true, b"HTTP/1.1 200 OK\r\n\r\n", 0));
+        store.ingest(
+            &key,
+            false,
+            follow_segment_at(5000, 1001, true, true, b"", 0),
+        );
+        store.ingest(
+            &key,
+            true,
+            follow_segment_at(1001, 5001, false, true, request.as_bytes(), 0),
+        );
+        store.ingest(
+            &key,
+            false,
+            follow_segment_at(
+                5001,
+                1001 + request.len() as u32,
+                false,
+                true,
+                b"HTTP/1.1 200 OK\r\n\r\n",
+                0,
+            ),
+        );
         store.tick(follow::CLASSIFY_MS);
         Arc::new(Mutex::new(store))
     }
@@ -6795,12 +7129,18 @@ mod tcp_samples_reply_path_tests {
             .unwrap();
         assert!(bootstrap.contains("\"io_series_status\""));
         let request = get_stream(1, FOLLOW_RELAY);
-        timeout(Duration::from_secs(5), peer.get_mut().write_all(request.as_bytes()))
-            .await
-            .unwrap()
-            .unwrap();
+        timeout(
+            Duration::from_secs(5),
+            peer.get_mut().write_all(request.as_bytes()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(
-            timeout(Duration::from_secs(5), peer.read_u8()).await.unwrap().unwrap(),
+            timeout(Duration::from_secs(5), peer.read_u8())
+                .await
+                .unwrap()
+                .unwrap(),
             b'{'
         );
         (peer, task)
@@ -6815,13 +7155,17 @@ mod tcp_samples_reply_path_tests {
             .await
             .unwrap()
             .unwrap();
-        let reply: serde_json::Value = serde_json::from_str(&line).expect("a complete stream reply");
+        let reply: serde_json::Value =
+            serde_json::from_str(&line).expect("a complete stream reply");
         assert!(reply["found"] == true && reply["type"] == "stream_data");
         assert!(decoded(&reply, "clientToServer").starts_with(b"GET / HTTP/1.1\r\n"));
         assert_eq!(assert_reply_wiped(&wipes), line.len());
         assert!(!task.is_finished(), "the idle peer must still be connected");
         drop(peer);
-        timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+        timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
@@ -6830,7 +7174,10 @@ mod tcp_samples_reply_path_tests {
         let (peer, task) = follow_reply_started(shared).await;
         assert!(wipes.try_recv().is_err());
         drop(peer);
-        timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+        timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
         assert_reply_wiped(&wipes);
     }
 
@@ -6909,18 +7256,28 @@ mod tcp_samples_reply_path_tests {
         });
         let mut replies = Vec::new();
         while replies.len() < replies_wanted {
-            let line = timeout(Duration::from_secs(5), lines.next_line()).await.expect("a reply in time").unwrap().expect("open");
+            let line = timeout(Duration::from_secs(5), lines.next_line())
+                .await
+                .expect("a reply in time")
+                .unwrap()
+                .expect("open");
             if line.contains("\"stream_data\"") {
                 replies.push(line);
             }
         }
-        drop(timeout(Duration::from_secs(5), sender).await.expect("requests sent"));
+        drop(
+            timeout(Duration::from_secs(5), sender)
+                .await
+                .expect("requests sent"),
+        );
         replies
     }
 
     fn decoded(reply: &serde_json::Value, dir: &str) -> Vec<u8> {
         let b64 = reply["directions"][dir]["dataBase64"].as_str().unwrap();
-        base64::engine::general_purpose::STANDARD.decode(b64).unwrap()
+        base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap()
     }
 
     #[tokio::test]
@@ -6929,23 +7286,39 @@ mod tcp_samples_reply_path_tests {
         let peer = connect_follow(&trace_tx, Some(store_with_exchange()), 256 * 1024);
         let replies = ask(peer, &[get_stream(1, FOLLOW_RELAY)], 1).await;
         let reply: serde_json::Value = serde_json::from_str(&replies[0]).unwrap();
-        assert_eq!((reply["requestId"].as_str(), reply["found"].as_bool()), (Some(&*format!("{:032x}", 1)), Some(true)));
+        assert_eq!(
+            (reply["requestId"].as_str(), reply["found"].as_bool()),
+            (Some(&*format!("{:032x}", 1)), Some(true))
+        );
         let c2s = decoded(&reply, "clientToServer");
         assert!(c2s.starts_with(b"GET / HTTP/1.1\r\nAuthorization: "));
-        assert_eq!(decoded(&reply, "serverToClient"), b"HTTP/1.1 200 OK\r\n\r\n");
+        assert_eq!(
+            decoded(&reply, "serverToClient"),
+            b"HTTP/1.1 200 OK\r\n\r\n"
+        );
         assert!(!replies[0].contains(SECRET), "the line carries the secret");
-        assert!(!String::from_utf8_lossy(&c2s).contains(SECRET), "the bytes carry the secret");
-        assert!(other_viewer.try_recv().is_err(), "the reply reached the broadcast channel");
+        assert!(
+            !String::from_utf8_lossy(&c2s).contains(SECRET),
+            "the bytes carry the secret"
+        );
+        assert!(
+            other_viewer.try_recv().is_err(),
+            "the reply reached the broadcast channel"
+        );
     }
 
     #[tokio::test]
     async fn get_stream_expires_replay_before_the_next_emitter_tick() {
         let (trace_tx, _keep) = broadcast::channel::<String>(4);
         let store = store_with_exchange();
-        store.lock().unwrap().finish_replay(Instant::now() - follow::REPLAY_EOF_RETENTION);
+        store
+            .lock()
+            .unwrap()
+            .finish_replay(Instant::now() - follow::REPLAY_EOF_RETENTION);
         assert_eq!(store.lock().unwrap().flow_count(), 1);
         let peer = connect_follow(&trace_tx, Some(Arc::clone(&store)), 64 * 1024);
-        let reply: serde_json::Value = serde_json::from_str(&ask(peer, &[get_stream(2, FOLLOW_RELAY)], 1).await[0]).unwrap();
+        let reply: serde_json::Value =
+            serde_json::from_str(&ask(peer, &[get_stream(2, FOLLOW_RELAY)], 1).await[0]).unwrap();
         assert_eq!(reply["found"], false);
         assert!(decoded(&reply, "clientToServer").is_empty());
         assert!(decoded(&reply, "serverToClient").is_empty());
@@ -6956,15 +7329,20 @@ mod tcp_samples_reply_path_tests {
     async fn get_stream_with_follow_stream_off_says_disabled() {
         let (trace_tx, _keep) = broadcast::channel::<String>(4);
         let peer = connect_follow(&trace_tx, None, 64 * 1024);
-        let reply: serde_json::Value = serde_json::from_str(&ask(peer, &[get_stream(2, FOLLOW_RELAY)], 1).await[0]).unwrap();
-        assert_eq!((reply["enabled"].as_bool(), reply["found"].as_bool()), (Some(false), Some(false)));
+        let reply: serde_json::Value =
+            serde_json::from_str(&ask(peer, &[get_stream(2, FOLLOW_RELAY)], 1).await[0]).unwrap();
+        assert_eq!(
+            (reply["enabled"].as_bool(), reply["found"].as_bool()),
+            (Some(false), Some(false))
+        );
     }
 
     #[tokio::test]
     async fn get_stream_from_another_relay_port_gets_no_content() {
         let (trace_tx, _keep) = broadcast::channel::<String>(4);
         let peer = connect_follow(&trace_tx, Some(store_with_exchange()), 64 * 1024);
-        let reply: serde_json::Value = serde_json::from_str(&ask(peer, &[get_stream(3, 3001)], 1).await[0]).unwrap();
+        let reply: serde_json::Value =
+            serde_json::from_str(&ask(peer, &[get_stream(3, 3001)], 1).await[0]).unwrap();
         assert_eq!(reply["unavailable"], "relay_port_mismatch");
         assert_eq!(reply["directions"]["clientToServer"]["dataBase64"], "");
     }
@@ -6995,7 +7373,8 @@ mod tcp_samples_reply_path_tests {
         let replies = ask(peer, &requests, requests.len()).await;
         events.await.unwrap();
         for (n, line) in (10..14).zip(&replies) {
-            let reply: serde_json::Value = serde_json::from_str(line).expect("a whole JSON line, not interleaved");
+            let reply: serde_json::Value =
+                serde_json::from_str(line).expect("a whole JSON line, not interleaved");
             assert_eq!(reply["requestId"], format!("{n:032x}"));
         }
     }
@@ -7019,12 +7398,19 @@ mod follow_feed_tests {
     }
 
     fn flow(packet: &parse::ParsedPacket) -> (FlowKey, bool) {
-        FlowTable::new(vec![LOCAL.to_string()]).key_for(packet).unwrap()
+        FlowTable::new(vec![LOCAL.to_string()])
+            .key_for(packet)
+            .unwrap()
     }
 
     fn stored(store: &FollowStore, key: &FlowKey) -> Option<(u64, u32)> {
         store.with_entry(&key.connection_id(), |e| {
-            e.map(|e| (e.generation().counter, e.direction(Direction::C2s).stored_bytes))
+            e.map(|e| {
+                (
+                    e.generation().counter,
+                    e.direction(Direction::C2s).stored_bytes,
+                )
+            })
         })
     }
 
@@ -7032,8 +7418,20 @@ mod follow_feed_tests {
     fn a_tcp_frame_becomes_a_segment_with_its_real_header_fields() {
         let packet = tcp(1000, false, b"GET /");
         let segment = follow_segment(&packet, 42).unwrap();
-        assert_eq!((segment.seq, segment.ack_number, segment.payload), (1000, 7, &b"GET /"[..]));
-        assert_eq!((segment.syn, segment.ack, segment.fin, segment.rst, segment.now_ms), (false, true, false, false, 42));
+        assert_eq!(
+            (segment.seq, segment.ack_number, segment.payload),
+            (1000, 7, &b"GET /"[..])
+        );
+        assert_eq!(
+            (
+                segment.syn,
+                segment.ack,
+                segment.fin,
+                segment.rst,
+                segment.now_ms
+            ),
+            (false, true, false, false, 42)
+        );
         assert!(follow_segment(&tcp(1000, true, b""), 0).unwrap().syn);
     }
 
@@ -7056,7 +7454,10 @@ mod follow_feed_tests {
 
     #[test]
     fn only_a_tcp_or_unparsed_cut_frame_stamps_the_snaplen_time() {
-        assert!(cut_reaches_follow(None), "an unparsed frame may have been TCP");
+        assert!(
+            cut_reaches_follow(None),
+            "an unparsed frame may have been TCP"
+        );
         assert!(cut_reaches_follow(Some(&tcp(1000, false, b"x"))));
         let mut udp = tcp(1000, false, b"dns");
         udp.protocol = parse::TransportProtocol::Udp;
@@ -7071,9 +7472,15 @@ mod follow_feed_tests {
             header: vec![],
             payload: vec![],
         });
-        assert!(cut_reaches_follow(Some(&fragment)), "a fragment of a TCP datagram");
+        assert!(
+            cut_reaches_follow(Some(&fragment)),
+            "a fragment of a TCP datagram"
+        );
         fragment.ip_fragment.as_mut().unwrap().protocol = 17;
-        assert!(!cut_reaches_follow(Some(&fragment)), "a fragment of a UDP datagram");
+        assert!(
+            !cut_reaches_follow(Some(&fragment)),
+            "a fragment of a UDP datagram"
+        );
         let mut icmp = udp.clone();
         icmp.protocol = parse::TransportProtocol::Icmp;
         assert!(!cut_reaches_follow(Some(&icmp)));
@@ -7116,12 +7523,21 @@ mod follow_feed_tests {
         let (ka, kb) = (flow(&a), flow(&b));
         feed_follow_store(&store, None, Some(&ka), &a, 0);
         feed_follow_store(&store, None, Some(&kb), &b, 0);
-        let evicted = flow::EvictedFlows { idle: vec![ka.0.clone()], capacity: vec![] };
+        let evicted = flow::EvictedFlows {
+            idle: vec![ka.0.clone()],
+            capacity: vec![],
+        };
         tick_follow_store(&store, &evicted, 1);
         let guard = store.lock().unwrap();
-        assert_eq!((stored(&guard, &ka.0), stored(&guard, &kb.0).is_some()), (None, true));
+        assert_eq!(
+            (stored(&guard, &ka.0), stored(&guard, &kb.0).is_some()),
+            (None, true)
+        );
         drop(guard);
-        let evicted = flow::EvictedFlows { idle: vec![], capacity: vec![kb.0.clone()] };
+        let evicted = flow::EvictedFlows {
+            idle: vec![],
+            capacity: vec![kb.0.clone()],
+        };
         tick_follow_store(&store, &evicted, 2);
         assert_eq!(store.lock().unwrap().flow_count(), 0);
     }
@@ -7132,7 +7548,10 @@ mod follow_feed_tests {
         let first = tcp(1000, false, b"abc");
         let key = flow(&first);
         feed_follow_store(&store, None, Some(&key), &first, 0);
-        store.lock().unwrap().finish_replay(Instant::now() - follow::REPLAY_EOF_RETENTION);
+        store
+            .lock()
+            .unwrap()
+            .finish_replay(Instant::now() - follow::REPLAY_EOF_RETENTION);
         tick_follow_store(&store, &flow::EvictedFlows::default(), 0);
         assert_eq!(store.lock().unwrap().flow_count(), 0);
     }
@@ -7147,8 +7566,16 @@ mod follow_feed_tests {
         feed_follow_store(&store, None, Some(&key), &tcp(1010, false, b"xyz"), 0);
         assert_eq!(stored(&store.lock().unwrap(), &key.0), Some((1, 3)));
         tick_follow_store(&store, &flow::EvictedFlows::default(), 1_999);
-        assert_eq!(stored(&store.lock().unwrap(), &key.0), Some((1, 3)), "still inside the reorder window");
+        assert_eq!(
+            stored(&store.lock().unwrap(), &key.0),
+            Some((1, 3)),
+            "still inside the reorder window"
+        );
         tick_follow_store(&store, &flow::EvictedFlows::default(), 2_000);
-        assert_eq!(stored(&store.lock().unwrap(), &key.0), Some((1, 6)), "the hole became a gap");
+        assert_eq!(
+            stored(&store.lock().unwrap(), &key.0),
+            Some((1, 6)),
+            "the hole became a gap"
+        );
     }
 }

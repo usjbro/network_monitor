@@ -279,7 +279,9 @@ impl Ctx<'_> {
 
     fn gap_reason(&self, now_ms: u64) -> GapReason {
         match self.last_cut_ms {
-            Some(cut) if now_ms.saturating_sub(cut) <= CUT_ATTRIBUTION_WINDOW_MS => GapReason::SnaplenLikely,
+            Some(cut) if now_ms.saturating_sub(cut) <= CUT_ATTRIBUTION_WINDOW_MS => {
+                GapReason::SnaplenLikely
+            }
             _ => GapReason::Missing,
         }
     }
@@ -354,7 +356,10 @@ fn is_tchar(b: u8) -> bool {
 /// A valid TLS record header (D3): its content type and length.
 fn record_header(h: [u8; 5]) -> Option<(u8, u16)> {
     let len = u16::from_be_bytes([h[3], h[4]]);
-    ((0x14..=0x17).contains(&h[0]) && h[1] == 0x03 && (0x01..=0x04).contains(&h[2]) && len <= MAX_TLS_RECORD_LEN)
+    ((0x14..=0x17).contains(&h[0])
+        && h[1] == 0x03
+        && (0x01..=0x04).contains(&h[2])
+        && len <= MAX_TLS_RECORD_LEN)
         .then_some((h[0], len))
 }
 
@@ -379,11 +384,18 @@ enum TlsState {
     /// Nothing is emitted. `cand` is the first candidate offset not yet ruled
     /// out; `cand_since` is when a complete header was first seen parked
     /// there, waiting for its chained record.
-    Pending { since_ms: Option<u64>, cand: u32, cand_since: Option<u64> },
+    Pending {
+        since_ms: Option<u64>,
+        cand: u32,
+        cand_since: Option<u64>,
+    },
     /// Bytes before `at` are cleartext; `at` is the first offset that could
     /// still start a record header. `suspect_since` is set when a complete
     /// valid header sits at `at`.
-    Cleartext { at: u32, suspect_since: Option<u64> },
+    Cleartext {
+        at: u32,
+        suspect_since: Option<u64>,
+    },
     Tls,
 }
 
@@ -396,7 +408,10 @@ enum Line {
     /// Token characters so far, no `:` yet: withheld.
     Name,
     /// A header line after its `:`: withheld until decided.
-    Value { colon: u32, value_start: Option<u32> },
+    Value {
+        colon: u32,
+        value_start: Option<u32>,
+    },
     /// A folded continuation of a header: withheld, then masked.
     Cont,
     /// Masked, CR included, to the next LF, for at most `MAX_LINE_BYTES`.
@@ -411,7 +426,12 @@ enum Line {
 #[derive(Clone, Copy)]
 enum Prev {
     None,
-    Header { line_start: u32, value_start: u32, value_end: u32, credential: bool },
+    Header {
+        line_start: u32,
+        value_start: u32,
+        value_end: u32,
+        credential: bool,
+    },
     Folded,
     Uncertain,
 }
@@ -431,7 +451,11 @@ impl Scanner {
         Scanner {
             pos: 0,
             line_start: 0,
-            line: if start_captured { Line::Start } else { Line::Uncertain },
+            line: if start_captured {
+                Line::Start
+            } else {
+                Line::Uncertain
+            },
             prev: Prev::None,
             last_cr: false,
             next_gap: 0,
@@ -506,7 +530,11 @@ impl DirState {
             ranges: Vec::new(),
             stopped: None,
             finalized: false,
-            tls: TlsState::Pending { since_ms: None, cand: 0, cand_since: None },
+            tls: TlsState::Pending {
+                since_ms: None,
+                cand: 0,
+                cand_since: None,
+            },
             tls_from: None,
             scan: Scanner::new(false),
         }
@@ -565,7 +593,8 @@ impl DirState {
         while done < out.len() {
             let within = off % CHUNK_BYTES;
             let take = (CHUNK_BYTES - within).min(out.len() - done);
-            out[done..done + take].copy_from_slice(&self.chunks[off / CHUNK_BYTES].0[within..within + take]);
+            out[done..done + take]
+                .copy_from_slice(&self.chunks[off / CHUNK_BYTES].0[within..within + take]);
             done += take;
             off += take;
         }
@@ -604,7 +633,9 @@ impl DirState {
     /// gap (never past a FIN). A gap costs only its record, so its size
     /// needs no bound.
     fn gap_to(&mut self, acked: u32, now_ms: u64, ctx: &mut Ctx) {
-        let Some(base) = self.base.filter(|_| self.accepting()) else { return };
+        let Some(base) = self.base.filter(|_| self.accepting()) else {
+            return;
+        };
         let ahead = acked.wrapping_sub(base.wrapping_add(self.edge as u32)) as i32;
         if ahead <= 0 {
             return;
@@ -674,7 +705,8 @@ impl DirState {
             }
             let within = off % CHUNK_BYTES;
             let take = (CHUNK_BYTES - within).min(bytes.len() - done);
-            self.chunks[off / CHUNK_BYTES].0[within..within + take].copy_from_slice(&bytes[done..done + take]);
+            self.chunks[off / CHUNK_BYTES].0[within..within + take]
+                .copy_from_slice(&bytes[done..done + take]);
             done += take;
             self.stored += take as u32;
         }
@@ -682,7 +714,14 @@ impl DirState {
     }
 
     /// Appends bytes that just became contiguous.
-    fn append(&mut self, bytes: &[u8], now_ms: u64, d: Direction, turns: &mut Vec<Turn>, ctx: &mut Ctx) {
+    fn append(
+        &mut self,
+        bytes: &[u8],
+        now_ms: u64,
+        d: Direction,
+        turns: &mut Vec<Turn>,
+        ctx: &mut Ctx,
+    ) {
         if bytes.is_empty() || !self.accepting() {
             return;
         }
@@ -709,7 +748,12 @@ impl DirState {
         if written > 0 {
             match turns.last_mut() {
                 Some(t) if !new_turn => t.len += written,
-                _ => turns.push(Turn { dir: d, start: before, len: written, first_seen_ms: now_ms }),
+                _ => turns.push(Turn {
+                    dir: d,
+                    start: before,
+                    len: written,
+                    first_seen_ms: now_ms,
+                }),
             }
             if let TlsState::Pending { since_ms, .. } = &mut self.tls {
                 since_ms.get_or_insert(now_ms);
@@ -731,7 +775,10 @@ impl DirState {
                 continue;
             }
             let back = self.edge - p as u64;
-            if back <= self.contig && back <= u64::from(self.stored) && self.byte(self.stored - back as u32) != b {
+            if back <= self.contig
+                && back <= u64::from(self.stored)
+                && self.byte(self.stored - back as u32) != b
+            {
                 self.conflicts += 1;
             }
         }
@@ -764,7 +811,11 @@ impl DirState {
             return false;
         }
         let reason = ctx.gap_reason(now_ms);
-        self.gaps.push(Gap { at: self.stored, missing: missing.min(u64::from(u32::MAX)) as u32, reason });
+        self.gaps.push(Gap {
+            at: self.stored,
+            missing: missing.min(u64::from(u32::MAX)) as u32,
+            reason,
+        });
         self.edge += missing;
         self.contig = 0;
         true
@@ -798,7 +849,9 @@ impl DirState {
 
     /// Moves held bytes that are now contiguous into the store.
     fn drain(&mut self, now_ms: u64, d: Direction, turns: &mut Vec<Turn>, ctx: &mut Ctx) {
-        let Some(mut ooo) = self.ooo.take() else { return };
+        let Some(mut ooo) = self.ooo.take() else {
+            return;
+        };
         loop {
             let idx = window_index(self.edge);
             if !ooo.covered(idx) {
@@ -831,7 +884,15 @@ impl DirState {
 
     /// Places at most a window's worth of bytes at stream position `pos`,
     /// which is at or after the edge.
-    fn place(&mut self, pos: u64, bytes: &[u8], now_ms: u64, d: Direction, turns: &mut Vec<Turn>, ctx: &mut Ctx) {
+    fn place(
+        &mut self,
+        pos: u64,
+        bytes: &[u8],
+        now_ms: u64,
+        d: Direction,
+        turns: &mut Vec<Turn>,
+        ctx: &mut Ctx,
+    ) {
         // A segment past the window forces the earliest hole closed as a gap,
         // repeatedly, until it fits.
         while pos + bytes.len() as u64 > self.edge + u64::from(REORDER_BYTES) {
@@ -854,7 +915,14 @@ impl DirState {
     }
 
     /// `seq` is where `seg`'s payload starts (past the SYN, if it has one).
-    fn receive(&mut self, seq: u32, seg: &FollowSegment<'_>, d: Direction, turns: &mut Vec<Turn>, ctx: &mut Ctx) {
+    fn receive(
+        &mut self,
+        seq: u32,
+        seg: &FollowSegment<'_>,
+        d: Direction,
+        turns: &mut Vec<Turn>,
+        ctx: &mut Ctx,
+    ) {
         let (payload, fin, now_ms) = (seg.payload, seg.fin, seg.now_ms);
         let Some(base) = self.base else { return };
         let edge_seq = base.wrapping_add(self.edge as u32);
@@ -896,7 +964,14 @@ impl DirState {
 
     /// Declares every open hole a gap once the oldest has waited 2 s, or at
     /// once when `now` (no more bytes can arrive).
-    fn expire_holes(&mut self, now_ms: u64, flush: bool, d: Direction, turns: &mut Vec<Turn>, ctx: &mut Ctx) {
+    fn expire_holes(
+        &mut self,
+        now_ms: u64,
+        flush: bool,
+        d: Direction,
+        turns: &mut Vec<Turn>,
+        ctx: &mut Ctx,
+    ) {
         let due = |o: &Ooo| flush || now_ms.saturating_sub(o.since_ms) >= REORDER_MS;
         while self.accepting() && self.ooo.as_ref().is_some_and(due) {
             let before = self.edge;
@@ -922,7 +997,12 @@ impl DirState {
     /// D3. `last` means no more bytes will ever be stored, so anything still
     /// undecided is decided now.
     fn classify(&mut self, now_ms: u64, last: bool) -> Option<TlsEvent> {
-        if let TlsState::Pending { since_ms, cand, cand_since } = self.tls {
+        if let TlsState::Pending {
+            since_ms,
+            cand,
+            cand_since,
+        } = self.tls
+        {
             if self.stored >= 6
                 && self.header_at(0).is_some_and(|(t, _)| t == 0x16)
                 && matches!(self.byte(5), 0x01 | 0x02)
@@ -971,27 +1051,51 @@ impl DirState {
             };
             let expired = since_ms.is_some_and(|s| now_ms.saturating_sub(s) >= CLASSIFY_MS);
             if !(last || expired || self.stored >= TLS_LOOKAHEAD_BYTES) {
-                self.tls = TlsState::Pending { since_ms, cand: c, cand_since };
+                self.tls = TlsState::Pending {
+                    since_ms,
+                    cand: c,
+                    cand_since,
+                };
                 return None;
             }
             // Its wait so far counts toward the 2 s suspect deadline.
-            self.tls = TlsState::Cleartext { at: c, suspect_since: cand_since };
+            self.tls = TlsState::Cleartext {
+                at: c,
+                suspect_since: cand_since,
+            };
         }
-        let TlsState::Cleartext { mut at, suspect_since } = self.tls else { return None };
+        let TlsState::Cleartext {
+            mut at,
+            suspect_since,
+        } = self.tls
+        else {
+            return None;
+        };
         let mut since = suspect_since;
         while at < self.stored {
             let first = self.byte(at);
-            let header = if (0x14..=0x17).contains(&first) { self.header_at(at) } else { None };
+            let header = if (0x14..=0x17).contains(&first) {
+                self.header_at(at)
+            } else {
+                None
+            };
             let Some((content_type, len)) = header else {
                 since = None;
-                if (0x14..=0x17).contains(&first) && at + 5 > self.stored && self.prefix_at(at) && !last {
+                if (0x14..=0x17).contains(&first)
+                    && at + 5 > self.stored
+                    && self.prefix_at(at)
+                    && !last
+                {
                     break;
                 }
                 at += 1;
                 continue;
             };
             let suspect_since = *since.get_or_insert(now_ms);
-            if content_type == 0x16 && at + 6 <= self.stored && matches!(self.byte(at + 5), 0x01 | 0x02) {
+            if content_type == 0x16
+                && at + 6 <= self.stored
+                && matches!(self.byte(at + 5), 0x01 | 0x02)
+            {
                 return Some(TlsEvent::Upgrade(at));
             }
             let next = at + 5 + u32::from(len);
@@ -1009,13 +1113,23 @@ impl DirState {
         if at >= self.stored {
             since = None;
         }
-        self.tls = TlsState::Cleartext { at, suspect_since: since };
+        self.tls = TlsState::Cleartext {
+            at,
+            suspect_since: since,
+        };
         None
     }
 
     /// Records a mask, coalescing with the previous range. On failure the
     /// stored bytes must be cut at `cut_at`, since they cannot be masked.
-    fn mask(&mut self, start: u32, end: u32, reason: MaskReason, cut_at: u32, ctx: &mut Ctx) -> Result<(), Cut> {
+    fn mask(
+        &mut self,
+        start: u32,
+        end: u32,
+        reason: MaskReason,
+        cut_at: u32,
+        ctx: &mut Ctx,
+    ) -> Result<(), Cut> {
         if start >= end {
             return Ok(());
         }
@@ -1033,11 +1147,21 @@ impl DirState {
             return Err((cut_at, StopReason::StoreCap));
         }
         debug_assert!(self.ranges.last().is_none_or(|r| r.start + r.len <= start));
-        self.ranges.push(MaskRange { start, len: end - start, reason });
+        self.ranges.push(MaskRange {
+            start,
+            len: end - start,
+            reason,
+        });
         Ok(())
     }
 
-    fn header_is_credential(&self, line_start: u32, colon: u32, value_start: u32, value_end: u32) -> bool {
+    fn header_is_credential(
+        &self,
+        line_start: u32,
+        colon: u32,
+        value_start: u32,
+        value_end: u32,
+    ) -> bool {
         let mut name = [0u8; 32];
         let name_len = (colon - line_start) as usize;
         if name_len <= name.len() {
@@ -1075,14 +1199,29 @@ impl DirState {
         let o = self.scan.pos;
         if self.scan.line == Line::Start {
             let fold = b == b' ' || b == b'\t';
-            let first = if b == LF || !is_tchar(b) { Line::Plain } else { Line::Name };
+            let first = if b == LF || !is_tchar(b) {
+                Line::Plain
+            } else {
+                Line::Name
+            };
             self.scan.line_start = o;
             self.scan.last_cr = false;
             self.scan.line = match std::mem::replace(&mut self.scan.prev, Prev::None) {
-                Prev::Header { line_start, value_start, value_end, credential } => {
+                Prev::Header {
+                    line_start,
+                    value_start,
+                    value_end,
+                    credential,
+                } => {
                     // A continuation makes the whole logical value a credential.
                     if fold || credential {
-                        self.mask(value_start, value_end, MaskReason::Credential, line_start, ctx)?;
+                        self.mask(
+                            value_start,
+                            value_end,
+                            MaskReason::Credential,
+                            line_start,
+                            ctx,
+                        )?;
                     }
                     if fold {
                         Line::Cont
@@ -1107,12 +1246,21 @@ impl DirState {
                 if b == LF {
                     self.end_line(Prev::None);
                 } else if b == b':' {
-                    self.scan.line = Line::Value { colon: o, value_start: None };
+                    self.scan.line = Line::Value {
+                        colon: o,
+                        value_start: None,
+                    };
                 } else if !is_tchar(b) {
                     self.scan.line = Line::Plain;
                 } else if line_len > MAX_LINE_BYTES {
                     self.scan.line = Line::LongMask(MaskReason::Uncertain);
-                    self.mask(self.scan.line_start, o + 1, MaskReason::Uncertain, self.scan.line_start, ctx)?;
+                    self.mask(
+                        self.scan.line_start,
+                        o + 1,
+                        MaskReason::Uncertain,
+                        self.scan.line_start,
+                        ctx,
+                    )?;
                 }
             }
             Line::Value { colon, value_start } => {
@@ -1120,19 +1268,40 @@ impl DirState {
                     let value_end = self.content_end(o);
                     let value_start = value_start.unwrap_or(value_end).min(value_end);
                     let line_start = self.scan.line_start;
-                    let credential = self.header_is_credential(line_start, colon, value_start, value_end);
-                    self.end_line(Prev::Header { line_start, value_start, value_end, credential });
+                    let credential =
+                        self.header_is_credential(line_start, colon, value_start, value_end);
+                    self.end_line(Prev::Header {
+                        line_start,
+                        value_start,
+                        value_end,
+                        credential,
+                    });
                 } else if line_len > MAX_LINE_BYTES {
                     self.scan.line = Line::LongMask(MaskReason::Uncertain);
-                    self.mask(self.scan.line_start, o + 1, MaskReason::Uncertain, self.scan.line_start, ctx)?;
+                    self.mask(
+                        self.scan.line_start,
+                        o + 1,
+                        MaskReason::Uncertain,
+                        self.scan.line_start,
+                        ctx,
+                    )?;
                 } else if value_start.is_none() && b != b' ' && b != b'\t' {
-                    self.scan.line = Line::Value { colon, value_start: Some(o) };
+                    self.scan.line = Line::Value {
+                        colon,
+                        value_start: Some(o),
+                    };
                 }
             }
             Line::Cont => {
                 let line_start = self.scan.line_start;
                 if b == LF {
-                    self.mask(line_start, self.content_end(o), MaskReason::Credential, line_start, ctx)?;
+                    self.mask(
+                        line_start,
+                        self.content_end(o),
+                        MaskReason::Credential,
+                        line_start,
+                        ctx,
+                    )?;
                     self.end_line(Prev::Folded);
                 } else if line_len > MAX_LINE_BYTES {
                     self.scan.line = Line::LongMask(MaskReason::Credential);
@@ -1152,7 +1321,11 @@ impl DirState {
             }
             Line::LongMask(reason) => {
                 if b == LF {
-                    self.end_line(if reason == MaskReason::Credential { Prev::Folded } else { Prev::Uncertain });
+                    self.end_line(if reason == MaskReason::Credential {
+                        Prev::Folded
+                    } else {
+                        Prev::Uncertain
+                    });
                 } else {
                     self.mask(o, o + 1, reason, o, ctx)?;
                 }
@@ -1166,15 +1339,25 @@ impl DirState {
     /// Masks whatever is undecided at `at`, because what follows it (a gap,
     /// a cap edge, an upgrade point) is unknown.
     fn mask_undecided(&mut self, at: u32, ctx: &mut Ctx) -> Result<(), Cut> {
-        if let Prev::Header { line_start, value_start, value_end, credential } =
-            std::mem::replace(&mut self.scan.prev, Prev::None)
+        if let Prev::Header {
+            line_start,
+            value_start,
+            value_end,
+            credential,
+        } = std::mem::replace(&mut self.scan.prev, Prev::None)
         {
-            let reason = if credential { MaskReason::Credential } else { MaskReason::Uncertain };
+            let reason = if credential {
+                MaskReason::Credential
+            } else {
+                MaskReason::Uncertain
+            };
             self.mask(value_start, value_end, reason, line_start, ctx)?;
         }
         let line_start = self.scan.line_start;
         match self.scan.line {
-            Line::Name | Line::Value { .. } => self.mask(line_start, at, MaskReason::Uncertain, line_start, ctx)?,
+            Line::Name | Line::Value { .. } => {
+                self.mask(line_start, at, MaskReason::Uncertain, line_start, ctx)?
+            }
             Line::Cont => self.mask(line_start, at, MaskReason::Credential, line_start, ctx)?,
             _ => {}
         }
@@ -1208,10 +1391,20 @@ impl DirState {
     /// The direction closed: no continuation can follow, so every undecided
     /// line is decided as complete.
     fn finish_close(&mut self, ctx: &mut Ctx) -> Result<(), Cut> {
-        if let Prev::Header { line_start, value_start, value_end, credential: true } =
-            std::mem::replace(&mut self.scan.prev, Prev::None)
+        if let Prev::Header {
+            line_start,
+            value_start,
+            value_end,
+            credential: true,
+        } = std::mem::replace(&mut self.scan.prev, Prev::None)
         {
-            self.mask(value_start, value_end, MaskReason::Credential, line_start, ctx)?;
+            self.mask(
+                value_start,
+                value_end,
+                MaskReason::Credential,
+                line_start,
+                ctx,
+            )?;
         }
         let (pos, line_start) = (self.scan.pos, self.scan.line_start);
         match self.scan.line {
@@ -1219,10 +1412,22 @@ impl DirState {
                 let value_end = self.content_end(pos);
                 let value_start = value_start.unwrap_or(value_end).min(value_end);
                 if self.header_is_credential(line_start, colon, value_start, value_end) {
-                    self.mask(value_start, value_end, MaskReason::Credential, line_start, ctx)?;
+                    self.mask(
+                        value_start,
+                        value_end,
+                        MaskReason::Credential,
+                        line_start,
+                        ctx,
+                    )?;
                 }
             }
-            Line::Cont => self.mask(line_start, self.content_end(pos), MaskReason::Credential, line_start, ctx)?,
+            Line::Cont => self.mask(
+                line_start,
+                self.content_end(pos),
+                MaskReason::Credential,
+                line_start,
+                ctx,
+            )?,
             _ => {}
         }
         self.scan.line = Line::Done;
@@ -1243,7 +1448,9 @@ impl DirState {
     /// and whatever line it interrupts is masked.
     fn seal(&mut self, at: u32, ctx: &mut Ctx) {
         self.truncate(at, ctx);
-        let result = self.scan_to(at, ctx).and_then(|()| self.mask_undecided(at, ctx));
+        let result = self
+            .scan_to(at, ctx)
+            .and_then(|()| self.mask_undecided(at, ctx));
         if let Err(cut) = result {
             self.cut(cut, ctx);
             return;
@@ -1263,7 +1470,10 @@ impl DirState {
         self.free_ooo(ctx);
         self.tls = TlsState::Tls;
         self.tls_from = None;
-        self.scan = Scanner { line: Line::Done, ..Scanner::new(true) };
+        self.scan = Scanner {
+            line: Line::Done,
+            ..Scanner::new(true)
+        };
         self.finalized = true;
     }
 
@@ -1416,7 +1626,13 @@ impl FollowEntry {
 
     fn settle(&mut self, now_ms: u64, ctx: &mut Ctx) {
         for i in 0..2 {
-            self.dirs[i].expire_holes(now_ms, false, Direction::from_index(i), &mut self.turns, ctx);
+            self.dirs[i].expire_holes(
+                now_ms,
+                false,
+                Direction::from_index(i),
+                &mut self.turns,
+                ctx,
+            );
         }
         if std::mem::take(&mut ctx.turn_limit) {
             self.stop_both(StopReason::TurnLimit);
@@ -1457,11 +1673,14 @@ impl FollowEntry {
     fn rst_acceptable(&self, i: usize, seg: &FollowSegment<'_>) -> bool {
         let (sender, receiver) = (&self.dirs[i], &self.dirs[1 - i]);
         let at_sender = sender.confirmed && sender.seq_hi.is_some_and(|hi| at_or_past(seg.seq, hi));
-        let at_receivers_ack = receiver.confirmed && receiver.last_ack.is_some_and(|a| at_or_past(seg.seq, a));
+        let at_receivers_ack =
+            receiver.confirmed && receiver.last_ack.is_some_and(|a| at_or_past(seg.seq, a));
         let acks_receiver = !sender.confirmed
             && seg.ack
             && receiver.confirmed
-            && receiver.seq_hi.is_some_and(|hi| at_or_past(hi, seg.ack_number));
+            && receiver
+                .seq_hi
+                .is_some_and(|hi| at_or_past(hi, seg.ack_number));
         at_sender || at_receivers_ack || acks_receiver
     }
 
@@ -1532,11 +1751,20 @@ impl FollowEntry {
         }
         if seg.rst {
             self.rst = true;
-            let acked = self.dirs.each_ref().map(|d| d.last_ack.filter(|_| d.confirmed));
+            let acked = self
+                .dirs
+                .each_ref()
+                .map(|d| d.last_ack.filter(|_| d.confirmed));
             for j in 0..2 {
                 // Holes before held bytes can never fill now: they are gaps,
                 // as are bytes the confirmed peer acknowledged past them.
-                self.dirs[j].expire_holes(seg.now_ms, true, Direction::from_index(j), &mut self.turns, ctx);
+                self.dirs[j].expire_holes(
+                    seg.now_ms,
+                    true,
+                    Direction::from_index(j),
+                    &mut self.turns,
+                    ctx,
+                );
                 if let Some(a) = acked[1 - j] {
                     self.dirs[j].gap_to(a, seg.now_ms, ctx);
                 }
@@ -1572,7 +1800,16 @@ impl FollowEntry {
 
 impl fmt::Debug for FollowEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let dir = |d: &DirState| (d.classification(), d.stored, d.seen, d.gaps.len(), d.ranges.len(), d.stopped);
+        let dir = |d: &DirState| {
+            (
+                d.classification(),
+                d.stored,
+                d.seen,
+                d.gaps.len(),
+                d.ranges.len(),
+                d.stopped,
+            )
+        };
         f.debug_struct("FollowEntry")
             .field("generation", &self.generation)
             .field("client_is_local", &self.client_is_local)
@@ -1623,7 +1860,8 @@ impl FollowStore {
     /// Start a fixed monotonic retention deadline on EOF or replay failure.
     /// Repeated terminal notifications and content reads cannot extend it.
     pub fn finish_replay(&mut self, now: Instant) {
-        self.replay_deadline.get_or_insert(now + REPLAY_EOF_RETENTION);
+        self.replay_deadline
+            .get_or_insert(now + REPLAY_EOF_RETENTION);
     }
 
     /// Called by the emitter and under the request's store lock before encoding.
@@ -1669,8 +1907,9 @@ impl FollowStore {
             }
         }
         let key = key.clone();
-        let fixed_heap =
-            key.local_addr.capacity() + key.remote_addr.capacity() + std::mem::size_of::<FollowEntry>();
+        let fixed_heap = key.local_addr.capacity()
+            + key.remote_addr.capacity()
+            + std::mem::size_of::<FollowEntry>();
         let mut ctx = Ctx {
             reserved: &mut self.reserved,
             others: Some(&mut self.entries),
@@ -1690,7 +1929,10 @@ impl FollowStore {
         self.insertions += 1;
         let entry = Box::new(FollowEntry {
             fixed_heap,
-            generation: Generation { epoch: self.epoch, counter },
+            generation: Generation {
+                epoch: self.epoch,
+                counter,
+            },
             insertion: self.insertions,
             client_is_local,
             c2s_outbound,
@@ -1708,7 +1950,9 @@ impl FollowStore {
     /// Runs `work` on one entry with every other entry available for
     /// eviction, so growth never fails only because of which path did it.
     fn with_ctx(&mut self, key: &FlowKey, work: impl FnOnce(&mut FollowEntry, &mut Ctx)) {
-        let Some((key, mut entry)) = self.entries.remove_entry(key) else { return };
+        let Some((key, mut entry)) = self.entries.remove_entry(key) else {
+            return;
+        };
         let mut ctx = Ctx {
             reserved: &mut self.reserved,
             others: Some(&mut self.entries),
@@ -1722,7 +1966,10 @@ impl FollowStore {
 
     pub fn ingest(&mut self, key: &FlowKey, outbound: bool, segment: FollowSegment<'_>) {
         // A SYN|RST is only an RST: it never starts, replaces or opens a flow.
-        let segment = FollowSegment { syn: segment.syn && !segment.rst, ..segment };
+        let segment = FollowSegment {
+            syn: segment.syn && !segment.rst,
+            ..segment
+        };
         // Only replacement of a terminal tuple starts a new generation.
         if segment.syn && self.entries.get(key).is_some_and(|e| e.closed()) {
             self.remove(key);
@@ -1761,7 +2008,11 @@ impl FollowStore {
         self.replay_deadline = None;
     }
 
-    pub fn with_entry<R>(&self, connection_id: &str, f: impl FnOnce(Option<&FollowEntry>) -> R) -> R {
+    pub fn with_entry<R>(
+        &self,
+        connection_id: &str,
+        f: impl FnOnce(Option<&FollowEntry>) -> R,
+    ) -> R {
         let key = FlowKey::from_connection_id(connection_id);
         f(key.and_then(|k| self.entries.get(&k)).map(|e| &**e))
     }
@@ -1778,7 +2029,8 @@ impl FollowStore {
         if self.map_bytes != 0 && self.map_bytes != map_estimate(MAP_RESERVE) {
             return Err("flow index charge changed");
         }
-        let recomputed = self.map_bytes + self.entries.values().map(|e| e.heap_bytes()).sum::<usize>();
+        let recomputed =
+            self.map_bytes + self.entries.values().map(|e| e.heap_bytes()).sum::<usize>();
         if recomputed != self.reserved {
             return Err("reserved byte counter drifted from reserved capacity");
         }
@@ -1814,8 +2066,12 @@ impl FollowStore {
                 }
                 let emittable = d.emittable();
                 match d.tls {
-                    TlsState::Pending { .. } if emittable != 0 => return Err("pending bytes emittable"),
-                    TlsState::Tls if emittable > d.tls_from.unwrap_or(0) => return Err("TLS bytes emittable"),
+                    TlsState::Pending { .. } if emittable != 0 => {
+                        return Err("pending bytes emittable")
+                    }
+                    TlsState::Tls if emittable > d.tls_from.unwrap_or(0) => {
+                        return Err("TLS bytes emittable")
+                    }
                     _ => {}
                 }
                 if emittable > d.stored {
@@ -1832,7 +2088,9 @@ impl FollowStore {
     fn stored_tail_is_zero(&self, key: &FlowKey, dir: Direction) -> bool {
         let d = &self.entries[key].dirs[dir.index()];
         let within = d.stored as usize % CHUNK_BYTES;
-        d.chunks.last().is_none_or(|c| within == 0 || c.0[within..].iter().all(|&b| b == 0))
+        d.chunks
+            .last()
+            .is_none_or(|c| within == 0 || c.0[within..].iter().all(|&b| b == 0))
     }
 }
 
@@ -1881,30 +2139,84 @@ mod tests {
     }
 
     fn seg(seq: u32, payload: &[u8], now_ms: u64) -> FollowSegment<'_> {
-        FollowSegment { seq, ack_number: 0, syn: false, ack: false, fin: false, rst: false, payload, now_ms }
+        FollowSegment {
+            seq,
+            ack_number: 0,
+            syn: false,
+            ack: false,
+            fin: false,
+            rst: false,
+            payload,
+            now_ms,
+        }
     }
 
     /// A SYN+ACK acknowledges the client's SYN at `C_ISN`.
     fn syn(seq: u32, ack: bool, now_ms: u64) -> FollowSegment<'static> {
-        FollowSegment { seq, ack_number: if ack { C0 } else { 0 }, syn: true, ack, fin: false, rst: false, payload: &[], now_ms }
+        FollowSegment {
+            seq,
+            ack_number: if ack { C0 } else { 0 },
+            syn: true,
+            ack,
+            fin: false,
+            rst: false,
+            payload: &[],
+            now_ms,
+        }
     }
 
     fn fin(seq: u32, payload: &[u8], now_ms: u64) -> FollowSegment<'_> {
-        FollowSegment { seq, ack_number: 0, syn: false, ack: false, fin: true, rst: false, payload, now_ms }
+        FollowSegment {
+            seq,
+            ack_number: 0,
+            syn: false,
+            ack: false,
+            fin: true,
+            rst: false,
+            payload,
+            now_ms,
+        }
     }
 
     fn rst(seq: u32, now_ms: u64) -> FollowSegment<'static> {
-        FollowSegment { seq, ack_number: 0, syn: false, ack: false, fin: false, rst: true, payload: &[], now_ms }
+        FollowSegment {
+            seq,
+            ack_number: 0,
+            syn: false,
+            ack: false,
+            fin: false,
+            rst: true,
+            payload: &[],
+            now_ms,
+        }
     }
 
     /// A data segment that acknowledges `ack_number`.
     fn seg_ack(seq: u32, payload: &[u8], ack_number: u32, now_ms: u64) -> FollowSegment<'_> {
-        FollowSegment { seq, ack_number, syn: false, ack: true, fin: false, rst: false, payload, now_ms }
+        FollowSegment {
+            seq,
+            ack_number,
+            syn: false,
+            ack: true,
+            fin: false,
+            rst: false,
+            payload,
+            now_ms,
+        }
     }
 
     /// An RST that acknowledges `ack_number`, as from a side that sent nothing.
     fn rst_ack(seq: u32, ack_number: u32, ack: bool, now_ms: u64) -> FollowSegment<'static> {
-        FollowSegment { seq, ack_number, syn: false, ack, fin: false, rst: true, payload: &[], now_ms }
+        FollowSegment {
+            seq,
+            ack_number,
+            syn: false,
+            ack,
+            fin: false,
+            rst: true,
+            payload: &[],
+            now_ms,
+        }
     }
 
     /// A client on this host opens the connection: SYN out, SYN+ACK in.
@@ -1999,9 +2311,17 @@ mod tests {
     /// Every byte of `secret` that appears at its own offset in `out` must be
     /// masked: an emitted copy may stop short of the secret, never show it.
     fn assert_secret_masked(out: &[u8], stream: &[u8], secret: &[u8]) {
-        let at = stream.windows(secret.len()).position(|w| w == secret).expect("secret in stream");
+        let at = stream
+            .windows(secret.len())
+            .position(|w| w == secret)
+            .expect("secret in stream");
         for i in at..(at + secret.len()).min(out.len()) {
-            assert_eq!(out[i], b'*', "byte {i} of the secret emitted: {:?}", String::from_utf8_lossy(out));
+            assert_eq!(
+                out[i],
+                b'*',
+                "byte {i} of the secret emitted: {:?}",
+                String::from_utf8_lossy(out)
+            );
         }
     }
 
@@ -2020,26 +2340,55 @@ mod tests {
         let mut store = FollowStore::new(7);
         let k = key();
         open(&mut store, &k);
-        store.ingest(&k, true, fin(C0, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n", T0 + 10));
+        store.ingest(
+            &k,
+            true,
+            fin(C0, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n", T0 + 10),
+        );
         store.ingest(&k, false, fin(S0, b"HTTP/1.1 200 OK\r\n\r\nhi", T0 + 20));
-        assert_eq!(emitted(&store, &k, Direction::C2s), b"GET / HTTP/1.1\r\nHost: a\r\n\r\n");
-        assert_eq!(emitted(&store, &k, Direction::S2c), b"HTTP/1.1 200 OK\r\n\r\nhi");
+        assert_eq!(
+            emitted(&store, &k, Direction::C2s),
+            b"GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+        );
+        assert_eq!(
+            emitted(&store, &k, Direction::S2c),
+            b"HTTP/1.1 200 OK\r\n\r\nhi"
+        );
         store.with_entry(&id(&k), |e| {
             let e = e.unwrap();
             assert_eq!(e.client_is_local(), Some(true));
             assert!(e.flow_start_captured());
             assert!(e.closed());
-            assert_eq!(e.generation(), Generation { epoch: 7, counter: 1 });
+            assert_eq!(
+                e.generation(),
+                Generation {
+                    epoch: 7,
+                    counter: 1
+                }
+            );
             assert_eq!(
                 e.turns(),
                 &[
-                    Turn { dir: Direction::C2s, start: 0, len: 27, first_seen_ms: T0 + 10 },
-                    Turn { dir: Direction::S2c, start: 0, len: 21, first_seen_ms: T0 + 20 },
+                    Turn {
+                        dir: Direction::C2s,
+                        start: 0,
+                        len: 27,
+                        first_seen_ms: T0 + 10
+                    },
+                    Turn {
+                        dir: Direction::S2c,
+                        start: 0,
+                        len: 21,
+                        first_seen_ms: T0 + 20
+                    },
                 ]
             );
         });
         let c = snap(&store, &k, Direction::C2s);
-        assert_eq!((c.class, c.stored, c.seen, c.start_captured, c.closed), (Classification::Cleartext, 27, 27, true, true));
+        assert_eq!(
+            (c.class, c.stored, c.seen, c.start_captured, c.closed),
+            (Classification::Cleartext, 27, 27, true, true)
+        );
     }
 
     #[test]
@@ -2130,7 +2479,10 @@ mod tests {
         let s = snap(&store, &k, Direction::C2s);
         assert_eq!(s.conflicts, 3);
         assert_eq!(s.seen, 11 * 3 + 3 + 7 + 1);
-        assert_eq!(emitted(&store, &k, Direction::C2s), b"hello world\n123abc\n");
+        assert_eq!(
+            emitted(&store, &k, Direction::C2s),
+            b"hello world\n123abc\n"
+        );
     }
 
     #[test]
@@ -2174,7 +2526,14 @@ mod tests {
         store.tick(T0 + 100 + REORDER_MS - 1);
         assert!(snap(&store, &k, Direction::C2s).gaps.is_empty());
         store.tick(T0 + 100 + REORDER_MS);
-        assert_eq!(snap(&store, &k, Direction::C2s).gaps, vec![Gap { at: 2, missing: 10, reason: GapReason::Missing }]);
+        assert_eq!(
+            snap(&store, &k, Direction::C2s).gaps,
+            vec![Gap {
+                at: 2,
+                missing: 10,
+                reason: GapReason::Missing
+            }]
+        );
         store.ingest(&k, true, fin(C0 + 17, b"", T0 + 3_000));
         // The line after the gap is uncertain up to its LF; the next is not.
         assert_eq!(emitted(&store, &k, Direction::C2s), b"a\n*\nok\n");
@@ -2184,7 +2543,10 @@ mod tests {
     fn gap_reason_follows_the_snaplen_attribution_window() {
         for (cut_at, want) in [
             (Some(T0 + 100), GapReason::SnaplenLikely),
-            (Some(T0 + 2_100 - CUT_ATTRIBUTION_WINDOW_MS - 1), GapReason::Missing),
+            (
+                Some(T0 + 2_100 - CUT_ATTRIBUTION_WINDOW_MS - 1),
+                GapReason::Missing,
+            ),
             (None, GapReason::Missing),
         ] {
             let mut store = FollowStore::new(1);
@@ -2196,7 +2558,11 @@ mod tests {
             store.ingest(&k, true, seg(C0, b"a\n", T0 + 100));
             store.ingest(&k, true, seg(C0 + 5, b"b\n", T0 + 100));
             store.tick(T0 + 2_100);
-            assert_eq!(snap(&store, &k, Direction::C2s).gaps[0].reason, want, "cut at {cut_at:?}");
+            assert_eq!(
+                snap(&store, &k, Direction::C2s).gaps[0].reason,
+                want,
+                "cut at {cut_at:?}"
+            );
         }
     }
 
@@ -2212,8 +2578,16 @@ mod tests {
         assert_eq!(
             s.gaps,
             vec![
-                Gap { at: 2, missing: 10, reason: GapReason::Missing },
-                Gap { at: 7, missing: REORDER_BYTES + 100 - 15, reason: GapReason::Missing },
+                Gap {
+                    at: 2,
+                    missing: 10,
+                    reason: GapReason::Missing
+                },
+                Gap {
+                    at: 7,
+                    missing: REORDER_BYTES + 100 - 15,
+                    reason: GapReason::Missing
+                },
             ]
         );
         assert_eq!(s.stored, 11);
@@ -2237,7 +2611,14 @@ mod tests {
         store.ingest(&k, true, seg(seq, b"y", T0));
         store.ingest(&k, true, seg(seq + 1, b"more", T0));
         let s = snap(&store, &k, Direction::C2s);
-        assert_eq!((s.stored, s.stopped, s.seen), (MAX_DIRECTION_BYTES, Some(StopReason::StoreCap), 256 * 1024 + 5));
+        assert_eq!(
+            (s.stored, s.stopped, s.seen),
+            (
+                MAX_DIRECTION_BYTES,
+                Some(StopReason::StoreCap),
+                256 * 1024 + 5
+            )
+        );
     }
 
     #[test]
@@ -2251,10 +2632,17 @@ mod tests {
             store.ingest(&k, true, seg(seq, b"z", T0));
             seq = seq.wrapping_add(1 + REORDER_BYTES + 1);
             let s = snap(&store, &k, Direction::C2s);
-            let want = if i > MAX_GAPS_PER_DIRECTION { Some(StopReason::GapLimit) } else { None };
+            let want = if i > MAX_GAPS_PER_DIRECTION {
+                Some(StopReason::GapLimit)
+            } else {
+                None
+            };
             assert_eq!(s.stopped, want, "iteration {i}");
         }
-        assert_eq!(snap(&store, &k, Direction::C2s).gaps.len(), MAX_GAPS_PER_DIRECTION);
+        assert_eq!(
+            snap(&store, &k, Direction::C2s).gaps.len(),
+            MAX_GAPS_PER_DIRECTION
+        );
     }
 
     #[test]
@@ -2271,9 +2659,16 @@ mod tests {
         store.ingest(&k, true, seg(C0 + n, b"c", T0));
         for dir in [Direction::C2s, Direction::S2c] {
             let s = snap(&store, &k, dir);
-            assert_eq!((s.stopped, s.stored), (Some(StopReason::TurnLimit), n), "{dir:?}");
+            assert_eq!(
+                (s.stopped, s.stored),
+                (Some(StopReason::TurnLimit), n),
+                "{dir:?}"
+            );
         }
-        assert_eq!(store.with_entry(&id(&k), |e| e.unwrap().turns().len()), MAX_TURNS_PER_FLOW);
+        assert_eq!(
+            store.with_entry(&id(&k), |e| e.unwrap().turns().len()),
+            MAX_TURNS_PER_FLOW
+        );
     }
 
     #[test]
@@ -2295,7 +2690,10 @@ mod tests {
         assert_eq!(s.stored as usize, expect_len);
         let out = emitted(&store, &k, Direction::C2s);
         assert_eq!(out.len(), expect_len);
-        assert!(!out.windows(3).any(|w| w == b": x"), "a value escaped masking");
+        assert!(
+            !out.windows(3).any(|w| w == b": x"),
+            "a value escaped masking"
+        );
     }
 
     #[test]
@@ -2308,10 +2706,16 @@ mod tests {
         store.ingest(&key_n(100), true, rst(11, T0 + 999));
         store.ingest(&key_n(500), true, seg(10, b"x", T0 + 1_000));
         assert_eq!(store.flow_count(), MAX_FLOWS);
-        assert!(generation(&store, &key_n(100)).is_none(), "the closed flow goes first");
+        assert!(
+            generation(&store, &key_n(100)).is_none(),
+            "the closed flow goes first"
+        );
         assert!(generation(&store, &key_n(0)).is_some());
         store.ingest(&key_n(501), true, seg(10, b"x", T0 + 1_001));
-        assert!(generation(&store, &key_n(0)).is_none(), "then the least recently active");
+        assert!(
+            generation(&store, &key_n(0)).is_none(),
+            "then the least recently active"
+        );
         assert!(generation(&store, &key_n(1)).is_some());
     }
 
@@ -2344,9 +2748,15 @@ mod tests {
             }
         }
         assert!(store.reserved_bytes() > MAX_TOTAL_BYTES - 512 * 1024);
-        assert!(generation(&store, &key_n(3)).is_none(), "closed flow evicted first");
+        assert!(
+            generation(&store, &key_n(3)).is_none(),
+            "closed flow evicted first"
+        );
         assert!(generation(&store, &key_n(79)).is_some());
-        assert_eq!(snap(&store, &key_n(79), Direction::C2s).stored, MAX_DIRECTION_BYTES);
+        assert_eq!(
+            snap(&store, &key_n(79), Direction::C2s).stored,
+            MAX_DIRECTION_BYTES
+        );
     }
 
     #[test]
@@ -2370,7 +2780,13 @@ mod tests {
         assert_eq!(store.flow_count(), 0);
         assert_eq!(store.reserved_bytes(), maps_only);
         open(&mut store, &k);
-        assert_eq!(generation(&store, &k), Some(Generation { epoch: 9, counter: before + 1 }));
+        assert_eq!(
+            generation(&store, &k),
+            Some(Generation {
+                epoch: 9,
+                counter: before + 1
+            })
+        );
     }
 
     // ---------- D3: TLS classification ----------
@@ -2389,10 +2805,17 @@ mod tests {
             store.ingest(&k, false, seg(S0, b"cleartext banner\n", T0));
             for dir in [Direction::C2s, Direction::S2c] {
                 let s = snap(&store, &k, dir);
-                assert_eq!((s.class, s.tls_from, s.stored, s.emittable), (Classification::Tls, None, 0, 0), "{dir:?}");
+                assert_eq!(
+                    (s.class, s.tls_from, s.stored, s.emittable),
+                    (Classification::Tls, None, 0, 0),
+                    "{dir:?}"
+                );
             }
             store.ingest(&k, true, seg(C0 + first.len() as u32, b"more", T0));
-            assert_eq!(snap(&store, &k, Direction::C2s).seen, first.len() as u64 + 4);
+            assert_eq!(
+                snap(&store, &k, Direction::C2s).seen,
+                first.len() as u64 + 4
+            );
             assert_eq!(snap(&store, &k, Direction::C2s).stored, 0);
         }
     }
@@ -2419,15 +2842,25 @@ mod tests {
             let k = key();
             open(&mut store, &k);
             store.ingest(&k, true, seg(C0, &bytes[..split], T0));
-            assert!(emitted(&store, &k, Direction::C2s).is_empty(), "split {split}");
+            assert!(
+                emitted(&store, &k, Direction::C2s).is_empty(),
+                "split {split}"
+            );
             store.ingest(&k, true, seg(C0 + split as u32, &bytes[split..], T0));
-            assert_eq!(snap(&store, &k, Direction::C2s).class, Classification::Tls, "split {split}");
+            assert_eq!(
+                snap(&store, &k, Direction::C2s).class,
+                Classification::Tls,
+                "split {split}"
+            );
         }
     }
 
     #[test]
     fn record_length_18432_is_valid_and_18433_is_not() {
-        for (len, want) in [(18_432, Classification::Tls), (18_433, Classification::Cleartext)] {
+        for (len, want) in [
+            (18_432, Classification::Tls),
+            (18_433, Classification::Cleartext),
+        ] {
             let mut store = FollowStore::new(1);
             let k = key();
             open(&mut store, &k);
@@ -2440,7 +2873,10 @@ mod tests {
 
     #[test]
     fn candidates_inside_20k_classify_the_flow_and_later_ones_are_an_upgrade() {
-        for (start, want_from) in [(TLS_CANDIDATE_BYTES - 1, None), (TLS_CANDIDATE_BYTES, Some(TLS_CANDIDATE_BYTES))] {
+        for (start, want_from) in [
+            (TLS_CANDIDATE_BYTES - 1, None),
+            (TLS_CANDIDATE_BYTES, Some(TLS_CANDIDATE_BYTES)),
+        ] {
             let mut store = FollowStore::new(1);
             let k = key();
             open(&mut store, &k);
@@ -2452,7 +2888,11 @@ mod tests {
             // resolves; the offsets it held back are then checked as upgrades.
             store.tick(T0 + CLASSIFY_MS);
             let s = snap(&store, &k, Direction::C2s);
-            assert_eq!((s.class, s.tls_from), (Classification::Tls, want_from), "start {start}");
+            assert_eq!(
+                (s.class, s.tls_from),
+                (Classification::Tls, want_from),
+                "start {start}"
+            );
         }
     }
 
@@ -2461,25 +2901,44 @@ mod tests {
         let mut store = FollowStore::new(1);
         let k = key();
         open(&mut store, &k);
-        store.ingest(&k, true, seg(C0, &vec![b'a'; TLS_LOOKAHEAD_BYTES as usize - 1], T0));
-        assert_eq!(snap(&store, &k, Direction::C2s).class, Classification::Pending);
+        store.ingest(
+            &k,
+            true,
+            seg(C0, &vec![b'a'; TLS_LOOKAHEAD_BYTES as usize - 1], T0),
+        );
+        assert_eq!(
+            snap(&store, &k, Direction::C2s).class,
+            Classification::Pending
+        );
         store.ingest(&k, true, seg(C0 + TLS_LOOKAHEAD_BYTES - 1, b"a", T0));
-        assert_eq!(snap(&store, &k, Direction::C2s).class, Classification::Cleartext);
+        assert_eq!(
+            snap(&store, &k, Direction::C2s).class,
+            Classification::Cleartext
+        );
 
         let mut store = FollowStore::new(1);
         open(&mut store, &k);
         store.ingest(&k, true, seg(C0, b"hello\n", T0 + 5));
         store.tick(T0 + 5 + CLASSIFY_MS - 1);
-        assert_eq!(snap(&store, &k, Direction::C2s).class, Classification::Pending);
+        assert_eq!(
+            snap(&store, &k, Direction::C2s).class,
+            Classification::Pending
+        );
         assert!(emitted(&store, &k, Direction::C2s).is_empty());
         store.tick(T0 + 5 + CLASSIFY_MS);
-        assert_eq!(snap(&store, &k, Direction::C2s).class, Classification::Cleartext);
+        assert_eq!(
+            snap(&store, &k, Direction::C2s).class,
+            Classification::Cleartext
+        );
         assert_eq!(emitted(&store, &k, Direction::C2s), b"hello\n");
 
         let mut store = FollowStore::new(1);
         open(&mut store, &k);
         store.ingest(&k, true, fin(C0, b"bye\n", T0));
-        assert_eq!(snap(&store, &k, Direction::C2s).class, Classification::Cleartext);
+        assert_eq!(
+            snap(&store, &k, Direction::C2s).class,
+            Classification::Cleartext
+        );
     }
 
     #[test]
@@ -2494,18 +2953,32 @@ mod tests {
             store.ingest(&k, false, seg(sseq, b"220 ready\r\n", T0 + 3_000));
             store.ingest(&k, true, seg(cseq, prefix, T0 + 3_000));
             let k_at = 16 + prefix.len() as u32;
-            store.ingest(&k, true, seg(cseq + prefix.len() as u32, &tls[..split], T0 + 3_000));
+            store.ingest(
+                &k,
+                true,
+                seg(cseq + prefix.len() as u32, &tls[..split], T0 + 3_000),
+            );
             let out = emitted(&store, &k, Direction::C2s);
-            assert!(out.len() as u32 <= k_at, "split {split}: suspect bytes emitted");
+            assert!(
+                out.len() as u32 <= k_at,
+                "split {split}: suspect bytes emitted"
+            );
             let at = cseq + prefix.len() as u32 + split as u32;
             store.ingest(&k, true, seg(at, &tls[split..], T0 + 3_000));
             let s = snap(&store, &k, Direction::C2s);
-            assert_eq!((s.class, s.tls_from, s.stored), (Classification::Tls, Some(k_at), k_at), "split {split}");
+            assert_eq!(
+                (s.class, s.tls_from, s.stored),
+                (Classification::Tls, Some(k_at), k_at),
+                "split {split}"
+            );
             let mut want = b"GET / HTTP/1.1\r\n".to_vec();
             want.extend_from_slice(prefix);
             assert_eq!(emitted(&store, &k, Direction::C2s), want);
             let other = snap(&store, &k, Direction::S2c);
-            assert_eq!((other.class, other.tls_from), (Classification::Tls, Some(other.stored)));
+            assert_eq!(
+                (other.class, other.tls_from),
+                (Classification::Tls, Some(other.stored))
+            );
             store.ingest(&k, false, seg(sseq + 11, b"ciphertext", T0 + 3_000));
             assert_eq!(snap(&store, &k, Direction::S2c).stored, other.stored);
         }
@@ -2525,7 +2998,11 @@ mod tests {
 
         let mut store = FollowStore::new(1);
         let (cseq, _) = open_cleartext(&mut store, &k);
-        store.ingest(&k, true, seg(cseq, b"\x17\x03\x03\x00\x40abc\n", T0 + 3_000));
+        store.ingest(
+            &k,
+            true,
+            seg(cseq, b"\x17\x03\x03\x00\x40abc\n", T0 + 3_000),
+        );
         assert_eq!(emitted(&store, &k, Direction::C2s).len(), 16);
         store.tick(T0 + 3_000 + CLASSIFY_MS);
         assert_eq!(emitted(&store, &k, Direction::C2s).len(), 16 + 9);
@@ -2550,7 +3027,10 @@ mod tests {
         let text = b"SSH-2.0-OpenSSH_9.6\r\n".repeat(3_000);
         store.ingest(&k, true, seg(C0, &text, T0));
         let s = snap(&store, &k, Direction::C2s);
-        assert_eq!((s.class, s.emittable), (Classification::Cleartext, text.len() as u32));
+        assert_eq!(
+            (s.class, s.emittable),
+            (Classification::Cleartext, text.len() as u32)
+        );
     }
 
     // ---------- D7: credential scanner ----------
@@ -2566,8 +3046,16 @@ mod tests {
             let mut stream = b"GET / HTTP/1.1\r\n".to_vec();
             stream.extend_from_slice(AUTH);
             store.ingest(&k, true, seg(cseq, &AUTH[..split], T0 + 3_000));
-            assert_secret_masked(&emitted(&store, &k, Direction::C2s), &stream, b"Bearer s3cr3t-token");
-            store.ingest(&k, true, fin(cseq + split as u32, &AUTH[split..], T0 + 3_000));
+            assert_secret_masked(
+                &emitted(&store, &k, Direction::C2s),
+                &stream,
+                b"Bearer s3cr3t-token",
+            );
+            store.ingest(
+                &k,
+                true,
+                fin(cseq + split as u32, &AUTH[split..], T0 + 3_000),
+            );
             let out = emitted(&store, &k, Direction::C2s);
             assert_eq!(out.len(), stream.len(), "split {split}");
             assert_secret_masked(&out, &stream, b"Bearer s3cr3t-token");
@@ -2584,7 +3072,11 @@ mod tests {
         let start = 16 + "Authorization: Bearer s3".len() as u32;
         store.with_entry(&id(&k), |e| {
             let mut out = [0u8; 6];
-            assert_eq!(e.unwrap().copy_masked(Direction::C2s, start, start + 6, &mut out), 6);
+            assert_eq!(
+                e.unwrap()
+                    .copy_masked(Direction::C2s, start, start + 6, &mut out),
+                6
+            );
             assert_eq!(&out, b"******");
         });
     }
@@ -2594,10 +3086,24 @@ mod tests {
         let mut store = FollowStore::new(1);
         let k = key();
         let (cseq, _) = open_cleartext(&mut store, &k);
-        store.ingest(&k, true, fin(cseq, b"X-Thing: bearer abc\r\nX-Other: plain\r\ncookie: c=1\r\n", T0 + 3_000));
+        store.ingest(
+            &k,
+            true,
+            fin(
+                cseq,
+                b"X-Thing: bearer abc\r\nX-Other: plain\r\ncookie: c=1\r\n",
+                T0 + 3_000,
+            ),
+        );
         let out = emitted(&store, &k, Direction::C2s);
-        assert_eq!(&out[16..], b"X-Thing: **********\r\nX-Other: plain\r\ncookie: ***\r\n");
-        assert!(snap(&store, &k, Direction::C2s).ranges.iter().all(|r| r.reason == MaskReason::Credential));
+        assert_eq!(
+            &out[16..],
+            b"X-Thing: **********\r\nX-Other: plain\r\ncookie: ***\r\n"
+        );
+        assert!(snap(&store, &k, Direction::C2s)
+            .ranges
+            .iter()
+            .all(|r| r.reason == MaskReason::Credential));
     }
 
     #[test]
@@ -2608,11 +3114,25 @@ mod tests {
         let first = b"X-Custom-Auth:\r\n";
         store.ingest(&k, true, seg(cseq, first, T0 + 3_000));
         let mid = emitted(&store, &k, Direction::C2s);
-        assert!(mid.len() <= 16 + "X-Custom-Auth:".len(), "the value is withheld until the next line starts");
-        store.ingest(&k, true, seg(cseq + first.len() as u32, b" Bearer secret\r\n", T0 + 3_000));
-        store.ingest(&k, true, fin(cseq + first.len() as u32 + 16, b"Host: a\r\n", T0 + 3_000));
+        assert!(
+            mid.len() <= 16 + "X-Custom-Auth:".len(),
+            "the value is withheld until the next line starts"
+        );
+        store.ingest(
+            &k,
+            true,
+            seg(cseq + first.len() as u32, b" Bearer secret\r\n", T0 + 3_000),
+        );
+        store.ingest(
+            &k,
+            true,
+            fin(cseq + first.len() as u32 + 16, b"Host: a\r\n", T0 + 3_000),
+        );
         let out = emitted(&store, &k, Direction::C2s);
-        assert_eq!(&out[16..], b"X-Custom-Auth:\r\n**************\r\nHost: a\r\n");
+        assert_eq!(
+            &out[16..],
+            b"X-Custom-Auth:\r\n**************\r\nHost: a\r\n"
+        );
     }
 
     #[test]
@@ -2620,8 +3140,19 @@ mod tests {
         let mut store = FollowStore::new(1);
         let k = key();
         let (cseq, _) = open_cleartext(&mut store, &k);
-        store.ingest(&k, true, fin(cseq, b"X-Note: abc\r\n\tdef\r\n ghi\r\nok: 1\r\n", T0 + 3_000));
-        assert_eq!(&emitted(&store, &k, Direction::C2s)[16..], b"X-Note: ***\r\n****\r\n****\r\nok: 1\r\n");
+        store.ingest(
+            &k,
+            true,
+            fin(
+                cseq,
+                b"X-Note: abc\r\n\tdef\r\n ghi\r\nok: 1\r\n",
+                T0 + 3_000,
+            ),
+        );
+        assert_eq!(
+            &emitted(&store, &k, Direction::C2s)[16..],
+            b"X-Note: ***\r\n****\r\n****\r\nok: 1\r\n"
+        );
     }
 
     #[test]
@@ -2630,9 +3161,24 @@ mod tests {
         type Case = (&'static [u8], u32, &'static [u8], &'static [u8]);
         let cases: [Case; 3] = [
             // An uncertain mask runs to the LF, CR included; a value mask stops at CR.
-            (b"Autho", 4, b"on: Bearer x\r\nok\r\n", b"******************\nok\r\n"),
-            (b"Authorization: Bea", 3, b" x\r\nok\r\n", b"*********************\nok\r\n"),
-            (b"X-A: v\r\n", 5, b" Bearer x\r\nok\r\n", b"X-A: *\r\n**********\nok\r\n"),
+            (
+                b"Autho",
+                4,
+                b"on: Bearer x\r\nok\r\n",
+                b"******************\nok\r\n",
+            ),
+            (
+                b"Authorization: Bea",
+                3,
+                b" x\r\nok\r\n",
+                b"*********************\nok\r\n",
+            ),
+            (
+                b"X-A: v\r\n",
+                5,
+                b" Bearer x\r\nok\r\n",
+                b"X-A: *\r\n**********\nok\r\n",
+            ),
         ];
         for (before, hole, after, want) in cases {
             let mut store = FollowStore::new(1);
@@ -2643,8 +3189,16 @@ mod tests {
             store.ingest(&k, true, fin(after_seq, after, T0 + 3_000));
             store.tick(T0 + 3_000 + REORDER_MS);
             let out = emitted(&store, &k, Direction::C2s);
-            assert_eq!(&out[16..], want, "before {:?}", String::from_utf8_lossy(before));
-            assert!(snap(&store, &k, Direction::C2s).ranges.iter().all(|r| r.reason == MaskReason::Uncertain));
+            assert_eq!(
+                &out[16..],
+                want,
+                "before {:?}",
+                String::from_utf8_lossy(before)
+            );
+            assert!(snap(&store, &k, Direction::C2s)
+                .ranges
+                .iter()
+                .all(|r| r.reason == MaskReason::Uncertain));
         }
     }
 
@@ -2672,8 +3226,15 @@ mod tests {
     fn uncertainty_carries_through_folded_continuations() {
         let mut store = FollowStore::new(1);
         let k = key();
-        store.ingest(&k, true, fin(500, b"abc\r\n secret\r\n\tmore\r\nok\r\n", T0));
-        assert_eq!(emitted(&store, &k, Direction::C2s), b"****\n********\n******\nok\r\n");
+        store.ingest(
+            &k,
+            true,
+            fin(500, b"abc\r\n secret\r\n\tmore\r\nok\r\n", T0),
+        );
+        assert_eq!(
+            emitted(&store, &k, Direction::C2s),
+            b"****\n********\n******\nok\r\n"
+        );
     }
 
     #[test]
@@ -2681,8 +3242,19 @@ mod tests {
         let mut store = FollowStore::new(1);
         let k = key();
         let (cseq, _) = open_cleartext(&mut store, &k);
-        store.ingest(&k, true, fin(cseq, b"{\"password\": \"hunter2\"}\nCookie: a=b\n", T0 + 3_000));
-        assert_eq!(&emitted(&store, &k, Direction::C2s)[16..], b"{\"password\": \"hunter2\"}\nCookie: ***\n");
+        store.ingest(
+            &k,
+            true,
+            fin(
+                cseq,
+                b"{\"password\": \"hunter2\"}\nCookie: a=b\n",
+                T0 + 3_000,
+            ),
+        );
+        assert_eq!(
+            &emitted(&store, &k, Direction::C2s)[16..],
+            b"{\"password\": \"hunter2\"}\nCookie: ***\n"
+        );
     }
 
     #[test]
@@ -2695,7 +3267,11 @@ mod tests {
         line.extend_from_slice(b"\nok\n");
         store.ingest(&k, true, seg(cseq, &line, T0 + 3_000));
         store.ingest(&k, true, fin(cseq + line.len() as u32, b"", T0 + 3_000));
-        assert_eq!(&emitted(&store, &k, Direction::C2s)[16..], &line[..], "exactly 16 KiB is an ordinary line");
+        assert_eq!(
+            &emitted(&store, &k, Direction::C2s)[16..],
+            &line[..],
+            "exactly 16 KiB is an ordinary line"
+        );
 
         let mut store = FollowStore::new(1);
         let (cseq, _) = open_cleartext(&mut store, &k);
@@ -2705,7 +3281,11 @@ mod tests {
         let out = emitted(&store, &k, Direction::C2s);
         assert_eq!(out.len(), 16 + long.len());
         assert!(out[16..].iter().all(|&b| b == b'*'));
-        store.ingest(&k, true, fin(cseq + long.len() as u32, b"vv\nok\n", T0 + 3_000));
+        store.ingest(
+            &k,
+            true,
+            fin(cseq + long.len() as u32, b"vv\nok\n", T0 + 3_000),
+        );
         assert!(emitted(&store, &k, Direction::C2s).ends_with(b"**\nok\n"));
     }
 
@@ -2720,7 +3300,11 @@ mod tests {
         assert!(out[MAX_LINE_BYTES as usize..].iter().all(|&b| b == b'b'));
         assert_eq!(
             snap(&store, &k, Direction::C2s).ranges,
-            vec![MaskRange { start: 0, len: MAX_LINE_BYTES, reason: MaskReason::Uncertain }],
+            vec![MaskRange {
+                start: 0,
+                len: MAX_LINE_BYTES,
+                reason: MaskReason::Uncertain
+            }],
             "adjacent masked bytes coalesce into one range"
         );
     }
@@ -2734,7 +3318,10 @@ mod tests {
 
     fn released_all_zero() -> usize {
         let r = release_hook::take();
-        assert!(r.iter().all(|&zero| zero), "a buffer was released without zeroizing: {r:?}");
+        assert!(
+            r.iter().all(|&zero| zero),
+            "a buffer was released without zeroizing: {r:?}"
+        );
         r.len()
     }
 
@@ -2745,7 +3332,11 @@ mod tests {
         fill_two_chunks(&mut store, &k);
         let now = Instant::now();
         store.expire_replay(now + REPLAY_EOF_RETENTION);
-        assert_eq!(store.flow_count(), 1, "live/unfinished replay has no EOF deadline");
+        assert_eq!(
+            store.flow_count(),
+            1,
+            "live/unfinished replay has no EOF deadline"
+        );
         store.finish_replay(now);
         store.finish_replay(now + Duration::from_secs(10));
         store.expire_replay(now + REPLAY_EOF_RETENTION - Duration::from_nanos(1));
@@ -2753,7 +3344,11 @@ mod tests {
         store.with_entry(&id(&k), |e| assert!(e.is_some()));
         let _ = release_hook::take();
         store.expire_replay(now + REPLAY_EOF_RETENTION);
-        assert_eq!(store.flow_count(), 0, "reads/repeated EOF must not extend expiry");
+        assert_eq!(
+            store.flow_count(),
+            0,
+            "reads/repeated EOF must not extend expiry"
+        );
         assert_eq!(released_all_zero(), 2);
         store.with_entry(&id(&k), |e| assert!(e.is_none()));
         store.audit().unwrap();
@@ -2771,7 +3366,10 @@ mod tests {
         open(&mut store, &k);
         store.expire_replay(now + REPLAY_EOF_RETENTION);
         assert_eq!(store.flow_count(), 1);
-        assert_ne!(before, store.with_entry(&id(&k), |e| e.unwrap().generation()));
+        assert_ne!(
+            before,
+            store.with_entry(&id(&k), |e| e.unwrap().generation())
+        );
     }
 
     #[test]
@@ -2791,7 +3389,11 @@ mod tests {
         fill_two_chunks(&mut store, &k);
         store.ingest(&k, true, seg(C0 + CHUNK_BYTES as u32 + 200, b"held", T0)); // reorder buffer
         drop(store);
-        assert_eq!(released_all_zero(), 3, "store drop, including the reorder buffer");
+        assert_eq!(
+            released_all_zero(),
+            3,
+            "store drop, including the reorder buffer"
+        );
 
         let mut store = FollowStore::new(1);
         open(&mut store, &k);
@@ -2807,8 +3409,15 @@ mod tests {
         let lead = CHUNK_BYTES - 16 - 10;
         store.ingest(&k, true, seg(cseq, &vec![b'p'; lead], T0 + 3_000));
         store.ingest(&k, true, seg(cseq + lead as u32, &tls, T0 + 3_000));
-        assert_eq!(released_all_zero(), 1, "upgrade drops the chunk past the switch point");
-        assert!(store.stored_tail_is_zero(&k, Direction::C2s), "the partly kept chunk is zeroed past the end");
+        assert_eq!(
+            released_all_zero(),
+            1,
+            "upgrade drops the chunk past the switch point"
+        );
+        assert!(
+            store.stored_tail_is_zero(&k, Direction::C2s),
+            "the partly kept chunk is zeroed past the end"
+        );
 
         let mut store = FollowStore::new(1);
         for n in 0..=MAX_FLOWS as u16 {
@@ -2855,8 +3464,19 @@ mod tests {
         store.tick(T0 + REORDER_MS);
         let s = snap(&store, &k, Direction::C2s);
         assert!(s.closed);
-        assert_eq!(s.gaps, vec![Gap { at: 0, missing: 50, reason: GapReason::Missing }], "no gap past the FIN");
-        assert_eq!(s.stored, 0, "bytes after the FIN are not part of the stream");
+        assert_eq!(
+            s.gaps,
+            vec![Gap {
+                at: 0,
+                missing: 50,
+                reason: GapReason::Missing
+            }],
+            "no gap past the FIN"
+        );
+        assert_eq!(
+            s.stored, 0,
+            "bytes after the FIN are not part of the stream"
+        );
     }
 
     #[test]
@@ -2866,7 +3486,7 @@ mod tests {
         open(&mut store, &target);
         store.ingest(&target, true, seg(C0, b"a", T0));
         store.ingest(&target, true, seg(C0 + 11, &[b'b'; 60_000], T0)); // a 10-byte hole
-        // Closed fillers take the store to within one small flow of its cap.
+                                                                        // Closed fillers take the store to within one small flow of its cap.
         let block = vec![b'x'; 16 * 1024];
         for n in 0..60u16 {
             let k = key_n(n);
@@ -2886,7 +3506,10 @@ mod tests {
         store.tick(T0 + REORDER_MS);
         let s = snap(&store, &target, Direction::C2s);
         assert_eq!((s.stopped, s.stored), (None, 60_001));
-        assert!(store.flow_count() < fillers, "a closed flow was evicted to make room");
+        assert!(
+            store.flow_count() < fillers,
+            "a closed flow was evicted to make room"
+        );
     }
 
     #[test]
@@ -2907,10 +3530,18 @@ mod tests {
         let k = key();
         open(&mut store, &k);
         store.ingest(&k, true, seg(C0, b"ab\r\n", T0));
-        store.ingest(&k, true, seg(C0 + 4, b"\x17\x03\x03\x00\x05hello", T0 + 1_900));
+        store.ingest(
+            &k,
+            true,
+            seg(C0 + 4, b"\x17\x03\x03\x00\x05hello", T0 + 1_900),
+        );
         store.tick(T0 + CLASSIFY_MS);
         let s = snap(&store, &k, Direction::C2s);
-        assert_eq!((s.class, s.emittable), (Classification::Cleartext, 4), "the late header is still suspect");
+        assert_eq!(
+            (s.class, s.emittable),
+            (Classification::Cleartext, 4),
+            "the late header is still suspect"
+        );
         store.ingest(&k, true, seg(C0 + 14, b"\x17\x03\x03\x00\x01x", T0 + 2_100));
         let s = snap(&store, &k, Direction::C2s);
         assert_eq!((s.class, s.tls_from), (Classification::Tls, Some(4)));
@@ -2965,13 +3596,20 @@ mod tests {
         let k = key();
         let (c_next, _) = open_cleartext(&mut store, &k);
         let generation = store.with_entry(&id(&k), |e| e.unwrap().generation());
-        for seq in [c_next.wrapping_add(RST_WINDOW_BYTES + 1), C0.wrapping_sub(1), c_next ^ 0x8000_0000] {
+        for seq in [
+            c_next.wrapping_add(RST_WINDOW_BYTES + 1),
+            C0.wrapping_sub(1),
+            c_next ^ 0x8000_0000,
+        ] {
             store.ingest(&k, true, rst(seq, T0 + 3_000));
             assert!(!is_closed(&store, &k), "seq {seq:#x} closed the flow");
         }
         // A forged SYN cannot replace an open flow.
         store.ingest(&k, true, syn(0x1234, false, T0 + 3_000));
-        assert_eq!(store.with_entry(&id(&k), |e| e.unwrap().generation()), generation);
+        assert_eq!(
+            store.with_entry(&id(&k), |e| e.unwrap().generation()),
+            generation
+        );
         store.ingest(&k, true, seg(c_next, b"Host: x\r\n", T0 + 3_000));
         assert_eq!(snap(&store, &k, Direction::C2s).stored, 16 + 9);
     }
@@ -2981,9 +3619,16 @@ mod tests {
         let mut store = FollowStore::new(1);
         let k = key();
         store.ingest(&k, true, syn(C_ISN, false, T0));
-        store.ingest(&k, false, rst_ack(0, C0.wrapping_add(RST_WINDOW_BYTES + 1), true, T0));
+        store.ingest(
+            &k,
+            false,
+            rst_ack(0, C0.wrapping_add(RST_WINDOW_BYTES + 1), true, T0),
+        );
         store.ingest(&k, false, rst_ack(0, C0, false, T0));
-        assert!(!is_closed(&store, &k), "an RST without a matching ACK closed the flow");
+        assert!(
+            !is_closed(&store, &k),
+            "an RST without a matching ACK closed the flow"
+        );
         store.ingest(&k, false, rst_ack(0, C0, true, T0));
         assert!(is_closed(&store, &k));
     }
@@ -3004,7 +3649,11 @@ mod tests {
         let mut store = FollowStore::new(1);
         let k = key();
         open(&mut store, &k);
-        store.ingest(&k, true, seg(C0, b"\x16\x03\x01\x00\x30\x01\x00\x00\x2c\x03\x03", T0));
+        store.ingest(
+            &k,
+            true,
+            seg(C0, b"\x16\x03\x01\x00\x30\x01\x00\x00\x2c\x03\x03", T0),
+        );
         let record = vec![0x17u8; 16 * 1024];
         let mut s_next = S0;
         for _ in 0..(2 * RST_WINDOW_BYTES as usize / record.len()) {
@@ -3013,7 +3662,10 @@ mod tests {
         }
         assert_eq!(snap(&store, &k, Direction::S2c).class, Classification::Tls);
         store.ingest(&k, false, rst(s_next, T0));
-        assert!(is_closed(&store, &k), "a real RST after unstored bytes was ignored");
+        assert!(
+            is_closed(&store, &k),
+            "a real RST after unstored bytes was ignored"
+        );
     }
 
     #[test]
@@ -3057,7 +3709,10 @@ mod tests {
         let k = key();
         let (c_next, _) = open_cleartext(&mut store, &k);
         let before = snap(&store, &k, Direction::C2s).seen;
-        let forged = FollowSegment { rst: true, ..seg(c_next ^ 0x8000_0000, &[b'q'; 1_400], T0 + 3_000) };
+        let forged = FollowSegment {
+            rst: true,
+            ..seg(c_next ^ 0x8000_0000, &[b'q'; 1_400], T0 + 3_000)
+        };
         store.ingest(&k, true, forged);
         assert_eq!(snap(&store, &k, Direction::C2s).seen, before);
     }
@@ -3105,7 +3760,10 @@ mod tests {
         // acknowledging exactly what the client sent.
         let seq = s_next.wrapping_add(4 * RST_WINDOW_BYTES);
         store.ingest(&k, false, rst_ack(seq, c_next, true, T0 + 3_000));
-        assert!(!is_closed(&store, &k), "the ACK alone closed a flow whose sender had sent data");
+        assert!(
+            !is_closed(&store, &k),
+            "the ACK alone closed a flow whose sender had sent data"
+        );
     }
 
     #[test]
@@ -3122,7 +3780,14 @@ mod tests {
     fn a_syn_with_rst_does_not_start_a_flow() {
         let mut store = FollowStore::new(1);
         let k = key();
-        store.ingest(&k, true, FollowSegment { rst: true, ..syn(C_ISN, false, T0) });
+        store.ingest(
+            &k,
+            true,
+            FollowSegment {
+                rst: true,
+                ..syn(C_ISN, false, T0)
+            },
+        );
         assert_eq!(store.flow_count(), 0);
         store.audit().expect("store invariants");
     }
@@ -3134,8 +3799,18 @@ mod tests {
         let (c_next, _) = open_cleartext(&mut store, &k);
         store.ingest(&k, true, rst(c_next, T0 + 3_000));
         let generation = store.with_entry(&id(&k), |e| e.unwrap().generation());
-        store.ingest(&k, true, FollowSegment { rst: true, ..syn(0x1234, false, T0 + 3_000) });
-        assert_eq!(store.with_entry(&id(&k), |e| e.map(|e| e.generation())), Some(generation));
+        store.ingest(
+            &k,
+            true,
+            FollowSegment {
+                rst: true,
+                ..syn(0x1234, false, T0 + 3_000)
+            },
+        );
+        assert_eq!(
+            store.with_entry(&id(&k), |e| e.map(|e| e.generation())),
+            Some(generation)
+        );
         assert_eq!(emitted(&store, &k, Direction::C2s), b"GET / HTTP/1.1\r\n");
     }
 
@@ -3143,7 +3818,14 @@ mod tests {
 
     /// Sends `total` bytes from `from` in 16 KiB segments without ACK, as
     /// a bulk sender's data would be seen; returns the next sequence.
-    fn send_bulk(store: &mut FollowStore, k: &FlowKey, outbound: bool, from: u32, total: u32, now_ms: u64) -> u32 {
+    fn send_bulk(
+        store: &mut FollowStore,
+        k: &FlowKey,
+        outbound: bool,
+        from: u32,
+        total: u32,
+        now_ms: u64,
+    ) -> u32 {
         let block = vec![b'x'; 16 * 1024];
         let mut seq = from;
         for _ in 0..total.div_ceil(block.len() as u32) {
@@ -3164,9 +3846,19 @@ mod tests {
         store.ingest(&k, true, seg_ack(c_next, b"y", resumed, T0 + 3_000));
         // More than a window past that ACK, so only the server's own
         // position can vouch for its RST.
-        let s_end = send_bulk(&mut store, &k, false, resumed, RST_WINDOW_BYTES + 64 * 1024, T0 + 3_000);
+        let s_end = send_bulk(
+            &mut store,
+            &k,
+            false,
+            resumed,
+            RST_WINDOW_BYTES + 64 * 1024,
+            T0 + 3_000,
+        );
         store.ingest(&k, false, rst(s_end, T0 + 3_000));
-        assert!(is_closed(&store, &k), "the server's position never caught up after the loss");
+        assert!(
+            is_closed(&store, &k),
+            "the server's position never caught up after the loss"
+        );
     }
 
     #[test]
@@ -3180,7 +3872,14 @@ mod tests {
         store.ingest(&k, false, seg_ack(9_000, b"b", 516, T0));
         // The client's ACK is where the real server is.
         store.ingest(&k, true, seg_ack(c_next, b"c", 9_001, T0));
-        let s_end = send_bulk(&mut store, &k, false, 9_001, RST_WINDOW_BYTES + 64 * 1024, T0);
+        let s_end = send_bulk(
+            &mut store,
+            &k,
+            false,
+            9_001,
+            RST_WINDOW_BYTES + 64 * 1024,
+            T0,
+        );
         store.ingest(&k, false, rst(s_end, T0));
         assert!(is_closed(&store, &k));
     }
@@ -3196,7 +3895,10 @@ mod tests {
         store.ingest(&k, true, rst(far, T0));
         assert!(!is_closed(&store, &k));
         store.ingest(&k, true, rst(516, T0));
-        assert!(is_closed(&store, &k), "the client's real position was moved");
+        assert!(
+            is_closed(&store, &k),
+            "the client's real position was moved"
+        );
     }
 
     #[test]
@@ -3208,10 +3910,16 @@ mod tests {
         store.ingest(&k, true, rst(c_next + 13, T0 + 3_000));
         let s = snap(&store, &k, Direction::C2s);
         assert!(s.closed);
-        assert_eq!(s.gaps, vec![Gap { at: 16, missing: 10, reason: GapReason::Missing }]);
+        assert_eq!(
+            s.gaps,
+            vec![Gap {
+                at: 16,
+                missing: 10,
+                reason: GapReason::Missing
+            }]
+        );
         assert_eq!(s.stored, 16 + 3, "bytes held past the hole are kept");
     }
-
 
     // ---------- review fixes (PR #331) ----------
 
@@ -3220,7 +3928,11 @@ mod tests {
         let mut store = FollowStore::new(1);
         let k = key();
         let (c_next, s_next) = open_cleartext(&mut store, &k);
-        store.ingest(&k, true, seg_ack(c_next, b"z", s_next.wrapping_add(1 << 30), T0 + 3_000));
+        store.ingest(
+            &k,
+            true,
+            seg_ack(c_next, b"z", s_next.wrapping_add(1 << 30), T0 + 3_000),
+        );
         store.ingest(&k, false, rst(s_next, T0 + 3_000));
         assert!(is_closed(&store, &k), "the server's real RST was refused");
     }
@@ -3233,7 +3945,11 @@ mod tests {
         let c_next = send_bulk(&mut store, &k, true, 516, 2 * RST_WINDOW_BYTES, T0);
         // More than a window of the server's data is in flight.
         let s_end = send_bulk(&mut store, &k, false, 9_000, 3 * RST_WINDOW_BYTES, T0);
-        store.ingest(&k, true, seg_ack(c_next, b"c", s_end.wrapping_sub(2 * RST_WINDOW_BYTES), T0));
+        store.ingest(
+            &k,
+            true,
+            seg_ack(c_next, b"c", s_end.wrapping_sub(2 * RST_WINDOW_BYTES), T0),
+        );
         store.ingest(&k, false, rst_ack(s_end, c_next, true, T0));
         assert!(is_closed(&store, &k));
     }
@@ -3243,12 +3959,22 @@ mod tests {
         let mut store = FollowStore::new(1);
         let k = key();
         let (c_next, s_next) = open_cleartext(&mut store, &k);
-        let s_end = send_bulk(&mut store, &k, false, s_next, 3 * RST_WINDOW_BYTES, T0 + 3_000);
+        let s_end = send_bulk(
+            &mut store,
+            &k,
+            false,
+            s_next,
+            3 * RST_WINDOW_BYTES,
+            T0 + 3_000,
+        );
         // The client has acknowledged only the start; the server resends it.
         store.ingest(&k, true, seg_ack(c_next, b"y", s_next, T0 + 3_000));
         store.ingest(&k, false, seg(s_next, b"x", T0 + 3_000));
         store.ingest(&k, false, rst(s_end, T0 + 3_000));
-        assert!(is_closed(&store, &k), "the retransmit pulled the server's position back");
+        assert!(
+            is_closed(&store, &k),
+            "the retransmit pulled the server's position back"
+        );
     }
 
     #[test]
@@ -3261,7 +3987,10 @@ mod tests {
         // A forged client segment where the unconfirmed side acknowledged.
         store.ingest(&k, true, seg(far, b"q", T0));
         store.ingest(&k, true, rst(516, T0));
-        assert!(is_closed(&store, &k), "the client's real position was moved");
+        assert!(
+            is_closed(&store, &k),
+            "the client's real position was moved"
+        );
     }
 
     #[test]
@@ -3275,7 +4004,14 @@ mod tests {
         store.ingest(&k, true, rst(c_next + 100, T0 + 3_000));
         let s = snap(&store, &k, Direction::C2s);
         assert!(s.closed);
-        assert_eq!(s.gaps, vec![Gap { at: 16 + 50, missing: 50, reason: GapReason::Missing }]);
+        assert_eq!(
+            s.gaps,
+            vec![Gap {
+                at: 16 + 50,
+                missing: 50,
+                reason: GapReason::Missing
+            }]
+        );
     }
 
     #[test]
@@ -3288,7 +4024,10 @@ mod tests {
         store.ingest(&k, false, rst(resumed, T0 + 3_000));
         let s = snap(&store, &k, Direction::S2c);
         assert!(s.closed);
-        assert_eq!(s.gaps.iter().map(|g| u64::from(g.missing)).sum::<u64>(), u64::from(2 * RST_WINDOW_BYTES));
+        assert_eq!(
+            s.gaps.iter().map(|g| u64::from(g.missing)).sum::<u64>(),
+            u64::from(2 * RST_WINDOW_BYTES)
+        );
     }
 
     #[test]

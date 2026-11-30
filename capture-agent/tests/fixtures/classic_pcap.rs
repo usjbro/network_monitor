@@ -17,4 +17,3 @@ pub fn classic_pcap(frames: &[(u64, Vec<u8>)]) -> Vec<u8> {
     }
     out
 }
-

@@ -24,8 +24,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use crate::display_filter::{self, Compiled};
 use crate::fields::Field;
 use crate::wire::{
-    IoAggregate, IoAggregateJson, IoBucket, IoBucketJson, IoBucketsJson, IoLossJson, IoNotObservedJson,
-    IoSeriesBucketsJson, IoSeriesDefJson, IoSeriesEntryJson, IoSeriesErrorJson, IoSeriesStatusJson,
+    IoAggregate, IoAggregateJson, IoBucket, IoBucketJson, IoBucketsJson, IoLossJson,
+    IoNotObservedJson, IoSeriesBucketsJson, IoSeriesDefJson, IoSeriesEntryJson, IoSeriesErrorJson,
+    IoSeriesStatusJson,
 };
 
 pub const MAX_IO_SERIES: usize = 8;
@@ -77,7 +78,13 @@ pub fn compile_series(def: &IoSeriesDefJson) -> CompiledSeries {
             });
         }
     }
-    CompiledSeries { id: def.id.clone(), filter: def.filter.clone(), compiled, aggregate: def.aggregate.clone(), aggregate_path }
+    CompiledSeries {
+        id: def.id.clone(),
+        filter: def.filter.clone(),
+        compiled,
+        aggregate: def.aggregate.clone(),
+        aggregate_path,
+    }
 }
 
 pub struct SeriesSet {
@@ -111,12 +118,19 @@ fn is_hex_token(value: &str) -> bool {
 }
 
 fn is_valid_id(id: &str) -> bool {
-    (1..=MAX_ID_LEN).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    (1..=MAX_ID_LEN).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// Validates a `set_io_series` request as a whole (spec D3). Any failure
 /// rejects the entire request; the previous set stays in force.
-pub fn validate_request(base_epoch: &str, request_id: &str, series: &[IoSeriesDefJson]) -> Result<(), &'static str> {
+pub fn validate_request(
+    base_epoch: &str,
+    request_id: &str,
+    series: &[IoSeriesDefJson],
+) -> Result<(), &'static str> {
     if !is_hex_token(request_id) {
         return Err("invalid_request_id");
     }
@@ -138,7 +152,9 @@ pub fn validate_request(base_epoch: &str, request_id: &str, series: &[IoSeriesDe
         }
         if let Some(a) = &s.aggregate {
             let field_ok = (1..=MAX_AGGREGATE_FIELD_LEN).contains(&a.field.len())
-                && a.field.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.');
+                && a.field
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.');
             if !AGGREGATE_FNS.contains(&a.func.as_str()) || !field_ok {
                 return Err("invalid_aggregate");
             }
@@ -152,7 +168,10 @@ impl IoSeriesShared {
         IoSeriesShared {
             epoch,
             state: Mutex::new(State {
-                set: Arc::new(SeriesSet { revision: 0, series: Vec::new() }),
+                set: Arc::new(SeriesSet {
+                    revision: 0,
+                    series: Vec::new(),
+                }),
                 replay_waiting: false,
                 ever_countable: false,
             }),
@@ -165,7 +184,9 @@ impl IoSeriesShared {
     pub fn with_random_epoch() -> Self {
         use ring::rand::{SecureRandom, SystemRandom};
         let mut bytes = [0u8; 8];
-        SystemRandom::new().fill(&mut bytes).expect("system random source");
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .expect("system random source");
         Self::new(hex::encode(bytes))
     }
 
@@ -188,7 +209,12 @@ impl IoSeriesShared {
         Self::status_of(&self.epoch, &state, None, None)
     }
 
-    fn status_of(epoch: &str, state: &State, request_id: Option<&str>, rejected: Option<&str>) -> IoSeriesStatusJson {
+    fn status_of(
+        epoch: &str,
+        state: &State,
+        request_id: Option<&str>,
+        rejected: Option<&str>,
+    ) -> IoSeriesStatusJson {
         IoSeriesStatusJson {
             revision: state.set.revision,
             request_id: request_id.map(str::to_string),
@@ -232,7 +258,10 @@ impl IoSeriesShared {
             return Self::status_of(&self.epoch, &state, Some(request_id), Some("conflict"));
         }
         let compiled = series.iter().map(compile_series).collect();
-        let set = SeriesSet { revision: state.set.revision.wrapping_add(1), series: compiled };
+        let set = SeriesSet {
+            revision: state.set.revision.wrapping_add(1),
+            series: compiled,
+        };
         if set.is_countable() {
             // Accepting a countable set is what releases the replay barrier,
             // so the status answering it already says "not waiting".
@@ -272,7 +301,9 @@ pub fn parse_replay_wait(value: Option<&str>, replaying: bool) -> Result<bool, S
         None | Some("") => Ok(false),
         Some("1") if replaying => Ok(true),
         Some("1") => Err("REPLAY_WAIT_FOR_IO_SERIES=1 is only valid with REPLAY_FILE".to_string()),
-        Some(other) => Err(format!("REPLAY_WAIT_FOR_IO_SERIES must be unset or 1, not {other:?}")),
+        Some(other) => Err(format!(
+            "REPLAY_WAIT_FOR_IO_SERIES must be unset or 1, not {other:?}"
+        )),
     }
 }
 
@@ -307,7 +338,12 @@ impl Piece {
     pub fn packets(&self) -> u64 {
         self.series
             .iter()
-            .flat_map(|s| s.buckets.iter().map(|b| b[1]).chain(s.late_buckets.values().map(|v| v.0)))
+            .flat_map(|s| {
+                s.buckets
+                    .iter()
+                    .map(|b| b[1])
+                    .chain(s.late_buckets.values().map(|v| v.0))
+            })
             .sum()
     }
 }
@@ -381,7 +417,11 @@ impl Accumulator {
             .set
             .series
             .iter()
-            .map(|s| s.compiled.as_ref().is_ok_and(|c| c.matches(&fields, frame_len)))
+            .map(|s| {
+                s.compiled
+                    .as_ref()
+                    .is_ok_and(|c| c.matches(&fields, frame_len))
+            })
             .collect();
         // The aggregate value is read only for a matching frame, from the
         // same field tree (first occurrence, spec D10).
@@ -406,7 +446,13 @@ impl Accumulator {
     /// for this frame, if it has one (missing entries mean none). A late
     /// frame's value is not aggregated: like its count, it never joins an
     /// on-time bucket.
-    pub fn observe_values(&mut self, frame_ts_us: u64, original_len: u32, matches: &[bool], values: &[Option<u64>]) {
+    pub fn observe_values(
+        &mut self,
+        frame_ts_us: u64,
+        original_len: u32,
+        matches: &[bool],
+        values: &[Option<u64>],
+    ) {
         let ts_ms = frame_ts_us / 1000;
         let start = bucket_start(ts_ms);
         self.high_water_ms = self.high_water_ms.max(ts_ms);
@@ -424,7 +470,10 @@ impl Accumulator {
             return;
         }
         let n = self.set.series.len();
-        let (frames, counts) = self.open.entry(start).or_insert_with(|| (0, vec![Counts::default(); n]));
+        let (frames, counts) = self
+            .open
+            .entry(start)
+            .or_insert_with(|| (0, vec![Counts::default(); n]));
         *frames += 1;
         for (i, matched) in matches.iter().enumerate() {
             if *matched {
@@ -439,7 +488,11 @@ impl Accumulator {
 
     /// Records a span in which frames were not observed (spec D5/D6).
     pub fn mark_not_observed(&mut self, from_ms: u64, to_ms: u64, reason: &'static str) {
-        self.not_observed.push(IoNotObservedJson { from_ms, to_ms, reason });
+        self.not_observed.push(IoNotObservedJson {
+            from_ms,
+            to_ms,
+            reason,
+        });
     }
 
     /// Closes every bucket that ends at least `GRACE_MS` before
@@ -480,7 +533,10 @@ impl Accumulator {
     }
 
     fn pending_only(&mut self, covered: u64) -> Option<Piece> {
-        if self.late_frames == 0 && self.late.iter().all(BTreeMap::is_empty) && self.not_observed.is_empty() {
+        if self.late_frames == 0
+            && self.late.iter().all(BTreeMap::is_empty)
+            && self.not_observed.is_empty()
+        {
             return None;
         }
         Some(self.close_until(covered, covered))
@@ -587,7 +643,8 @@ impl IoLossShared {
     /// A live piece could not be queued (the emitter is stalled): its frames
     /// were not delivered and its span is reported as `backlog`.
     pub fn record_backlog(&self, piece: &Piece) {
-        self.evaluation_skipped.fetch_add(piece.frames, Ordering::Relaxed);
+        self.evaluation_skipped
+            .fetch_add(piece.frames, Ordering::Relaxed);
         let mut spans = self.backlog.lock().unwrap();
         let full = spans.len() >= MAX_BACKLOG_SPANS;
         match spans.last_mut() {
@@ -634,7 +691,12 @@ impl LineBuilder {
                 loss,
                 series: set_ids
                     .iter()
-                    .map(|id| IoSeriesBucketsJson { id: id.clone(), late: 0, late_buckets: Vec::new(), buckets: Vec::new() })
+                    .map(|id| IoSeriesBucketsJson {
+                        id: id.clone(),
+                        late: 0,
+                        late_buckets: Vec::new(),
+                        buckets: Vec::new(),
+                    })
                     .collect(),
             },
             late_scalar: vec![0; set_ids.len()],
@@ -649,7 +711,11 @@ impl LineBuilder {
                 .series
                 .iter()
                 .map(|s| {
-                    let per_bucket = if s.aggregates.is_empty() { ENTRY_BYTES } else { AGGREGATE_ENTRY_BYTES };
+                    let per_bucket = if s.aggregates.is_empty() {
+                        ENTRY_BYTES
+                    } else {
+                        AGGREGATE_ENTRY_BYTES
+                    };
                     s.buckets.len() * per_bucket + s.late_buckets.len() * ENTRY_BYTES
                 })
                 .sum::<usize>()
@@ -665,9 +731,15 @@ impl LineBuilder {
         self.msg.not_observed.extend(piece.not_observed);
         for (i, s) in piece.series.into_iter().enumerate() {
             if s.aggregates.is_empty() {
-                self.msg.series[i].buckets.extend(s.buckets.into_iter().map(IoBucketJson::Plain));
+                self.msg.series[i]
+                    .buckets
+                    .extend(s.buckets.into_iter().map(IoBucketJson::Plain));
             } else {
-                let entries = s.buckets.into_iter().zip(s.aggregates).map(|(b, a)| IoBucketJson::Aggregate(b, a));
+                let entries = s
+                    .buckets
+                    .into_iter()
+                    .zip(s.aggregates)
+                    .map(|(b, a)| IoBucketJson::Aggregate(b, a));
                 self.msg.series[i].buckets.extend(entries);
             }
             for (start, (p, b)) in s.late_buckets {
@@ -690,8 +762,14 @@ impl LineBuilder {
             }
             s.late = self.late_scalar[i];
         }
-        let line = crate::wire::encode_event(&crate::wire::AgentEvent::IoBuckets { buckets: Box::new(self.msg) });
-        debug_assert!(line.len() <= MAX_LINE_BYTES, "io_buckets line {} bytes", line.len());
+        let line = crate::wire::encode_event(&crate::wire::AgentEvent::IoBuckets {
+            buckets: Box::new(self.msg),
+        });
+        debug_assert!(
+            line.len() <= MAX_LINE_BYTES,
+            "io_buckets line {} bytes",
+            line.len()
+        );
         line
     }
 }
@@ -713,14 +791,18 @@ pub fn build_lines(
     let mut iter = pieces.into_iter();
     while let Some(mut piece) = iter.next() {
         if let Some(spans) = backlog.take() {
-            piece.not_observed.extend(spans.into_iter().map(|(from_ms, to_ms)| IoNotObservedJson {
-                from_ms,
-                to_ms,
-                reason: "backlog",
-            }));
+            piece
+                .not_observed
+                .extend(spans.into_iter().map(|(from_ms, to_ms)| IoNotObservedJson {
+                    from_ms,
+                    to_ms,
+                    reason: "backlog",
+                }));
         }
         let continues = current.as_ref().is_some_and(|b| {
-            b.msg.revision == piece.revision && b.msg.covered_to_ms == piece.covered_from_ms && b.fits(&piece)
+            b.msg.revision == piece.revision
+                && b.msg.covered_to_ms == piece.covered_from_ms
+                && b.fits(&piece)
         });
         if !continues {
             if let Some(done) = current.take() {
@@ -747,7 +829,11 @@ mod tests {
     use crate::fields::{ByteRegion, FieldType, FieldValue};
 
     fn def(id: &str, filter: &str) -> IoSeriesDefJson {
-        IoSeriesDefJson { id: id.into(), filter: filter.into(), aggregate: None }
+        IoSeriesDefJson {
+            id: id.into(),
+            filter: filter.into(),
+            aggregate: None,
+        }
     }
 
     fn shared() -> IoSeriesShared {
@@ -773,12 +859,23 @@ mod tests {
     fn accepts_on_matching_base_and_assigns_the_next_revision() {
         let s = shared();
         let g0 = s.generation();
-        let status = s.apply("4be1a07c", 0, "c41f09aa", &[def("all", ""), def("dns", "dns")]);
+        let status = s.apply(
+            "4be1a07c",
+            0,
+            "c41f09aa",
+            &[def("all", ""), def("dns", "dns")],
+        );
         assert_eq!(status.rejected, None);
         assert_eq!(status.revision, 1);
         assert_eq!(status.request_id.as_deref(), Some("c41f09aa"));
-        assert_eq!(status.series.iter().map(|e| (e.id.as_str(), e.filter.as_str(), e.ok)).collect::<Vec<_>>(),
-            vec![("all", "", true), ("dns", "dns", true)]);
+        assert_eq!(
+            status
+                .series
+                .iter()
+                .map(|e| (e.id.as_str(), e.filter.as_str(), e.ok))
+                .collect::<Vec<_>>(),
+            vec![("all", "", true), ("dns", "dns", true)]
+        );
         assert_eq!(s.generation(), g0 + 1);
     }
 
@@ -811,10 +908,17 @@ mod tests {
         let handles: Vec<_> = (0..8)
             .map(|i| {
                 let s = s.clone();
-                std::thread::spawn(move || s.apply("4be1a07c", 1, &format!("{i:08x}"), &[def("y", "udp")]).rejected)
+                std::thread::spawn(move || {
+                    s.apply("4be1a07c", 1, &format!("{i:08x}"), &[def("y", "udp")])
+                        .rejected
+                })
             })
             .collect();
-        let accepted = handles.into_iter().map(|h| h.join().unwrap()).filter(Option::is_none).count();
+        let accepted = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(Option::is_none)
+            .count();
         assert_eq!(accepted, 1);
         assert_eq!(s.status().revision, 2);
     }
@@ -829,12 +933,32 @@ mod tests {
         let max = "x".repeat(MAX_FILTER_UTF16);
         let cases: Vec<(Vec<IoSeriesDefJson>, &str, &str, &str)> = vec![
             (nine, "4be1a07c", "aaaaaaab", "too_many_series"),
-            (vec![def("a", ""), def("a", "")], "4be1a07c", "aaaaaaab", "duplicate_id"),
+            (
+                vec![def("a", ""), def("a", "")],
+                "4be1a07c",
+                "aaaaaaab",
+                "duplicate_id",
+            ),
             (vec![def("Bad", "")], "4be1a07c", "aaaaaaab", "invalid_id"),
             (vec![def("", "")], "4be1a07c", "aaaaaaab", "invalid_id"),
-            (vec![def(&"a".repeat(33), "")], "4be1a07c", "aaaaaaab", "invalid_id"),
-            (vec![def("a", &long)], "4be1a07c", "aaaaaaab", "filter_too_long"),
-            (vec![def("a", "")], "4be1a07c", "nothex!!", "invalid_request_id"),
+            (
+                vec![def(&"a".repeat(33), "")],
+                "4be1a07c",
+                "aaaaaaab",
+                "invalid_id",
+            ),
+            (
+                vec![def("a", &long)],
+                "4be1a07c",
+                "aaaaaaab",
+                "filter_too_long",
+            ),
+            (
+                vec![def("a", "")],
+                "4be1a07c",
+                "nothex!!",
+                "invalid_request_id",
+            ),
             (vec![def("a", "")], "4be1a07c", "abc", "invalid_request_id"),
             (vec![def("a", "")], "not-hex", "aaaaaaab", "invalid_epoch"),
         ];
@@ -846,20 +970,39 @@ mod tests {
         }
         // The limits themselves are accepted.
         assert_eq!(s.apply("4be1a07c", 1, "aaaaaaac", &eight).rejected, None);
-        assert_eq!(s.apply("4be1a07c", 2, "aaaaaaad", &[def(&"a".repeat(32), &max)]).rejected, None);
+        assert_eq!(
+            s.apply("4be1a07c", 2, "aaaaaaad", &[def(&"a".repeat(32), &max)])
+                .rejected,
+            None
+        );
     }
 
     #[test]
     fn failing_series_are_kept_with_their_filter_and_error_but_not_countable() {
         let s = shared();
-        let status = s.apply("4be1a07c", 0, "aaaaaaaa", &[def("big", "frame.len > 1000 and tcpp ==")]);
+        let status = s.apply(
+            "4be1a07c",
+            0,
+            "aaaaaaaa",
+            &[def("big", "frame.len > 1000 and tcpp ==")],
+        );
         let e = &status.series[0];
         assert!(!e.ok);
         assert_eq!(e.filter, "frame.len > 1000 and tcpp ==");
         assert_eq!(e.error.as_ref().unwrap().message, "Unexpected token");
         assert!(!s.snapshot().1.is_countable());
-        let status = s.apply("4be1a07c", 1, "aaaaaaab", &[def("c", "connection.process == \"x\"")]);
-        assert!(status.series[0].error.as_ref().unwrap().message.starts_with("connection fields"));
+        let status = s.apply(
+            "4be1a07c",
+            1,
+            "aaaaaaab",
+            &[def("c", "connection.process == \"x\"")],
+        );
+        assert!(status.series[0]
+            .error
+            .as_ref()
+            .unwrap()
+            .message
+            .starts_with("connection fields"));
     }
 
     #[test]
@@ -876,8 +1019,15 @@ mod tests {
     #[test]
     fn status_serializes_as_the_spec_example() {
         let s = shared();
-        s.apply("4be1a07c", 0, "c41f09aa", &[def("all", ""), def("big", "frame.len > 1000 and == 1")]);
-        let line = crate::wire::encode_event(&crate::wire::AgentEvent::IoSeriesStatus { status: Box::new(s.status()) });
+        s.apply(
+            "4be1a07c",
+            0,
+            "c41f09aa",
+            &[def("all", ""), def("big", "frame.len > 1000 and == 1")],
+        );
+        let line = crate::wire::encode_event(&crate::wire::AgentEvent::IoSeriesStatus {
+            status: Box::new(s.status()),
+        });
         let v: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(v["type"], "io_series_status");
         assert_eq!(v["revision"], 1);
@@ -895,7 +1045,9 @@ mod tests {
         assert_eq!(parse_replay_wait(None, true), Ok(false));
         assert_eq!(parse_replay_wait(Some(""), true), Ok(false));
         assert_eq!(parse_replay_wait(Some("1"), true), Ok(true));
-        assert!(parse_replay_wait(Some("1"), false).unwrap_err().contains("REPLAY_FILE"));
+        assert!(parse_replay_wait(Some("1"), false)
+            .unwrap_err()
+            .contains("REPLAY_FILE"));
         assert!(parse_replay_wait(Some("true"), true).is_err());
         assert!(parse_replay_wait(Some("0"), true).is_err());
     }
@@ -918,7 +1070,10 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(!waiter.is_finished());
         let released = s.apply("4be1a07c", 1, "aaaaaaab", &[def("all", "")]);
-        assert!(!released.replay_waiting, "the accepting status must not still report waiting");
+        assert!(
+            !released.replay_waiting,
+            "the accepting status must not still report waiting"
+        );
         waiter.join().unwrap();
         assert!(!s.replay_waiting());
     }
@@ -937,37 +1092,71 @@ mod tests {
     }
 
     fn agg_def(id: &str, filter: &str, func: &str, field: &str) -> IoSeriesDefJson {
-        IoSeriesDefJson { id: id.into(), filter: filter.into(), aggregate: Some(IoAggregateJson { func: func.into(), field: field.into() }) }
+        IoSeriesDefJson {
+            id: id.into(),
+            filter: filter.into(),
+            aggregate: Some(IoAggregateJson {
+                func: func.into(),
+                field: field.into(),
+            }),
+        }
     }
 
     fn agg_set(defs: &[IoSeriesDefJson]) -> Arc<SeriesSet> {
-        Arc::new(SeriesSet { revision: 3, series: defs.iter().map(compile_series).collect() })
+        Arc::new(SeriesSet {
+            revision: 3,
+            series: defs.iter().map(compile_series).collect(),
+        })
     }
 
     // ---- numeric-field aggregates (JAM-18 Task 5, spec D10) ----
 
     #[test]
     fn an_aggregate_reads_the_first_occurrence_of_its_field_and_rolls_up_count_sum_min_max() {
-        let mut a = Accumulator::new(1, agg_set(&[agg_def("win", "", "avg", "tcp.window_size"), def("all", "")]));
+        let mut a = Accumulator::new(
+            1,
+            agg_set(&[agg_def("win", "", "avg", "tcp.window_size"), def("all", "")]),
+        );
         // Two occurrences in one frame: the first (512) is the value, as in filter lookup.
-        a.observe_with(us(1_000), 60, 60, || vec![uint("tcp.window_size", 512), uint("tcp.window_size", 9)]);
+        a.observe_with(us(1_000), 60, 60, || {
+            vec![uint("tcp.window_size", 512), uint("tcp.window_size", 9)]
+        });
         a.observe_with(us(1_010), 60, 60, || vec![uint("tcp.window_size", 100)]);
         a.observe_with(us(1_020), 60, 60, Vec::new); // matches, but has no such field
         let p = a.advance(1_700).unwrap();
         assert_eq!(p.series[0].buckets, vec![[1_000, 3, 180]]);
-        assert_eq!(p.series[0].aggregates, vec![IoAggregate { count: 2, sum: 612, min: Some(100), max: Some(512) }]);
+        assert_eq!(
+            p.series[0].aggregates,
+            vec![IoAggregate {
+                count: 2,
+                sum: 612,
+                min: Some(100),
+                max: Some(512)
+            }]
+        );
         // A plain series carries no aggregates.
         assert!(p.series[1].aggregates.is_empty());
     }
 
     #[test]
     fn an_aggregate_counts_only_frames_its_filter_matches() {
-        let mut a = Accumulator::new(1, agg_set(&[agg_def("big", "frame.len > 100", "sum", "frame.len")]));
+        let mut a = Accumulator::new(
+            1,
+            agg_set(&[agg_def("big", "frame.len > 100", "sum", "frame.len")]),
+        );
         a.observe_with(us(2_000), 60, 60, Vec::new);
         a.observe_with(us(2_010), 1514, 1514, Vec::new);
         let p = a.advance(2_700).unwrap();
         assert_eq!(p.series[0].buckets, vec![[2_000, 1, 1514]]);
-        assert_eq!(p.series[0].aggregates, vec![IoAggregate { count: 1, sum: 1514, min: Some(1514), max: Some(1514) }]);
+        assert_eq!(
+            p.series[0].aggregates,
+            vec![IoAggregate {
+                count: 1,
+                sum: 1514,
+                min: Some(1514),
+                max: Some(1514)
+            }]
+        );
     }
 
     #[test]
@@ -985,21 +1174,51 @@ mod tests {
     #[test]
     fn a_non_uint_aggregate_field_is_a_compile_error_on_that_series_only() {
         let s = shared();
-        let status = s.apply("4be1a07c", 0, "c41f09aa", &[agg_def("names", "", "sum", "dns.qry.name"), agg_def("win", "tcp", "avg", "tcp.window_size")]);
+        let status = s.apply(
+            "4be1a07c",
+            0,
+            "c41f09aa",
+            &[
+                agg_def("names", "", "sum", "dns.qry.name"),
+                agg_def("win", "tcp", "avg", "tcp.window_size"),
+            ],
+        );
         assert_eq!(status.rejected, None);
         assert!(!status.series[0].ok);
         let err = status.series[0].error.as_ref().unwrap();
-        assert_eq!((err.message.as_str(), err.token.as_str()), ("sum needs a uint field; dns.qry.name is not one", "dns.qry.name"));
+        assert_eq!(
+            (err.message.as_str(), err.token.as_str()),
+            (
+                "sum needs a uint field; dns.qry.name is not one",
+                "dns.qry.name"
+            )
+        );
         assert!(status.series[1].ok);
         // The aggregate is echoed so every tab can rebuild the editor.
-        assert_eq!(status.series[1].aggregate, Some(IoAggregateJson { func: "avg".into(), field: "tcp.window_size".into() }));
+        assert_eq!(
+            status.series[1].aggregate,
+            Some(IoAggregateJson {
+                func: "avg".into(),
+                field: "tcp.window_size".into()
+            })
+        );
     }
 
     #[test]
     fn a_malformed_aggregate_rejects_the_whole_request() {
         let s = shared();
-        for bad in [agg_def("a", "", "median", "ip.ttl"), agg_def("a", "", "sum", ""), agg_def("a", "", "sum", "ip ttl"), agg_def("a", "", "sum", &"x".repeat(65))] {
-            assert_eq!(s.apply("4be1a07c", 0, "c41f09aa", &[bad]).rejected.as_deref(), Some("invalid_aggregate"));
+        for bad in [
+            agg_def("a", "", "median", "ip.ttl"),
+            agg_def("a", "", "sum", ""),
+            agg_def("a", "", "sum", "ip ttl"),
+            agg_def("a", "", "sum", &"x".repeat(65)),
+        ] {
+            assert_eq!(
+                s.apply("4be1a07c", 0, "c41f09aa", &[bad])
+                    .rejected
+                    .as_deref(),
+                Some("invalid_aggregate")
+            );
         }
         assert_eq!(s.status().revision, 0);
     }
@@ -1010,20 +1229,42 @@ mod tests {
         big.add(u64::MAX);
         big.add(u64::MAX); // the sum no longer fits a u64
         let cases = [
-            (IoBucketJson::Plain([1_000, 2, 20]), serde_json::json!([1_000, 2, 20])),
             (
-                IoBucketJson::Aggregate([1_000, 2, 20], IoAggregate { count: 2, sum: (1 << 53) - 1, min: Some(1), max: Some(9) }),
+                IoBucketJson::Plain([1_000, 2, 20]),
+                serde_json::json!([1_000, 2, 20]),
+            ),
+            (
+                IoBucketJson::Aggregate(
+                    [1_000, 2, 20],
+                    IoAggregate {
+                        count: 2,
+                        sum: (1 << 53) - 1,
+                        min: Some(1),
+                        max: Some(9),
+                    },
+                ),
                 serde_json::json!([1_000, 2, 20, 2, 9_007_199_254_740_991u64, 1, 9]),
             ),
             (
-                IoBucketJson::Aggregate([1_000, 2, 20], IoAggregate { count: 2, sum: 1 << 53, min: Some(1), max: Some(9) }),
+                IoBucketJson::Aggregate(
+                    [1_000, 2, 20],
+                    IoAggregate {
+                        count: 2,
+                        sum: 1 << 53,
+                        min: Some(1),
+                        max: Some(9),
+                    },
+                ),
                 serde_json::json!([1_000, 2, 20, 2, "9007199254740992", 1, 9]),
             ),
             (
                 IoBucketJson::Aggregate([1_000, 2, 20], big),
                 serde_json::json!([1_000, 2, 20, 2, "36893488147419103230", u64::MAX, u64::MAX]),
             ),
-            (IoBucketJson::Aggregate([1_000, 2, 20], IoAggregate::default()), serde_json::json!([1_000, 2, 20, 0, 0, null, null])),
+            (
+                IoBucketJson::Aggregate([1_000, 2, 20], IoAggregate::default()),
+                serde_json::json!([1_000, 2, 20, 0, 0, null, null]),
+            ),
         ];
         for (bucket, expected) in cases {
             assert_eq!(serde_json::to_value(&bucket).unwrap(), expected);
@@ -1033,16 +1274,35 @@ mod tests {
     #[test]
     fn io_buckets_lines_carry_7_tuples_for_aggregate_series_only_and_stay_bounded() {
         // From a real accumulator: 7-tuples for the aggregate series only.
-        let mut a = Accumulator::new(1, agg_set(&[agg_def("win", "", "sum", "tcp.window_size"), def("all", "")]));
+        let mut a = Accumulator::new(
+            1,
+            agg_set(&[agg_def("win", "", "sum", "tcp.window_size"), def("all", "")]),
+        );
         a.observe_with(us(1_000_000), 60, 60, || vec![uint("tcp.window_size", 7)]);
-        let (lines, _) = build_lines("4be1a07c", vec![a.finalize().unwrap()], IoLossJson::default(), Vec::new());
+        let (lines, _) = build_lines(
+            "4be1a07c",
+            vec![a.finalize().unwrap()],
+            IoLossJson::default(),
+            Vec::new(),
+        );
         let v: serde_json::Value = serde_json::from_str(lines[0].trim_end()).unwrap();
-        assert_eq!(v["series"][0]["buckets"], serde_json::json!([[1_000_000, 1, 60, 1, 7, 7, 7]]));
-        assert_eq!(v["series"][1]["buckets"], serde_json::json!([[1_000_000, 1, 60]]));
+        assert_eq!(
+            v["series"][0]["buckets"],
+            serde_json::json!([[1_000_000, 1, 60, 1, 7, 7, 7]])
+        );
+        assert_eq!(
+            v["series"][1]["buckets"],
+            serde_json::json!([[1_000_000, 1, 60]])
+        );
 
         // Worst-case widths (every number at its maximum, a 39-digit sum):
         // the splitter must budget the wider entry, or a line overflows.
-        let max = IoAggregate { count: u64::MAX, sum: u128::MAX, min: Some(u64::MAX), max: Some(u64::MAX) };
+        let max = IoAggregate {
+            count: u64::MAX,
+            sum: u128::MAX,
+            min: Some(u64::MAX),
+            max: Some(u64::MAX),
+        };
         let ids = Arc::new(vec!["win".to_string()]);
         let pieces: Vec<Piece> = (0..200u64)
             .map(|i| Piece {
@@ -1052,10 +1312,15 @@ mod tests {
                 covered_to_ms: (i + 1) * 1_000,
                 not_observed: Vec::new(),
                 frames: 10,
-                series: vec![SeriesPiece { buckets: vec![[u64::MAX; 3]; 10], aggregates: vec![max; 10], late_buckets: BTreeMap::new() }],
+                series: vec![SeriesPiece {
+                    buckets: vec![[u64::MAX; 3]; 10],
+                    aggregates: vec![max; 10],
+                    late_buckets: BTreeMap::new(),
+                }],
             })
             .collect();
-        let (mut lines, mut rest) = build_lines("4be1a07c", pieces, IoLossJson::default(), Vec::new());
+        let (mut lines, mut rest) =
+            build_lines("4be1a07c", pieces, IoLossJson::default(), Vec::new());
         while !rest.is_empty() {
             let (more, left) = build_lines("4be1a07c", rest, IoLossJson::default(), Vec::new());
             lines.extend(more);
@@ -1098,7 +1363,12 @@ mod tests {
         let p1 = a.advance(3_000).unwrap();
         let p2 = a.advance(4_000).unwrap();
         assert_eq!(p1.covered_to_ms, p2.covered_from_ms);
-        let all: Vec<_> = p1.series[0].buckets.iter().chain(&p2.series[0].buckets).copied().collect();
+        let all: Vec<_> = p1.series[0]
+            .buckets
+            .iter()
+            .chain(&p2.series[0].buckets)
+            .copied()
+            .collect();
         assert_eq!(all, vec![[2_000, 1, 1], [2_900, 1, 1]]);
         assert_eq!(p2.series[1].buckets, vec![[2_900, 1, 1]]);
         assert!(p1.series[1].buckets.is_empty());
@@ -1156,7 +1426,9 @@ mod tests {
         let mut a = Accumulator::new(1, set_of(&["dns"]));
         a.observe_with(us(1_000), 60, 60, Vec::new);
         a.observe_with(us(1_200), 60, 60, Vec::new);
-        let p = a.finalize().expect("observed zero-count time must be reported");
+        let p = a
+            .finalize()
+            .expect("observed zero-count time must be reported");
         assert_eq!((p.covered_from_ms, p.covered_to_ms), (1_000, 1_300));
         assert!(p.series[0].buckets.is_empty());
         // A matched bucket followed by an unmatched tail covers the tail too.
@@ -1200,7 +1472,11 @@ mod tests {
         let mut d = DropTotals::default();
         assert_eq!(d.poll(100, 2), (100, 2));
         d.handle_replaced();
-        assert_eq!(d.totals(), (100, 2), "no drop lost or invented at the switch");
+        assert_eq!(
+            d.totals(),
+            (100, 2),
+            "no drop lost or invented at the switch"
+        );
         // The new handle starts from zero; its first 3 drops are reported.
         assert_eq!(d.poll(3, 0), (103, 2));
         assert_eq!(d.poll(10, 1), (110, 3));
@@ -1223,7 +1499,14 @@ mod tests {
         a.observe_matches(us(1_000), 1, &[true]);
         a.mark_not_observed(1_050, 1_080, "interface_switch");
         let p = a.advance(2_000).unwrap();
-        assert_eq!(p.not_observed, vec![IoNotObservedJson { from_ms: 1_050, to_ms: 1_080, reason: "interface_switch" }]);
+        assert_eq!(
+            p.not_observed,
+            vec![IoNotObservedJson {
+                from_ms: 1_050,
+                to_ms: 1_080,
+                reason: "interface_switch"
+            }]
+        );
         assert!(a.advance(2_000).is_none());
     }
 
@@ -1246,14 +1529,20 @@ mod tests {
             });
         }
         assert_eq!(built.get(), 1);
-        assert_eq!(some.unwrap().finalize().unwrap().series[0].buckets, vec![[1_000, 1, 9]]);
+        assert_eq!(
+            some.unwrap().finalize().unwrap().series[0].buckets,
+            vec![[1_000, 1, 9]]
+        );
     }
 
     #[test]
     fn bytes_are_the_original_length_and_frame_len_is_the_captured_length() {
         let mut a = Accumulator::new(1, set_of(&["frame.len == 64"]));
         a.observe_with(us(1_000), 1_514, 64, Vec::new);
-        assert_eq!(a.finalize().unwrap().series[0].buckets, vec![[1_000, 1, 1_514]]);
+        assert_eq!(
+            a.finalize().unwrap().series[0].buckets,
+            vec![[1_000, 1, 1_514]]
+        );
     }
 
     #[test]
@@ -1274,7 +1563,10 @@ mod tests {
         sync_accumulator(&s, &mut acc, &mut seen, &mut |p| sent.push(p));
         assert!(acc.is_none());
         assert_eq!(sent.len(), 1);
-        assert_eq!((sent[0].revision, sent[0].series[0].buckets.clone()), (1, vec![[1_000, 1, 5]]));
+        assert_eq!(
+            (sent[0].revision, sent[0].series[0].buckets.clone()),
+            (1, vec![[1_000, 1, 5]])
+        );
         assert_eq!(sent[0].ids.as_slice(), ["all".to_string()]);
     }
 
@@ -1289,7 +1581,10 @@ mod tests {
         let mut covered = Vec::new();
         for line in lines {
             let v: serde_json::Value = serde_json::from_str(line).unwrap();
-            covered.push((v["coveredFromMs"].as_u64().unwrap(), v["coveredToMs"].as_u64().unwrap()));
+            covered.push((
+                v["coveredFromMs"].as_u64().unwrap(),
+                v["coveredToMs"].as_u64().unwrap(),
+            ));
             for s in v["series"].as_array().unwrap() {
                 for b in s["buckets"].as_array().unwrap() {
                     packets += b[1].as_u64().unwrap();
@@ -1343,14 +1638,26 @@ mod tests {
             frames: 0,
             series: vec![SeriesPiece::default()],
         };
-        let loss = IoLossJson { kernel_dropped: 3, if_dropped: 0, unparseable: 2, evaluation_skipped: 1 };
-        let (lines, rest) =
-            build_lines("4be1a07c", vec![p(1, 0, 100), p(1, 100, 200), p(2, 200, 300)], loss, vec![(5, 6)]);
+        let loss = IoLossJson {
+            kernel_dropped: 3,
+            if_dropped: 0,
+            unparseable: 2,
+            evaluation_skipped: 1,
+        };
+        let (lines, rest) = build_lines(
+            "4be1a07c",
+            vec![p(1, 0, 100), p(1, 100, 200), p(2, 200, 300)],
+            loss,
+            vec![(5, 6)],
+        );
         assert!(rest.is_empty());
         assert_eq!(lines.len(), 2);
         let first: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
         let second: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
-        assert_eq!((first["revision"].as_u64(), first["coveredToMs"].as_u64()), (Some(1), Some(200)));
+        assert_eq!(
+            (first["revision"].as_u64(), first["coveredToMs"].as_u64()),
+            (Some(1), Some(200))
+        );
         assert_eq!(first["loss"]["kernelDropped"], 3);
         assert_eq!(first["notObserved"][0]["reason"], "backlog");
         assert_eq!(second["revision"], 2);
@@ -1371,11 +1678,18 @@ mod tests {
             covered_to_ms: 0,
             not_observed: Vec::new(),
             frames: 0,
-            series: vec![SeriesPiece { buckets: Vec::new(), aggregates: Vec::new(), late_buckets: late }],
+            series: vec![SeriesPiece {
+                buckets: Vec::new(),
+                aggregates: Vec::new(),
+                late_buckets: late,
+            }],
         };
         let (lines, _) = build_lines("4be1a07c", vec![piece], IoLossJson::default(), Vec::new());
         let v: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
-        assert_eq!(v["series"][0]["lateBuckets"].as_array().unwrap().len(), MAX_LATE_BUCKETS_PER_MESSAGE);
+        assert_eq!(
+            v["series"][0]["lateBuckets"].as_array().unwrap().len(),
+            MAX_LATE_BUCKETS_PER_MESSAGE
+        );
         assert_eq!(v["series"][0]["late"], 1);
     }
 
@@ -1390,14 +1704,24 @@ mod tests {
                 covered_to_ms: i * 1_000 + 100,
                 not_observed: Vec::new(),
                 frames: 2,
-                series: vec![SeriesPiece { buckets: vec![[i * 1_000, 2, 20]], aggregates: Vec::new(), late_buckets: BTreeMap::new() }],
+                series: vec![SeriesPiece {
+                    buckets: vec![[i * 1_000, 2, 20]],
+                    aggregates: Vec::new(),
+                    late_buckets: BTreeMap::new(),
+                }],
             };
             loss.record_backlog(&piece);
         }
-        assert_eq!(loss.evaluation_skipped.load(Ordering::Relaxed), 2 * (MAX_BACKLOG_SPANS as u64 + 10));
+        assert_eq!(
+            loss.evaluation_skipped.load(Ordering::Relaxed),
+            2 * (MAX_BACKLOG_SPANS as u64 + 10)
+        );
         let spans = loss.take_backlog();
         assert_eq!(spans.len(), MAX_BACKLOG_SPANS);
-        assert_eq!(spans.last().unwrap().1, (MAX_BACKLOG_SPANS as u64 + 9) * 1_000 + 100);
+        assert_eq!(
+            spans.last().unwrap().1,
+            (MAX_BACKLOG_SPANS as u64 + 9) * 1_000 + 100
+        );
         assert!(loss.take_backlog().is_empty());
     }
 }
