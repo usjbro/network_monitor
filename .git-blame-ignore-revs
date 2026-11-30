@@ -1,0 +1,7 @@
+# Mass-reformat commits for blame to skip. GitHub's blame view reads this
+# file automatically; locally: git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# KAN-177 (#365): cargo fmt over capture-agent and its fuzz crate. A squash
+# merge, so it also added the CI `Format check` step and its doc lines in
+# CLAUDE.md, AGENTS.md and CONTRIBUTING.md; blame those with --ignore-revs-file=/dev/null.
+05f0299069c0e9342a2b389bb2c0619195057e48
