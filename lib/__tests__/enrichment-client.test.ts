@@ -545,7 +545,7 @@ describe('EnrichmentClient', () => {
     const held = new Promise<void>((r) => { release = r; });
     const base = fakeFetch();
     const fetchImpl = vi.fn(async (url: string) => {
-      if (!url.includes('data.iana.org')) await held;
+      if (new URL(url).hostname !== 'data.iana.org') await held;
       return (base as unknown as (u: string) => Promise<Response>)(url);
     }) as unknown as typeof fetch;
     const client = new TrackedClient({ dataDir: dir, fetchImpl, reverseDnsFn: NO_PTR });
