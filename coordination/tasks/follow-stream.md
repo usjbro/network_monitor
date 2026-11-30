@@ -1,7 +1,7 @@
 ---
 task: follow-stream
 owner: claude-code
-status: open
+status: done
 branch: jamesmbrownjr/jam-17-follow-stream
 linear_id: JAM-17
 issue_key: KAN-110

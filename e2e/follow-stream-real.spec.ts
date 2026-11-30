@@ -31,6 +31,30 @@ async function view(page: Page, port: number): Promise<FollowResponse> {
   return followBody(await response, port);
 }
 
+// Both endpoints on this host, as on loopback: one conversation, not one row
+// per direction (docs/superpowers/specs/2026-11-29-follow-stream-local-flow-and-expiry-design.md).
+test.describe('real TCP capture replay with both endpoints local', () => {
+  let server: ReplayServer;
+  test.beforeAll(async () => {
+    test.setTimeout(75000);
+    server = await openRealReplay('fast', '192.0.2.1,198.51.100.80');
+  });
+  test.afterAll(async () => { await server?.close(); });
+
+  test('shows one conversation and follows both directions', async ({ page }) => {
+    await page.goto(server.url);
+    await page.getByTestId('tab-connections').click();
+    await expect(page.locator(`[data-connection-row="${connectionId(51000)}"]`)).toHaveCount(1);
+    await expect(page.locator('[data-connection-row="Tcp-198.51.100.80:80-192.0.2.1:51000"]')).toHaveCount(0);
+    const reply = await view(page, 51000);
+    expect(reply).toMatchObject({ closed: true, flowStartCaptured: true });
+    expect(Buffer.from(reply.directions.clientToServer.dataBase64, 'base64').toString()).toBe(maskedRequest);
+    expect(Buffer.from(reply.directions.serverToClient.dataBase64, 'base64').toString()).toBe(responseText);
+    const panel = page.getByRole('region', { name: 'Follow Stream' });
+    await expect(panel.getByText(hostileText, { exact: false }).first()).toBeVisible();
+  });
+});
+
 for (const speed of ['fast', 'realtime'] as const) {
   test.describe(`real TCP capture replay at ${speed} speed`, () => {
     let server: ReplayServer;

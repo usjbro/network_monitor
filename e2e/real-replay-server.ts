@@ -111,7 +111,9 @@ function responds(url: string): Promise<boolean> {
   });
 }
 
-export async function openRealReplay(speed: 'fast' | 'realtime'): Promise<ReplayServer> {
+// `localAddrs` is the agent's REPLAY_LOCAL_ADDRS. The fixture client is
+// 192.0.2.1; listing the server too makes every conversation both-local.
+export async function openRealReplay(speed: 'fast' | 'realtime', localAddrs = '192.0.2.1'): Promise<ReplayServer> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'follow-replay-'));
   const auditPayload = 'replay-audit-' + randomUUID() + '\n';
   const audit = replayOutputAudit(auditPayload);
@@ -153,7 +155,7 @@ export async function openRealReplay(speed: 'fast' | 'realtime'): Promise<Replay
     const agentEnv: NodeJS.ProcessEnv = {
       ...env,
       FOLLOW_STREAM: '1', RELAY_PORT: String(port),
-      REPLAY_FILE: capture, REPLAY_SPEED: speed, REPLAY_LOCAL_ADDRS: '192.0.2.1',
+      REPLAY_FILE: capture, REPLAY_SPEED: speed, REPLAY_LOCAL_ADDRS: localAddrs,
     };
     for (const setting of ['CAPTURE_INTERFACE', 'FRONT_DOOR_PORT', 'MAX_FLOWS', 'MAX_OBSERVED_DNS_NAMES', 'REPLAY_WAIT_FOR_IO_SERIES']) {
       delete agentEnv[setting];

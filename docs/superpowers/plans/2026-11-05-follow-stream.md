@@ -1,5 +1,7 @@
 # Follow Stream Implementation Plan
 
+**Status:** Shipped — agent side #327–#346, relay, renderer, UI and docs #363 (`3e0aef2`), then the KAN-110 closeout (stale records and a both-local browser test). The checkboxes below were not ticked as work landed; the PRs are the record.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Do not implement before James approves this plan and the proposed contract corrections below. Create each implementation task's approval gate and worktree before editing; commit/push only with task authorization.
 
 **Goal:** Let an operator explicitly fetch a bounded, direction-distinguished TCP conversation, with honest gaps, masking and encryption explanations, without publishing its content to other viewers.
