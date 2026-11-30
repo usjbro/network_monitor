@@ -39,7 +39,7 @@ function guardedRequest(req: IncomingMessage): NextRequest | null {
     // Headers.append makes duplicate Host fields comma-separated, including
     // duplicates that IncomingMessage.headers.host would silently discard.
     if (!host || !/^(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[0-9]+)?$/i.test(host)) return null;
-    new URL('http://' + host); // reject invalid IPv6 or out-of-range ports
+    new URL('http://' + host); // NOSONAR: parses the Host header only, to reject invalid IPv6 or out-of-range ports; nothing is fetched
     // next start/dev both bind to 127.0.0.1. Next's App Router initURL uses
     // that configured listener host/port. Only Caddy sets the verified marker
     // on the supported proxy path; direct access uses the socket protocol.
