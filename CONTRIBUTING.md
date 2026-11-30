@@ -50,6 +50,73 @@ cargo test --locked --test live_loopback -- --ignored --test-threads=1
 
 CI runs the same three steps (`.github/workflows/ci.yml`'s `rust` job) — granting the capability to the built test binary via `setcap` rather than running all of `cargo test` under `sudo`, so the elevated privilege stays scoped to exactly the one binary that needs it.
 
+### Follow Stream acceptance (KAN-110)
+
+The ordinary Playwright suite uses a fake authenticated TCP agent. It
+checks real App/Pages bundles, requester isolation, actual socket-port
+reporting and guard parity, but is not real capture acceptance. The
+separate replay suite starts the real agent on documentation-address
+fixtures, then a production Next process on a reserved loopback port:
+
+```bash
+npm run build
+python3 .github/scripts/test_follow_stream_live.py
+cd capture-agent
+cargo test --locked --test follow_replay -- --test-threads=1
+cargo test --locked --test follow_loopback --no-run
+cd ..
+./node_modules/.bin/playwright test --config playwright.follow-real.config.ts
+```
+
+`FOLLOW_TEST_AGENT` can select an already-built agent binary for the
+browser suite. Its default is `capture-agent/target/debug/capture-agent`.
+Fixtures explicitly enable retention and set the matching relay port;
+ordinary application and smoke defaults remain unchanged. Tests run one
+worker with exclusive agent control port 9990, bounded readiness and
+process cleanup. Fast and realtime runs assert masked bidirectional
+content, honest holes, pending/TLS/upgrade states, inert hostile markup,
+and no Follow response on another viewer's SSE stream.
+
+For live recapture on Linux, grant the agent its usual `live_loopback`
+capture capabilities. Grant the exact compiled integration test only
+`CAP_NET_RAW` for its fragment sender and observer. After the build above:
+
+```bash
+sudo setcap cap_net_raw,cap_net_admin=eip capture-agent/target/debug/capture-agent
+test_binary="$(python3 .github/scripts/run-follow-stream-live.py --print-test-executable)"
+sudo setcap cap_net_raw=ep "$test_binary"
+python3 .github/scripts/run-follow-stream-live.py --port 3126
+python3 .github/scripts/run-follow-stream-live.py --port 3000
+```
+
+Rebuilds can replace these files, so grant the
+capabilities after compiling. The runner starts an isolated `next start` on
+IPv4 loopback with a private credential path; the ignored Rust test starts its own real agent. Do not
+run another capture agent or fake-agent suite concurrently. The test
+positively observes its harmless source marker, then checks only newly
+generated relay transport for packet events, retained flows and raw
+capture frames. It tests default/nondefault ports, port mismatch, and
+runtime interface switching where another address-bearing device is
+available. A same-port IPv6 test fixture forwards real IPv4 Next response
+bytes without widening Next's bind. It is an IPv6 transport-exclusion
+check, not an IPv6 Next listener. On Linux, the test also injects two
+checksummed IPv6 TCP fragments carrying a real masked HTTP response, with
+the sentinel in the noninitial fragment. An independent inbound observer
+must see both exact frames. The recording filter includes their unique
+fragment ID, and absence checks do not require decoded ports. Both IPv4
+and IPv6 positive controls must appear in events, storage and recording.
+The fragment case is skipped on other platforms; pure construction and
+BPF tests and existing production exclusion/replay tests complement it.
+Record every skipped live matrix item or unavailable capture capability.
+
+Run `cargo +nightly fuzz run follow_store -- -max_total_time=30` from
+`capture-agent/` after changing storage or response paging. CI includes
+that target and its path filters (`follow.rs`, `follow_response.rs`,
+redaction and fuzz sources). Keep the existing decrypted gate/export
+tests unchanged. Record actual commands/results in task evidence; a
+green fake-agent smoke, compiled ignored test or plan checkbox does not
+prove the real replay/live checks ran.
+
 ## Project roadmap
 
 **Jira is the source of truth for tasks and workflow status.** Use project `KAN` at theantimeridian.atlassian.net. `AGENTS.md` ("Sources of truth"), `coordination/agent-conventions.md` ("Continuous Work Queue") and the `epic-task-cycle` skill describe how work is picked, gated and closed there. GitHub holds the implementation evidence: branches, pull requests, CI runs and review. A Jira status alone doesn't prove anything shipped. Check the merged PR and its CI.

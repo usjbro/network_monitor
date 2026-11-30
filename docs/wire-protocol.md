@@ -760,12 +760,40 @@ The reply to one `get_stream` (below), built by `capture-agent/src/follow_respon
 
 That line is the first in `lib/__tests__/fixtures/stream-data-samples.jsonl`, which is the encoder's real output (its test fails when the two differ); `dataBase64` is shortened here.
 
+- **Local conversations.** If both endpoints are local, the lexicographically smaller `(IP string, port)` is the canonical local side, so reversed packets share one connection ID. `clientIsLocal` says whether the handshake client is that canonical side, not whether only that endpoint belongs to this host. Local/remote and TX/RX fields follow the same canonical orientation.
+- **Replay expiry.** Five minutes after replay EOF or read failure, original retained bytes expire without extending capture time. Reads never refresh the deadline. The emitter clears expired entries and each request checks expiry before encoding; an expired flow returns `found: false`. Already fetched copies are outside this store deadline.
 - **Order of checks.** Follow Stream off: `enabled: false`, nothing else. Otherwise the request's `relayPort` must equal the agent's `RELAY_PORT`, or the reply is `unavailable: "relay_port_mismatch"` (plan P2) before any entry is looked up. Then no entry for `connectionId`: `found: false`. A `generation` that is not the entry's current one: `stale: true` with the current `generation` (the client restarts from offset 0 without one). Only then is content sent. Every reply but the last has empty pages (`classification: "pending"`, zero offsets and counts, no gaps, ranges or data), no turns and `lastTurn: null`; `generation` is `null` except on a stale reply. `busy: true` is a content-free reply for a connection whose reply budget is full. The agent never sends it today, since it writes one reply at a time per connection, but it stays in the contract and the relay must treat it as retryable.
 - **Pages.** Per direction a page covers stored bytes `[offset, nextOffset)`: at most 32 768 bytes, stopping at the emission horizon (bytes still withheld while TLS classification or a header is uncertain are not sent). `dataBase64` is exactly those bytes, every redacted byte already replaced with `*`; `redactedRanges` are clipped to the page and use absolute offsets. A page carries at most 128 gaps and 128 ranges; when its window holds more, the page ends at the first one left out, so metadata is never dropped and `nextOffset` always moves past `offset` while bytes remain. A gap belongs to the page holding its offset `at`. One at the very end of the stored bytes belongs to the empty page that starts there (the request after the last data page), and is sent only once the direction is closed or stopped with nothing withheld, so no gap appears on pages at two different offsets. Gaps at the same offset are merged: `missing` adds up, and the reason is `snaplen_likely` only if every merged hole was. Offsets and lengths count stored bytes, not TCP sequence space.
 - **Turns** page separately from data: at most 256 from `turnsFrom`, and `turnsNext` is the next index or `null`. `lastTurn` is always the current final turn, even when `turnsFrom` is past it, because a live final turn keeps growing.
 - **Counters.** `seenBytes` (observed payload bytes, retransmissions included) and `conflictingOverlapBytes` are `u64`; `firstSeenMs` is capture-time milliseconds.
 - **Bounds.** The whole line, LF included, is at most 196 608 bytes. The agent writes it through a writer that refuses to pass that, into a buffer preallocated to exactly that size, and zeroizes the buffer and its scratch copies afterwards. An over-ceiling line is a bug and is not sent.
 - **Mapper.** `mapStreamData` (`lib/agent-mapping.ts`) throws on any structural or bounds fault: a request ID that is not 32 lowercase hex characters, a non-canonical `generation`, a non-integer or out-of-range number, `dataBase64` that is not base64, over a page, or not exactly `nextOffset − offset` bytes, more than 128 gaps or ranges, a gap or range outside its page, more than 256 turns, or a `turnsNext` that is not `turnsFrom` plus the turns returned. Unknown fields are ignored; unknown `classification`, `dir`, `reason`, `stoppedReason` and `unavailable` values map to `"unknown"`. `u64` counters above `Number.MAX_SAFE_INTEGER` saturate to it. `FOLLOW_LIMITS` (`lib/types.ts`) mirrors the Rust limits, checked by `follow-stream-mapping.test.ts`.
+
+The browser requests a page with `POST /api/follow-stream` and JSON
+`{ "connectionId": "…", "generation": "000000000000feed:1", "c2s": { "offset": 0 }, "s2c": { "offset": 0 }, "turnsFrom": 0 }`.
+The first request omits `generation`. The relay supplies its own random
+request ID and actual bound socket port; clients cannot choose those
+control fields. It validates the response and returns it only to that
+HTTP requester with `Cache-Control: no-store`. `stream_data` never appears
+in `/api/stream`, including an unmatched, late or malformed reply.
+
+Disabled (`enabled:false`), evicted (`found:false`) and replaced
+(`stale:true`) are distinct content-free replies. On replacement the
+browser clears its old bytes and restarts at zero without a generation.
+Agent `busy:true` or `unavailable:"relay_port_mismatch"` becomes fixed
+HTTP 503; server-wide/per-flow admission refusal is fixed 429. Identifiable
+invalid or oversized replies produce fixed 502 for their matching request;
+uncorrelated malformed input is discarded without settling other callers.
+An unanswered request times out after 5 s with fixed 504. A request body over 2,048 bytes is rejected
+before buffering it further. All error bodies are at most 256 bytes and
+contain no captured text. The 192 KiB output reservation stays held
+through HTTP finish/close/error, with a 10 s write deadline after a reply,
+not merely until agent correlation is removed. There are four slots
+globally and one per connection ID. Cancellation removes pending work;
+later responses remain excluded from SSE. The relay frames ordinary compact
+type-first events separately with a 16 MiB ceiling (including LF); unknown
+layouts start with the 192 KiB ceiling. Ambiguous top-level type keys,
+including escaped spellings, are rejected before full-line JSON decoding.
 
 ## Relay → browser (SSE, not the raw agent protocol)
 
@@ -879,7 +907,7 @@ Sent only by `pages/api/tcp-samples.ts` (`lib/tcp-samples-route.ts`), never by `
  "generation":"000000000000feed:1","c2s":{"offset":0},"s2c":{"offset":0},"turnsFrom":0,"relayPort":3000}
 ```
 
-Sent only by the relay's own Follow Stream route; `app/api/control/route.ts` never forwards it. The agent answers inline on the connection that asked, as for `get_tcp_samples`: it reads that connection's next control line only after the reply is written, so each connection has at most one reply (at most 196,608 bytes) waiting to flush, and the reply buffer is zeroized after every write. No relay route sends `get_stream` yet (KAN-110 Task 4).
+Sent only by the relay's own Follow Stream route; `app/api/control/route.ts` never forwards it. The agent answers inline on the connection that asked, as for `get_tcp_samples`: it reads that connection's next control line only after the reply is written, so each connection has at most one reply (at most 196,608 bytes) waiting to flush, and the reply buffer is zeroized after every write or cancelled write. The Pages API route sends it through the same process-wide authenticated AgentClient singleton as the SSE route; it never creates another agent connection for a browser request.
 
 - **Input limits** (agent side). `requestId` exactly 32 lowercase hex characters; `connectionId` 1 to 128 bytes; `generation`, when present and not `null`, exactly what the agent renders (16 lowercase hex digits, a colon, a decimal counter without leading zeros); `c2s.offset` and `s2c.offset` integers from 0 to 262 144; `turnsFrom`, when present, an integer from 0 to 4 096 (default 0). A message outside these is ignored and gets no reply, so the relay must keep its timeout.
 - **`relayPort`** is the relay's own listening port (`req.socket.localPort`), so the agent can refuse content when it is not the port it excludes from capture (plan P2). It decodes tolerantly: missing, `null`, not an integer, 0 or above 65 535 still gets a correlated `relay_port_mismatch` reply rather than silence.

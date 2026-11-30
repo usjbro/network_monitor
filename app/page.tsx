@@ -66,6 +66,7 @@ import { HeaderBar } from '@/components/HeaderBar';
 import { DashboardView } from '@/components/DashboardView';
 import { LayerDetailView } from '@/components/LayerDetailView';
 import { ConnectionsView } from '@/components/ConnectionsView';
+import { FollowStreamView } from '@/components/FollowStreamView';
 import { PacketStreamView, type DrillHeader } from '@/components/PacketStreamView';
 import { FindingsPanel, type FindingNavigateTarget } from '@/components/FindingsPanel';
 import { ProtocolMatrixView } from '@/components/ProtocolMatrixView';
@@ -83,7 +84,15 @@ import { TcpSamplesPoller, fetchTcpSamples } from '@/lib/tcp-samples-poll';
 
 export default function TerminalApp() {
   // Application State
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'layer' | 'connections' | 'hosts' | 'packets' | 'topology' | 'findings' | 'io'>('dashboard');
+  const [activeTab, setTab] = useState<'dashboard' | 'layer' | 'connections' | 'hosts' | 'packets' | 'topology' | 'findings' | 'io'>('dashboard');
+  const [followConnection, setFollowConnection] = useState<NetworkConnection | null>(null);
+  const closeFollowOnSelectionChange = useCallback((id: string | undefined) => {
+    setFollowConnection(current => current?.id === id ? current : null);
+  }, []);
+  const setActiveTab = useCallback((tab: typeof activeTab) => {
+    if (tab !== 'connections') setFollowConnection(null);
+    setTab(tab);
+  }, []);
   // JAM-18 IO graph: the shared series set (latest io_series_status) and the
   // bucket history. The history is one stable object (fixed-capacity typed
   // arrays mutated in place by the stream handler); ioVersion re-renders.
@@ -439,6 +448,7 @@ export default function TerminalApp() {
           setAvailableInterfaces(mapInterfaceListEvent(data));
         }
         if (data.type === 'interface_changed') {
+          setFollowConnection(null);
           // system_stats (above) is the enduring source of truth for the
           // active interfaceName/ipAddress. Clear the previous interface's
           // bandwidth samples and any rejected-switch banner immediately.
@@ -838,6 +848,7 @@ export default function TerminalApp() {
       setConnections([]);
       setPackets([]);
       setDecryptedSegments([]);
+      setFollowConnection(null);
       setFindings([]);
     } else if (mainCmd === 'geoip' && arg1 === 'enable') {
       void sendGeoIpControl('enable');
@@ -1125,6 +1136,7 @@ export default function TerminalApp() {
             setConnections([]);
             setPackets([]);
             setDecryptedSegments([]);
+            setFollowConnection(null);
             setFindings([]);
           }}
           crtEnabled={crtEnabled}
@@ -1260,6 +1272,10 @@ export default function TerminalApp() {
             />
           )}
 
+          {activeTab === 'connections' && followConnection && (
+            <FollowStreamView connection={followConnection} onClose={() => setFollowConnection(null)} />
+          )}
+
           {activeTab === 'connections' && (
             <ConnectionsView
               connections={connections}
@@ -1273,6 +1289,8 @@ export default function TerminalApp() {
               onTraceRoute={handleTraceRoute}
               onOpenTcpGraphs={(id) => openTcpGraphs(id, 'graphs')}
               onOpenLadder={(id) => openTcpGraphs(id, 'ladder')}
+              onFollowStream={setFollowConnection}
+              onSelectionChange={closeFollowOnSelectionChange}
               captureDegraded={captureDegraded}
               totalObserved={captureStats?.totalConnectionsObserved}
               capacityEvictions={captureStats?.capacityEvictions}

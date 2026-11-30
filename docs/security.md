@@ -2,6 +2,70 @@
 
 ## Current posture (loopback by default, opt-in mTLS-gated LAN access)
 
+### Follow Stream content boundary
+
+Follow Stream retains original captured TCP bytes only after the agent
+starts with exactly `FOLLOW_STREAM=1`. It remains off by default. Retention
+is bounded to a head of 256 KiB per direction, 256 flows and 16 MiB of
+reserved store capacity, with bounded gap/mask/turn metadata. Eviction,
+interface reset, TLS classification and teardown zeroize released Rust
+buffers. Storage is not memory-locked; swap/core-dump exclusion is not
+promised. Live pause stops feeding the store while aging continues.
+Replay ordering and gap timers use capture time, which freezes at EOF.
+Original Follow Stream bytes have a separate five-minute monotonic deadline
+from EOF or a replay read failure. Reads do not extend it. The emitter clears
+and zeroizes entries on its first tick at/after the deadline (normally within
+one second); the request path checks expiry before encoding a page as well.
+Scheduling delays or host suspension can delay physical cleanup. Already
+encoded masked replies, browser copies and downloaded exports are outside
+this agent-store deadline. Flow metadata remains visible after payload expiry.
+
+Only the requesting HTTP call receives a masked page. `stream_data` is
+intercepted before generic events and defensively excluded from SSE;
+the Follow path never imports the decrypted-content store. The content
+predicate matches the existing decrypted-payload predicate (direct
+loopback access, or the verified Caddy mTLS marker), independently applied
+through the shared direct-access helper and parity-tested. Same-origin and
+Host checks still apply. An absent
+`x-mtls-verified` header is a transport convention, **not caller
+authentication**. Other local processes can reach the loopback relay.
+Do not enable Follow Stream on a LAN deployment before KAN-105 (formerly
+JAM-196) provides authenticated relay callers; no bind or Caddy policy is
+widened by this feature.
+
+The HTTP request body is limited to 2,048 bytes before buffering. Replies
+are byte-framed before decoding and the whole `stream_data` line is capped
+at 192 KiB including LF. Four global admission slots, one per flow, each
+reserve 192 KiB until HTTP finish/close/error or cancellation; receiving
+the agent reply does not release the slot. A 5 s correlation timeout and
+10 s response-write deadline bound stalled work. Error bodies are fixed,
+at most 256 bytes, and contain no captured text. The 768 KiB aggregate is
+a **logical output reservation**, not an exact JavaScript heap bound:
+V8 strings, parsed objects and transport copies cannot be reliably
+zeroized. They are short-lived and are not logged, cached or written to
+agent/relay files.
+
+The scanner masks credential header lines and uncertain line fragments
+with same-length bytes. This is not a general secret scrubber: bodies and
+non-HTTP credentials remain visible. TLS detection is structural and
+conservative, not a guarantee that every encrypted protocol is recognized.
+Pending bytes and confirmed TLS bytes are withheld; a safe cleartext
+prefix before an upgrade may remain visible. Text renders through React
+text nodes with a shared Unicode/control policy and preserves invalid
+UTF-8 bytes as visible escapes. Raw Save uses only already-fetched masked
+bytes from one confirmed generation, fixed filenames and an explicit
+partial-data/gap warning; it cannot restore missing bytes.
+
+Live capture excludes the configured relay and mTLS front-door ports
+before reassembly, events and recording. Every request reports the actual
+HTTP socket port; an agent/relay port mismatch fails closed before content
+is built. `FRONT_DOOR_PORT` must still be matched manually to Caddy.
+Conservative loopback TCP-fragment and undecoded-loopback exclusions cost
+visibility of unrelated traffic; same-address exclusion trusts the packet
+addresses, and an unrelated local application using an excluded port is
+hidden too. Replay does not filter those frames. See the
+[agent configuration](../capture-agent/README.md#follow-stream-follow_stream-relay_port-front_door_port).
+
 This tool captures and displays real, sensitive data about your own device: every process's network connections, remote IPs, DNS queries, TLS SNI hostnames, and raw packet bytes. Treat it accordingly.
 
 **Where it stands today:**

@@ -54,3 +54,20 @@ describe('the Host allowlist covers /api/tcp-samples', () => {
     expect(response.status).toBe(200);
   });
 });
+
+it('even a directly injected stream_data reply stays out of both SSE feeds', async () => {
+  const agent = new FakeAgent();
+  const enrichment = Object.assign(new EventEmitter(), { getMode: () => 'off' as const, notifyObservedConnections() {} });
+  const geoip = Object.assign(new EventEmitter(), { getMode: () => 'off' as const, lookup() {} });
+  const feeds = [0, 1].map(() => buildStreamResponse({ agent, enrichment, geoip }).body!.getReader());
+  await Promise.all(feeds.map(feed => feed.read()));
+  try {
+    agent.emit('event', { type: 'stream_data', content: 'private' });
+    agent.emit('event', { type: 'capture_stats' });
+    for (const feed of feeds) {
+      expect(new TextDecoder().decode((await feed.read()).value)).toBe('data: {"type":"capture_stats"}\n\n');
+    }
+  } finally {
+    await Promise.all(feeds.map(feed => feed.cancel()));
+  }
+});

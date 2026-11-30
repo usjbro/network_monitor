@@ -1,0 +1,9 @@
+# Follow Stream local-flow identity and replay retention
+
+James authorized fixing split loopback conversations and selecting a reasonable wall-time replay-EOF expiry on 2026-11-29.
+
+Use endpoint ordering for packets whose two endpoints are local, sharing one flow key and opposite directions. Reuse the existing no-local-address canonical convention; handshake evidence continues to define client/server roles. One-local-endpoint attribution and third-party exclusion remain unchanged. Fixing only FollowStore would leave reassembly and graph identity inconsistent; first-packet orientation would depend on arrival order.
+
+Select a fixed five-minute monotonic deadline from replay EOF or replay read failure. Do not advance capture time, refresh the deadline on reads, or expire live traffic by this rule. The periodic emitter zeroizes and removes retained entries on its first tick at/after the deadline (normally within one second); the request path checks expiry under the store lock before encoding, so it cannot fetch expired retained data while awaiting a tick. Existing captured-time flow metadata remains visible. Reset cancels the old deadline for a fresh session and keeps generation counters monotonic. Already encoded masked replies, fetched browser copies and downloaded exports are outside this original-byte-store lifetime. Memory locking and V8 zeroization remain unpromised.
+
+Implementation/validation: reproduce local key splitting; test IPv4, IPv6 and two local addresses, one merged counter set, and normal attribution; test expiry boundaries with injected Instant values and existing zeroization observer; wire terminal replay events, emitter and request gate; update live fixture IDs/round-trip assertions; run Rust suites, clippy, replay and macOS live tests, then verify actual UI and docs. Linux remains out of scope. No wire schema, dependencies, binds or unrelated search changes.

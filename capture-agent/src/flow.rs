@@ -545,7 +545,23 @@ impl FlowTable {
     /// connection — or which direction — a segment belongs to.
     pub fn key_for(&self, packet: &ParsedPacket) -> Option<(FlowKey, bool /* is_outbound */)> {
         let (src_port, dst_port) = (packet.src_port?, packet.dst_port?);
-        if self.is_local(&packet.src_ip) {
+        if self.is_local(&packet.src_ip) && self.is_local(&packet.dst_ip) {
+            // Both endpoints belong to this host. Packet-position attribution
+            // would split the reverse direction into another flow. Use the
+            // same stable endpoint order as address-less replay; SYN evidence
+            // independently determines client/server roles in stream consumers.
+            let outbound = (&packet.src_ip, src_port) <= (&packet.dst_ip, dst_port);
+            let (local_addr, local_port, remote_addr, remote_port) = if outbound {
+                (&packet.src_ip, src_port, &packet.dst_ip, dst_port)
+            } else {
+                (&packet.dst_ip, dst_port, &packet.src_ip, src_port)
+            };
+            Some((FlowKey {
+                protocol: packet.protocol,
+                local_addr: local_addr.clone(), local_port,
+                remote_addr: remote_addr.clone(), remote_port,
+            }, outbound))
+        } else if self.is_local(&packet.src_ip) {
             Some((
                 FlowKey {
                     protocol: packet.protocol,
@@ -1349,6 +1365,28 @@ mod tests {
             snap[0].tx_bytes_total,
             snap[0].rx_bytes_total
         );
+    }
+
+    #[test]
+    fn both_local_endpoints_share_one_flow_and_opposite_directions() {
+        for (a, b) in [("127.0.0.1", "127.0.0.1"), ("::1", "::1"),
+                       ("192.168.1.10", "192.168.1.11")] {
+            let mut table = FlowTable::new(vec![a.into(), b.into()]);
+            let mut request = tcp_packet(true, TcpFlags::default(), 100);
+            request.src_ip = a.into(); request.dst_ip = b.into();
+            let mut response = tcp_packet(false, TcpFlags::default(), 250);
+            response.src_ip = b.into(); response.dst_ip = a.into();
+            let (forward, direction) = table.key_for(&request).unwrap();
+            let (reverse, reverse_direction) = table.key_for(&response).unwrap();
+            assert_eq!(forward, reverse, "both local endpoints must share identity");
+            assert_ne!(direction, reverse_direction);
+            table.observe(&request, &L7Info::None, 0);
+            table.observe(&response, &L7Info::None, 1);
+            let snapshots = table.snapshot(1000);
+            assert_eq!(snapshots.len(), 1);
+            assert_eq!(snapshots[0].tx_bytes_total + snapshots[0].rx_bytes_total, 350);
+            assert!(snapshots[0].tx_bytes_total > 0 && snapshots[0].rx_bytes_total > 0);
+        }
     }
 
     #[test]

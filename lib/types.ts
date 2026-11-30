@@ -329,6 +329,16 @@ export interface FollowResponse {
   unavailable?: 'relay_port_mismatch' | 'unknown';
 }
 
+// Browser-only accumulation of one Follow Stream generation. Each buffer starts
+// at stored offset zero and holds exactly nextOffset masked bytes so far.
+export interface FollowDirectionAccumulation extends Omit<FollowDirectionPage, 'offset' | 'dataBase64'> {
+  bytes: Uint8Array;
+}
+
+export interface FollowAccumulation extends Omit<FollowResponse, 'directions'> {
+  directions: { clientToServer: FollowDirectionAccumulation; serverToClient: FollowDirectionAccumulation };
+}
+
 // IO graph (JAM-18, docs/wire-protocol.md "io_series_status"/"io_buckets").
 // One shared series set per agent; edits are compare-and-swap on
 // (epoch, revision), both assigned by the agent.

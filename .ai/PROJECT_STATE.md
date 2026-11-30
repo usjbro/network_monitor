@@ -1,5 +1,13 @@
 # Network Monitor Project State
 
+## Follow Stream publication preparation (2026-11-30)
+
+James authorized commit/push/PR publication. The local implementation now includes unified both-local conversations and a five-minute monotonic replay-EOF/read-failure payload deadline. macOS live IPv4/IPv6 checks passed on ports 3126 and 3000, including interface reset; Linux acceptance is excluded by James. Independent review is clear. See CURRENT_TASK and TEST_STATUS for exact local results and scope. Prior cloud-era acceptance limitations below are historical; CI/security checks at the published head remain to be verified. No merge is authorized.
+
+## Local Follow Stream work (2026-11-27)
+
+KAN-110 Tasks 4–7 are implemented and independently source-reviewed as uncommitted changes on `KAN-110-follow-stream-current`, based on `2c11940`. Latest-main rollup/enrichment work is preserved; the original `a6db720` feature worktree remains available. Current verification passed 2,077 web tests, 1,004 Rust tests (20 ignored), 27 production/real-replay browser cases, six Python tests, tsc/lint/build/Clippy/release, paired flag production replay and 3,388 fuzz runs. Failed attempts and bounded response-output observations are recorded in `.ai/TEST_STATUS.md`. Privileged live capture/full operator acceptance and explicit replay-retention acceptance remain outstanding. No commit, push, PR, merge or Slack mutation occurred. Follow Stream stays off; loopback/mTLS and decrypted-content guards remain unchanged. This does not update the historical project-wide audit below.
+
 ## Last Verified
 
 2026-09-26 UTC. GitHub merge/check state, the merged coordination implementation and tests, and Linear JAM-155 were inspected. This is a scoped coordination update, not a project-wide completeness audit.

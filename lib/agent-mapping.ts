@@ -233,6 +233,18 @@ function mapStreamTurn(value: unknown, what: string): FollowTurn {
   };
 }
 
+export function followCleartextEnd(page: FollowDirectionPage): number {
+  switch (page.classification) {
+    case 'cleartext':
+    case 'unknown':
+      return page.tlsFrom ?? page.storedBytes;
+    case 'tls':
+      return page.tlsFrom ?? 0;
+    case 'pending':
+      return 0;
+  }
+}
+
 function mapStreamPage(value: unknown, what: string): FollowDirectionPage {
   const p = streamObject(value, what);
   const max = FOLLOW_LIMITS.directionBytes;
@@ -242,7 +254,9 @@ function mapStreamPage(value: unknown, what: string): FollowDirectionPage {
   if (typeof dataBase64 !== 'string' || dataBase64.length > STREAM_PAGE_BASE64_CHARS || !BASE64.test(dataBase64)) {
     streamFail(`${what}.dataBase64`);
   }
-  if (nextOffset < offset || base64Bytes(dataBase64) !== nextOffset - offset) streamFail(`${what}: data does not span offset..nextOffset`);
+  const decodedBytes = base64Bytes(dataBase64);
+  if (decodedBytes > FOLLOW_LIMITS.pageBytes) streamFail(`${what}.dataBase64`);
+  if (nextOffset < offset || decodedBytes !== nextOffset - offset) streamFail(`${what}: data does not span offset..nextOffset`);
   const gaps: FollowGap[] = streamArray(p.gaps, `${what}.gaps`, FOLLOW_LIMITS.pageGaps).map((g, i) => {
     const o = streamObject(g, `${what}.gaps[${i}]`);
     // A gap belongs to the page holding it; one at nextOffset only when the page is empty at the end.

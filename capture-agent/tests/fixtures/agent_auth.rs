@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -25,27 +25,33 @@ impl AuthFixture {
         self.0.join("token")
     }
     #[allow(dead_code)]
-    pub fn authenticate(&self, mut stream: TcpStream) -> BufReader<TcpStream> {
-        let token = read_token(&self.token_path());
-        stream
-            .write_all(
-                format!(
-                    "{{\"type\":\"authenticate\",\"token\":\"{}\"}}\n",
-                    token.trim()
-                )
-                .as_bytes(),
-            )
-            .unwrap();
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        assert_eq!(
-            line, "{\"type\":\"authenticated\"}\n",
-            "authentication did not succeed"
-        );
-        reader
+    pub fn authenticate(&self, stream: TcpStream) -> BufReader<TcpStream> {
+        authenticate(&self.token_path(), stream)
     }
 }
+
+#[allow(dead_code)]
+pub fn authenticate(path: &Path, mut stream: TcpStream) -> BufReader<TcpStream> {
+    let token = read_token(path);
+    let request = format!(
+        "{{\"type\":\"authenticate\",\"token\":\"{}\"}}\n",
+        token.trim()
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    reader
+        .by_ref()
+        .take(64)
+        .read_until(b'\n', &mut line)
+        .unwrap();
+    assert!(
+        line == b"{\"type\":\"authenticated\"}\n",
+        "authentication did not succeed"
+    );
+    reader
+}
+
 #[allow(dead_code)]
 pub fn read_token(path: &Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(10);
