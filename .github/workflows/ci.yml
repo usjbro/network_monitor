@@ -43,13 +43,6 @@ jobs:
           toolchain: stable
           components: clippy, rustfmt
 
-      # KAN-177: formatting is checked, not applied. Fix locally with
-      # `cargo fmt` here and in fuzz/.
-      - name: Format check
-        run: |
-          cargo fmt --check
-          (cd fuzz && cargo fmt --check)
-
       - name: Cache cargo registry and build output
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -115,6 +108,15 @@ jobs:
 
       - name: Clippy (warnings deny)
         run: cargo clippy --all-targets --locked -- -D warnings
+
+      # KAN-177: formatting is checked, not applied. Fix locally with
+      # `cargo fmt` here and in fuzz/. Runs even if an earlier step failed,
+      # so a format slip never hides test results or the reverse.
+      - name: Format check
+        if: ${{ !cancelled() }}
+        run: |
+          cargo fmt --check
+          (cd fuzz && cargo fmt --check)
 
       - name: Install cargo-audit
         run: command -v cargo-audit || cargo install cargo-audit --locked
