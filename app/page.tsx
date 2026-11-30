@@ -681,8 +681,9 @@ export default function TerminalApp() {
     if (existing) clearTimeout(existing);
     // Ends this lookup as "Unavailable", unless a newer lookup for the same
     // connection has replaced it.
+    const isCurrent = () => lookupTimers.current.get(connectionId) === timer;
     const markUnavailable = () => {
-      if (lookupTimers.current.get(connectionId) !== timer) return;
+      if (!isCurrent()) return;
       clearTimeout(timer);
       lookupTimers.current.delete(connectionId);
       setLookingUpIds((prev) => {
@@ -707,9 +708,10 @@ export default function TerminalApp() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ connectionId, remoteAddr }),
         });
-        if (res.ok) return;
+        if (res.ok || !isCurrent()) return;
         setControlError(`Ownership lookup request failed (HTTP ${res.status}).`);
       } catch {
+        if (!isCurrent()) return;
         setControlError('Ownership lookup request failed.');
       }
       markUnavailable();
@@ -730,6 +732,7 @@ export default function TerminalApp() {
   // section and the implementation plan's Global Constraints).
   const handleTraceRoute = (connectionId: string, remoteAddr: string) => {
     const previousHops = traceroute[connectionId];
+    const previousOwner = targetIpToConnectionId.current.get(remoteAddr);
     targetIpToConnectionId.current.set(remoteAddr, connectionId);
     setTraceroute((prev) => ({ ...prev, [connectionId]: [] }));
     setTraceInFlight((prev) => ({ ...prev, [connectionId]: true }));
@@ -749,7 +752,14 @@ export default function TerminalApp() {
       } catch {
         setControlError('Traceroute request failed.');
       }
+      // Hand late hops for this target back to whichever trace owned it.
+      if (targetIpToConnectionId.current.get(remoteAddr) === connectionId) {
+        if (previousOwner) targetIpToConnectionId.current.set(remoteAddr, previousOwner);
+        else targetIpToConnectionId.current.delete(remoteAddr);
+      }
       setTraceroute((prev) => {
+        // Restore only while nothing has been merged since the reset.
+        if (prev[connectionId]?.length) return prev;
         const next = { ...prev };
         if (previousHops) next[connectionId] = previousHops;
         else delete next[connectionId];
