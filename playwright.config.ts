@@ -5,20 +5,15 @@ const agentTokenFile = ensureE2EAgentCredential();
 
 const PORT = 3100;
 
-// This dev sandbox pre-installs a Chromium build under a fixed path with a
-// different revision than whatever @playwright/test's package.json pins
-// (see this repo's own CLAUDE.md-adjacent environment notes) — when it's
-// present, point Playwright straight at it instead of letting it resolve
-// (and fail to find) its normally-expected revision-specific cache
-// directory. A real CI runner has no such pre-installed path; there,
-// `playwright install --with-deps chromium` (see .github/workflows/ci.yml)
-// fetches the exact revision this pinned version expects, and Playwright's
-// own default resolution finds it.
-const preInstalledChromium = '/opt/pw-browsers/chromium';
-const chromiumExecutablePath = fs.existsSync(preInstalledChromium) ? preInstalledChromium : undefined;
+// CI uses Playwright's pinned browser. A local test run may use the
+// workspace/system Chromium or explicitly select FOLLOW_TEST_CHROMIUM.
+const chromiumExecutablePath = process.env.FOLLOW_TEST_CHROMIUM ?? (
+  process.env.CI ? undefined : ['/opt/pw-browsers/chromium', '/usr/bin/chromium'].find(p => fs.existsSync(p))
+);
 
 export default defineConfig({
   testDir: './e2e',
+  testIgnore: 'follow-stream-real.spec.ts',
   // A single fake-agent TCP double (bound to the real capture agent's well-
   // known 127.0.0.1:9990) backs the one real Next.js server this config's
   // webServer starts — running more than one worker would mean two test

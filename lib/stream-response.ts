@@ -120,7 +120,8 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
         // KAN-129: a correlated reply belongs to the request that asked for
         // it. AgentClient never emits one; this is the defensive second
         // line, so a reply can never reach another tab's feed.
-        if (replyTypeFor((event as { type?: unknown } | null)?.type)) return;
+        const type = (event as { type?: unknown } | null)?.type;
+        if (type === 'stream_data' || replyTypeFor(type)) return;
         if ((event as { type?: string }).type === 'decrypted_payload' && !decryptedPayloadAllowed) {
           return; // refused per transport gating — spec Components §5
         }

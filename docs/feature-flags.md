@@ -4,7 +4,7 @@ Standing Rule 6 (`CLAUDE.md` / `AGENTS.md`): new features start behind a flag th
 
 | Feature | How it's enabled | Default | Where | Status |
 |---|---|---|---|---|
-| Follow Stream (KAN-110) | `FOLLOW_STREAM=1` env var for the capture agent | off | `capture-agent/src/follow_config.rs`, `main.rs` | in progress; agent side merged in parts, relay route (Task 4) not yet |
+| Follow Stream (KAN-110) | `FOLLOW_STREAM=1` env var for the capture agent | off | `capture-agent/src/follow_config.rs`, `main.rs` | agent side merged; relay, renderer and browser UI implemented locally; final acceptance in progress (not published) |
 | TLS decrypted-content visibility | launch a process via `npx osi-inspect <cmd>` (`bin/osi-inspect.js`); a browser needs `--yes-decrypt-entire-browser` | off (per process, explicit) | `bin/osi-inspect.js`, `capture-agent/src/tls_decrypt.rs` | shipped |
 | Ownership enrichment (WHOIS/RDAP) | `enrich on` / background mode via `app/api/enrichment/control` | off (`mode = 'off'`) | `lib/enrichment.ts` | shipped |
 | GeoIP for traceroute hops | `geoip enable` via `app/api/geoip/control` | off (`mode = 'off'`) | `lib/geoip.ts` | shipped |

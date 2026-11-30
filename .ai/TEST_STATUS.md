@@ -1,3 +1,102 @@
+# PR #363 current-main reconciliation — 2026-11-30
+
+Merged origin/main c6e799a (PR #362, enrichment test teardown) into the existing Follow Stream branch. The only conflicts were CURRENT_TASK, HANDOFF and TEST_STATUS; both branches' added records and the identical historical tails were preserved. Imported source/test files exactly match main; Follow Stream source remains byte-identical to bd1d6d4. Validation: 120 enrichment tests, TypeScript, Standing Rules sync and diff checks passed.
+
+At bd1d6d4, remote Rust/Web/fuzz/CodeQL/Snyk passed; Codex code review had no findings. E2E failed at the Linux nondefault-port live step: no capture_config event before timeout, before positive-control payload checks. Capture config is queued to the capture thread, which processes it between blocking pcap reads. Linux libpcap can keep polling for packets despite its buffer timeout; quiet filtered capture is the leading hypothesis, not a reproduced root cause. The fixture discards agent stderr and does not identify which filter wait failed. No failure was suppressed and Linux acceptance remains out of scope locally.
+
+Sonar reported B security rating on new code (requires A). The requested web link could not be read and installed sonar CLI reports Not authenticated. The sonar-list-issues skill requires integration setup consent before alternatives; that question is pending. No specific Sonar issue or fix is claimed yet.
+
+---
+
+# KAN-110 loopback and replay-expiry fixes — 2026-11-30
+
+James explicitly requested fixing the split loopback conversation and choosing a reasonable wall-time replay-EOF expiry. Implemented in the existing isolated follow-stream-current checkout; no commit, push, publication, merge or Slack mutation. This supersedes the earlier unresolved split-flow and indefinite replay-EOF retention entries below.
+
+Both-local endpoints now use stable (IP string, port) ordering in FlowTable::key_for, producing one conversation with opposite directions. SYN evidence still determines client/server roles. Canonical local/remote and TX/RX are endpoint orientation for this case, not client identity. One-local and third-party behavior is preserved.
+
+FollowStore has a fixed five-minute monotonic deadline from replay EOF or read failure. Repeated reads do not extend it. Emitter cleanup zeroizes entries on the next tick (normally within one second); content requests check expiry under the store lock before encoding. Capture-time ordering/gap timers and flow metadata are unchanged. Scheduler delays/host suspension can delay physical cleanup; already encoded masked replies, fetched browser copies and downloads are outside this store deadline. No memory locking or V8 zeroization claim.
+
+Verified: the original loopback-key split and no-op expiry regression failed before fixes; 825 library tests passed. Full Rust suite passed outside the sandbox: 1,004 passed, 20 ignored; the subsequently added frozen-clock emitter regression also passed separately. All-target Clippy with warnings denied, release build, six Python runner tests, Standing Rules sync and diff whitespace checks passed. Actual macOS live production-relay checks passed at 3126 and 3000: exact IPv4/IPv6 request and response bytes in the same page, both before and after interface reset, plus existing masking/mismatch/recapture assertions. Independent scoped code/security review and final fixture/doc recheck found no actionable findings. No browser UI rerun after these source fixes; prior walkthrough is historical, while these live checks assert the actual agent/HTTP content paths. Linux remains explicitly out of scope.
+
+Failed attempts retained: initial full Rust run inside the sandbox could not complete real-agent replay fixtures; unsandboxed rerun passed. Initial strengthened live fixture waited for a complete unterminated response body while keeping the socket open, and timed out; closing the completed fixture exchange flushed the held tail and both final port runs passed. No production behavior was weakened to satisfy that test.
+
+Evidence: .superpowers/sdd/follow-stream-tasks4-7/mac-fixes-2026-11-30/. Design: docs/superpowers/specs/2026-11-29-follow-stream-local-flow-and-expiry-design.md. No test-owned listeners remained on ports 9990, 3126 or 3000 after cleanup. Earlier full web/browser results remain historical; web sources were not changed by these two fixes.
+
+---
+
+# KAN-110 operator walkthrough — 2026-11-29
+
+James completed startup prerequisites and then authorized Codex to run the remaining walkthrough. Used the restored checkout's release agent on lo0, production Next on 127.0.0.1:3100 and synthetic Python fixture on 127.0.0.1:8088. Chrome native accessibility/UI was used; the browser connector was unavailable. No production code changed.
+
+Observed: disabled panel says `not enabled`, Save and Load more disabled. Restarted the identified walkthrough agent with FOLLOW_STREAM=1, CAPTURE_INTERFACE=lo0 and RELAY_PORT=3100. Request Text shows GET /enabled and same-length stars in place of the synthetic Authorization value. Hex shows stored offsets and 2a masked bytes. Save presents the partial/gap warning and downloads stream-1.bin. The actual /Users/jamesbrown/Downloads/stream-1.bin is 171 bytes, starts with GET /enabled HTTP/1.1, contains the 30-star Authorization mask, and does not contain synthetic-follow-secret. Selection of another socket clears the Follow panel. The response-side /second entry displays literal <b> tags and a visible \u{001b} escape; Load more preserves one response without duplication. No mixed /enabled content was observed in the /second response.
+
+Important limitation found: this live loopback fixture produces separate request and response FlowTable entries, each with the other direction still `classifying…`. Thus a single Follow panel does not show the full bidirectional local conversation. Source explanation: unchanged capture-agent/src/flow.rs key_for chooses src as local whenever src is local, even when dst is local too; reversing a loopback packet reverses the key. This is a verified existing source behavior with newly observed Follow impact, not an accepted limitation or full bidirectional walkthrough pass. Scope/design decision needed before altering shared flow identity.
+
+Separate pre-existing UI issue: Connections search placeholder advertises port matching, but its predicate checks protocol/process/address/hostname only. Searching 8088 hid fixture rows; direct row selection worked. No fix made.
+
+The remaining walkthrough steps have been exercised with these findings, not marked all passed. Replay-EOF retention still requires James's explicit acceptance. Linux remains out of scope per James. Review of the two earlier local fixture corrections remains pending. No commit, push, publication or Slack mutation.
+
+---
+
+# KAN-110 acceptance scope decision — 2026-11-28
+
+James explicitly removed Linux testing from scope because a Linux environment cannot be created. Linux-only exact-fragment injection is untested and out of scope, not an acceptance blocker or a passed check. The completed macOS live results remain valid within their recorded coverage.
+
+Remaining in-scope items: explicit replay-EOF retention acceptance, the complete operator walkthrough, and review of the local fixture corrections. This scope decision does not accept replay-EOF retention or authorize publication. Historical entries below retain the earlier scope for provenance and are superseded by this decision.
+
+---
+
+# KAN-110 macOS continuation — 2026-11-28
+
+Restored archive SHA-256 `d9d0fdb1114800cb6cfdf74e373aa029b367e793510fdfffbe70d7ed82849085` into the isolated checkout `/Users/jamesbrown/Documents/GitHub/network_monitor/.worktrees/follow-stream-current`, branch `KAN-110-follow-stream-current`, base `2c119404f9c5e40e1b62a71be0b4eaa63fbb2a6f`. Verified all 539 payload hashes and original 60-path unstaged/untracked status before continuation. Main checkout untouched. No commit, push, publication or Slack mutation.
+
+Local fixture corrections: Python artifact-selection assertion now compares the canonical path (`/var` resolves to `/private/var` on macOS). The live positive controls now observe a handshake and space handshake/payload and successive controls by 25 ms to respect the existing 10 ms packet-event sampling interval. Payload, store, masking, exclusion and recording assertions remain intact; no production code changed. Initial live failure observed only a zero-payload IPv4 handshake event; intermediate diagnostics confirmed IPv4 payload passed but the immediate IPv6 handshake was sampled out. Diagnostic failure logs retained.
+
+Fresh results: locked scripts-disabled npm install; production build; TypeScript; lint; 106 focused web tests; six Python runner tests; five Rust rate-limit-filtered tests; final all-target warnings-denied Clippy; diff whitespace and Standing Rules checks passed. Full web/Rust suites and browser replay were not rerun locally; earlier cloud results remain historical.
+
+Live runner passed on both 3126 and 3000 outside the sandbox using existing access_bpf permissions (no permission or service configuration changes). Actual IPv4/IPv6 positive controls, masked HTTP content, relay-port mismatch rejection, retained-stream/raw-recording exclusion and interface-switch/reset windows passed. Default-port output records two full IPv4/IPv6 windows, confirming switch execution. Exact IP-fragment injection explicitly skipped on macOS; Linux evidence remains outstanding. The first sandbox attempt failed to bind loopback (EPERM), not port contention.
+
+Evidence: `.superpowers/sdd/follow-stream-tasks4-7/mac-2026-11-28/`. Commands: `npm ci --ignore-scripts --no-audit --no-fund`; `npm run build`; `./node_modules/.bin/tsc --noEmit`; `npm run lint`; `./node_modules/.bin/vitest run lib/__tests__/follow-stream-client.test.ts lib/__tests__/follow-stream-view.test.tsx lib/__tests__/stream-render.test.ts lib/__tests__/safe-characters.test.ts`; `python3 .github/scripts/test_follow_stream_live.py`; in capture-agent, `cargo test --locked --test follow_loopback --no-run`, `cargo test --locked --lib rate_limit`, `cargo clippy --all-targets --locked -- -D warnings`; root `python3 .github/scripts/run-follow-stream-live.py --port 3126` and `RUST_TEST_NOCAPTURE=1 python3 .github/scripts/run-follow-stream-live.py --port 3000`.
+
+Remaining: James's explicit replay-EOF retention decision (asked in chat, not yet received), Linux exact-fragment matrix, complete operator walkthrough, and review of these local fixture corrections. Feature remains opt-in; not fully accepted or shipped.
+
+---
+
+# KAN-110 Tasks 4–7 — current-main verification (2026-11-27)
+
+Target: `/workspace/network-monitor-review/.worktrees/follow-stream-current`, branch `KAN-110-follow-stream-current`, unchanged HEAD `2c119404f9c5e40e1b62a71be0b4eaa63fbb2a6f` plus uncommitted feature. Linux x86_64, Next 16.4.5, system Chromium; current locked npm dependencies installed with `npm ci --ignore-scripts --no-audit --no-fund`. Source identity and log hashes are in the task's final manifest. Earlier results at `a6db720` below or in archived reports are not current-main results.
+
+| Command/check | Result | Log under `/workspace/` |
+|---|---|---|
+| `npx vitest run` | 123 files / 2,077 passed | `kan110-current-web-tests.log` |
+| `tsc --noEmit --incremental false` | Passed, including after final production-path regeneration | `kan110-current-web-types.log`, `kan110-current-final-web-types.log` |
+| `npm run lint` | Passed | `kan110-current-web-lint.log` |
+| `npm run build` | Passed | `kan110-current-web-build.log` |
+| `cargo test --locked -- --test-threads=1` | Full isolated rerun: 1,004 passed, 20 ignored | `kan110-current-rerun-rust-tests.log` |
+| `cargo clippy --all-targets --locked -- -D warnings` | Passed | `kan110-current-rerun-rust-clippy.log` |
+| `cargo build --release --locked` | Passed | `kan110-current-rerun-rust-release.log` |
+| `cargo test --locked --bin capture-agent follow_reply_is_wiped -- --nocapture` | Four Tokio observer cases passed | `kan110-current-rerun-rust-zeroize.log` |
+| `cargo test --locked --test follow_loopback --no-run` | Compiled only, live assertion unrun | `kan110-current-rerun-rust-follow-build.log` |
+| `python3 .github/scripts/test_follow_stream_live.py` | Six passed | `kan110-current-rerun-live-runner-tests.log` |
+| `python3 .github/scripts/run-follow-stream-live.py --print-test-executable` | Actual Cargo artifact selected | `kan110-current-rerun-live-artifact.log` |
+| `E2E_PRODUCTION=1 playwright test` | Eleven passed, actual identity/gzip and real dev fallback 3001 | `kan110-current-web-browser-production.log` |
+| `playwright test --config playwright.follow-real.config.ts` | Sixteen passed, fast/realtime real-agent Chromium | `kan110-current-web-real-replay.log` |
+| `cargo +nightly fuzz run follow_store -- -max_total_time=30` | 3,388 runs in 31 seconds, no failure | `kan110-current-fuzz-rust-follow-fuzz.log` |
+| External paired flag production/replay probe | Both cases passed, authenticated SSE then actual HTTP 200; default empty, opt-in exact masked bytes; cleanup passed | `kan110-current-flag-walkthrough-retry.log` |
+| `node .github/scripts/check-agent-docs-sync.mjs`, `git diff --check` | Passed | `kan110-current-final-agent-docs.log`, `kan110-current-final-whitespace.log` |
+
+Reproduction helpers live outside source in `/workspace/.tools/kan110/`: `run-web-verification.sh current-checks`, `current-browser-production`, `current-replay`, `current-flag-walkthrough-retry`, `current-final-types`; `run-cargo-verification.sh current-rerun`, `current-fuzz`. Network-enabled execution permits ordinary loopback/subprocess tests. These helpers select current source; the old feature worktree's target directories are reused only as build caches to fit disk limits. Real replay explicitly selects the resulting current-source debug binary via documented FOLLOW_TEST_AGENT. Fuzz copied only ignored seed/lock files and aligned the ignored fuzz lock to current etherparse 0.20.4; tracked manifests/lockfiles did not change. Rust/libpcap/toolchains are workspace-local.
+
+Failed attempts retained: the first full current Rust run stopped at existing `tcp_samples_replay::labels_are_identical_at_realtime_and_fast_replay` with ConnectionRefused before label assertions (`kan110-current-rust-tests.log`). Unchanged helper/startup source permits replay EOF before listener readiness; stderr suppression prevents proving exact causation. The subsequent complete isolated run passed. The initial external flag probe failed before response verification and did not log its assertion reason (`kan110-current-flag-walkthrough.log`); its corrected startup waits for authenticated SSE status, with both successful statuses and checks recorded separately. No product source was changed for those reruns.
+
+Response output audit: four real observations at both replay speeds, after a verified content-bearing no-store response and after Next exit/pipes close. Each inspected `.next/trace` at 52,943 bytes; named response output artifacts, fetch cache and application/Next cache/log paths were absent. Next observed output was 319 bytes per fixture. Checks retained precise times, paths, rules and bounds in `/workspace/network-monitor-review/.superpowers/sdd/follow-stream-tasks4-7/current-runtime-output-audit.json`. Limit: exact synthetic raw/base64 marker at named paths/check times and observed process streams only; no assertion about all files, transformed fragments or temporary files removed between checks.
+
+Review/TDD: independent per-unit, whole-change, scoped correction and current-main integration reviews are retained in the plan workspace. Final correction regressions were observed failing against the frozen pre-wave implementation (6 table-selection, 9 HTTP serializer and 1 process-lifetime test); current suites pass. Original red/green and review manifests are preserved. Current integration preserves latest rollup/enrichment regressions and all protected decrypted gate/export source/tests. Final production declaration paths retain Next's compatibility reference after the real dev test.
+
+Not run/accepted: privileged live default/nondefault/IPv4/IPv6/fragment/interface-switch matrix; complete live/macOS/clean operator command walkthrough; Aikido/Claude services or remote CI/scanners. Capture blocker: UID1000, CapPrm/CapEff zero, sudo absent, raw sockets EPERM (`kan110-capture-capabilities.log`). No capability grants or alternate privilege mechanism were attempted. Replay retention freezes at EOF and needs explicit James acceptance per plan line47; not a universal retention pass. Feature remains off, no publication or Jira Done transition.
+
+---
+
 # KAN-173 flaky enrichment-client tests — verification (2026-11-27)
 
 - Before: 1 of 20 full-suite runs on `2c11940` plus the spacing fix failed with ENOTEMPTY (cidr0 test). With cache-hit log writes slowed by 50 ms, the enrichment tests left 6 data folders behind; after, none. The two new idle() tests fail without the fix; 2 of 3 deliberate breaks fail a test, the third hangs the run.

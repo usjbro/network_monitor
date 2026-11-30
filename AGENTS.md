@@ -66,6 +66,8 @@ deploy/test-mtls-rejection.sh                                            # expos
 git diff origin/main -- . ':!*.md' | grep -nE '0\.0\.0\.0|\[::\]|-H +0' # exposure: manual bind check; should print nothing
 ```
 
+- **Follow Stream changes:** run the real-agent replay/browser and live recapture checks in `CONTRIBUTING.md` ("Follow Stream acceptance") after the ordinary web/Rust checks. On Linux, the agent needs its documented capture grants and the exact compiled integration test separately needs only `CAP_NET_RAW`; record unavailable or skipped checks explicitly.
+
 - **Budget gate:** planned, not available yet.
 - **Policy tests:** planned, not available yet.
 - **Secret scan:** planned, not available yet (no scanner installed; TODO in `docs/ADR-hardening.md`). Until then, review `git diff --cached` for tokens, keys and `.env` contents yourself.
@@ -132,7 +134,7 @@ Commands: `npm install`, `npm run dev` / `npm run start` (loopback only), `npm r
 
 <!-- BEGIN:nextjs-agent-rules -->
 
-# This is NOT the Next.js you know
+## This is NOT the Next.js you know
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 

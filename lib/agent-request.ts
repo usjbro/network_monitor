@@ -46,17 +46,78 @@ export function replyTypeForLine(line: string): ReplyType | undefined {
   return end < 0 ? undefined : registry().get(line.slice(9, end));
 }
 
-const REQUEST_ID_IN_HEAD = /"requestId":"([0-9a-f]{32})"/;
+export const REPLY_HEAD_BYTES = 512;
 
-/** The requestId in a reply line's first bytes, if it carries a valid one. */
-export function requestIdFromHead(line: string): string | undefined {
-  return REQUEST_ID_IN_HEAD.exec(line.slice(0, 512))?.[1];
+/** Find the delimiter after one top-level value, skipping strings and nested values. */
+function memberValueEnd(head: string, start: number): number {
+  const quoted = /"(?:[^"\\]|\\[\s\S])*"/y;
+  let depth = 0;
+  let index = start;
+  while (index < head.length) {
+    const char = head[index];
+    if (char === '"') {
+      quoted.lastIndex = index;
+      if (!quoted.test(head)) break;
+      index = quoted.lastIndex;
+      continue;
+    }
+    if (depth === 0 && (char === ',' || char === '}')) return index;
+    if (char === '{' || char === '[') depth++;
+    else if (char === '}' || char === ']') depth--;
+    index++;
+  }
+  return head.length;
+}
+
+/** A truncated frame can identify a caller only through complete, unique
+ * top-level fields in its bounded head. A partial trailing value is common. */
+function replyFromHead(prefix: string): { requestId: string; type: string } | undefined {
+  const head = prefix.slice(0, REPLY_HEAD_BYTES);
+  const opening = /^[ \t\r\n]*\{/.exec(head);
+  if (!opening) return;
+  const member = /[ \t\r\n]*("(?:[^"\\]|\\[\s\S])*")[ \t\r\n]*:[ \t\r\n]*/y;
+  let cursor = opening[0].length;
+  let type: string | undefined;
+  let requestId: string | undefined;
+  try {
+    while (cursor < head.length) {
+      member.lastIndex = cursor;
+      const match = member.exec(head);
+      if (!match) break;
+      const key = JSON.parse(match[1]) as string;
+      const end = memberValueEnd(head, member.lastIndex);
+      if (end === head.length) {
+        if (key === 'type' || key === 'requestId') return;
+        break;
+      }
+      const value: unknown = JSON.parse(head.slice(member.lastIndex, end));
+      if (key === 'type') {
+        if (type !== undefined || typeof value !== 'string') return;
+        type = value;
+      } else if (key === 'requestId') {
+        if (requestId !== undefined || typeof value !== 'string' || !REQUEST_ID.test(value)) return;
+        requestId = value;
+      }
+      if (head[end] === '}') break;
+      cursor = end + 1;
+    }
+  } catch {
+    return;
+  }
+  if (requestId !== undefined && type !== undefined) return { requestId, type };
 }
 
 /** 499: the caller aborted. 502: bad reply. 503: agent unavailable. 504: no reply in time. */
 export type AgentRequestStatus = 499 | 502 | 503 | 504;
 
 export class AgentRequestError extends Error {
+  // App Router and Pages bundle this module separately but share a client.
+  static is(value: unknown): value is AgentRequestError {
+    if (typeof value !== 'object' || value === null) return false;
+    const error = value as Partial<AgentRequestError>;
+    return error.name === 'AgentRequestError' && [499, 502, 503, 504].includes(error.status as number);
+  }
+
   constructor(
     readonly status: AgentRequestStatus,
     message: string,
@@ -121,10 +182,13 @@ export class PendingRequests {
     this.take(requestId)?.resolve(value);
   }
 
-  /** A reply line over its ceiling: its request (when the line named one) fails 502. */
-  oversized(requestId: string | undefined): void {
-    this.drop('oversized');
-    if (requestId) this.fail(requestId, new AgentRequestError(502, 'agent reply too large'));
+  /** Drop a bad frame and fail only its identified request, if it has one. */
+  discardLine(reason: 'oversized' | 'invalid', head?: string): void {
+    this.drop(reason);
+    const reply = head === undefined ? undefined : replyFromHead(head);
+    if (!reply || this.entries.get(reply.requestId)?.replyType !== reply.type) return;
+    const message = reason === 'oversized' ? 'agent reply too large' : 'invalid agent reply';
+    this.fail(reply.requestId, new AgentRequestError(502, message));
   }
 
   failAll(status: AgentRequestStatus, message: string): void {
@@ -143,7 +207,7 @@ export class PendingRequests {
     this.counts[reason] += 1;
   }
 
-  private fail(requestId: string, error: AgentRequestError): void {
+  fail(requestId: string, error: AgentRequestError): void {
     this.take(requestId)?.reject(error);
   }
 

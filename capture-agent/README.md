@@ -100,15 +100,17 @@ event contract this binary produces.
 
 ## Follow Stream (`FOLLOW_STREAM`, `RELAY_PORT`, `FRONT_DOOR_PORT`)
 
-Follow Stream (KAN-110, in progress) retains a selected TCP flow's bytes so
+Follow Stream (KAN-110) retains a selected TCP flow's bytes so
 the UI can show the conversation. It is off unless the agent starts with
 exactly `FOLLOW_STREAM=1`; unset, empty or any other value leaves it off.
 With it on, the agent keeps the start of each TCP conversation in a bounded
 in-memory store (at most 256 flows and 16 MiB, credentials masked on every
 copy out), dropping a flow's bytes when the flow table drops the flow and
 emptying the store on an interface switch. The agent answers `get_stream`
-on its authenticated control connection only (`docs/wire-protocol.md`); no
-relay route asks yet, so the UI cannot show a stream until a later task.
+on its authenticated control connection only (`docs/wire-protocol.md`);
+the relay's request-scoped `POST /api/follow-stream` route asks when the
+operator explicitly opens Follow Stream or chooses Load more in the UI.
+It never sends that content through the SSE feed.
 
 With it on, the relay's own HTTP traffic would carry retained content back
 over loopback, so live capture drops it before reassembly, flow events and
@@ -121,9 +123,11 @@ start both with the same port:
     npm run dev -- -p 3100          # from the repo root; production: PORT=3100 npm run start
 
 If `next dev` moves to 3001 because 3000 is taken, the agent still excludes
-3000; relaunch it with `RELAY_PORT=3001`. A later task makes the agent
-refuse stream requests from a relay on a port it does not exclude, instead
-of trusting that the two settings agree. Two other components assume 3000
+3000; relaunch it with `RELAY_PORT=3001`. The relay sends its actual bound
+HTTP socket port with every stream request; the agent refuses content
+before looking up the flow when that port does not match `RELAY_PORT`.
+The relay reports this as a fixed 503 response, not captured content.
+Two other components assume 3000
 and do not read `RELAY_PORT`: the mTLS front door's `reverse_proxy
 127.0.0.1:3000` in `deploy/Caddyfile` (change it by hand, following
 `deploy/README.md`), and `npx osi-inspect`, which posts to
@@ -162,6 +166,23 @@ so with Follow Stream on, live capture drops every loopback TCP fragment
 decoded (which includes IPv6 fragments and IPv4 fragments carrying AH).
 Loopback TCP, UDP and ICMP on other ports stays visible. Replay is never
 filtered.
+
+The store is separate from decrypted TLS visibility. Credential header
+lines are masked on emission, but bodies and non-HTTP credentials can
+remain visible; encryption detection is conservative, not guaranteed.
+The browser retains at most the fetched 256 KiB per direction and exposes
+Text, Hex and a masked-byte Save with an explicit gap/partial-data warning.
+The relay holds at most four 192 KiB logical output reservations through
+HTTP finish/close/error, with a 10 s write deadline after an agent reply.
+Original Rust storage is zeroized on release; JavaScript/V8 copies cannot
+be reliably zeroized. The Rust store is not memory-locked. Replay retention
+uses capture time for ordering, with a separate five-minute monotonic expiry
+after EOF or a replay read failure (reads do not extend it; cleanup occurs on
+the next emitter tick, and requests check expiry before encoding);
+live pause stops ingestion while live ticks and aging continue. Follow
+Stream stays off by default, and must not be enabled on a LAN deployment
+before KAN-105 (formerly JAM-196) authenticates relay callers. See
+[security.md](../docs/security.md#follow-stream-content-boundary).
 
 ## Replaying a capture file instead of live traffic
 

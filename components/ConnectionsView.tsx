@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useState } from 'react';
 import {
   Activity,
   Download,
@@ -10,6 +10,7 @@ import {
   Route,
   Search,
   ListTree,
+  MessageSquare,
 } from 'lucide-react';
 import { Finding, NetworkConnection, ThemeConfig, TracerouteHop } from '@/lib/types';
 import { formatSpeed, formatBytes } from '@/lib/osi-engine';
@@ -43,6 +44,8 @@ interface ConnectionsViewProps {
   onOpenTcpGraphs?: (connectionId: string) => void;
   // KAN-130: opens the same panel on its flow ladder tab.
   onOpenLadder?: (connectionId: string) => void;
+  onSelectionChange?: (connectionId: string | undefined) => void;
+  onFollowStream?: (connection: NetworkConnection) => void;
   // True when the agent's capture_stats event (issue #61) reports nonzero
   // kernel/driver drops or relay lag — the per-connection loss % below is
   // retransmit-derived and only trustworthy when this is false.
@@ -78,6 +81,8 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   onTraceRoute,
   onOpenTcpGraphs,
   onOpenLadder,
+  onSelectionChange,
+  onFollowStream,
   captureDegraded,
   totalObserved,
   capacityEvictions,
@@ -116,6 +121,11 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   });
 
   const selectedConn = filtered.find((c) => c.id === selectedConnId) ?? filtered[0];
+
+  const effectiveId = selectedConn?.id;
+  useLayoutEffect(() => {
+    onSelectionChange?.(effectiveId);
+  }, [effectiveId, onSelectionChange]);
 
   return (
     <div className="space-y-3 font-mono text-xs p-3">
@@ -389,9 +399,9 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
           </div>
 
           {/* Trace Route: on-demand only, never triggered automatically */}
-          {(onTraceRoute || ((onOpenTcpGraphs || onOpenLadder) && selectedConn.transportProtocol === 'TCP')) && (
+          {(onTraceRoute || ((onOpenTcpGraphs || onOpenLadder || onFollowStream) && selectedConn.transportProtocol === 'TCP')) && (
             <div className="pt-2 border-t border-slate-800">
-              <div className="flex items-center space-x-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {onTraceRoute && (
                   <button
                     onClick={() => onTraceRoute(selectedConn.id, selectedConn.remoteAddr)}
@@ -400,6 +410,16 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                   >
                     <Route className="h-3 w-3" />
                     <span>Trace Route</span>
+                  </button>
+                )}
+                {onFollowStream && selectedConn.transportProtocol === 'TCP' && (
+                  <button
+                    type="button"
+                    onClick={() => onFollowStream(selectedConn)}
+                    className="flex items-center space-x-1 px-2.5 py-1 rounded border text-[11px] transition bg-slate-800/80 border-slate-700 hover:border-slate-500 text-slate-300"
+                  >
+                    <MessageSquare className="h-3 w-3" />
+                    <span>Follow Stream</span>
                   </button>
                 )}
                 {onOpenTcpGraphs && selectedConn.transportProtocol === 'TCP' && (

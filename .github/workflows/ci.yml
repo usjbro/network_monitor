@@ -352,6 +352,49 @@ jobs:
           E2E_PRODUCTION: '1'
         run: npm run test:e2e
 
+      # Follow Stream acceptance uses a real Rust binary and its own private
+      # credential/loopback Next processes, after the fake-agent suite exits.
+      - name: Install real-replay capture dependencies
+        run: sudo apt-get update && sudo apt-get install -y libpcap-dev pkg-config
+
+      - name: Install Rust for Follow Stream acceptance
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+
+      - name: Cache Follow Stream agent build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            capture-agent/target
+          key: ${{ runner.os }}-follow-agent-${{ hashFiles('capture-agent/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-follow-agent-
+
+      - name: Build real Follow Stream agent and live test
+        working-directory: capture-agent
+        run: cargo test --locked --test follow_loopback --no-run
+
+      - name: Validate Follow Stream test artifact selection
+        run: python3 .github/scripts/test_follow_stream_live.py
+
+      - name: Real-agent Follow Stream replay in Chromium
+        run: ./node_modules/.bin/playwright test --config playwright.follow-real.config.ts
+
+      - name: Grant narrowly scoped live-capture capability
+        run: |
+          sudo setcap cap_net_raw,cap_net_admin=eip capture-agent/target/debug/capture-agent
+          test_binary="$(python3 .github/scripts/run-follow-stream-live.py --print-test-executable)"
+          sudo setcap cap_net_raw=ep "$test_binary"
+
+      - name: Live Follow Stream recapture exclusion on nondefault port
+        run: python3 .github/scripts/run-follow-stream-live.py --port 3126
+
+      - name: Live Follow Stream recapture exclusion on default port
+        run: python3 .github/scripts/run-follow-stream-live.py --port 3000
+
       - name: Upload Playwright report
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -16,6 +16,8 @@
 // exactly `EOF`. `String.raw` keeps its escape sequences (`\x1b`, `\n`) as
 // source text for Node to interpret, not for this file to.
 
+import { capturedCharacterPolicySource } from './safe-characters';
+
 export function osiMonClientSource(origin: string): string {
   return String.raw`#!/usr/bin/env node
 // osi-mon: a terminal view of Network Monitor's live counters.
@@ -60,13 +62,10 @@ const state = {
 };
 let retryPending = false;
 
-// Agent-reported text goes to a terminal, so control characters, escape
-// sequences and bidirectional overrides are shown as escapes, never sent.
+${capturedCharacterPolicySource()}
+
 function safe(text) {
-  return String(text).replace(/[\x00-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩]/g, function (c) {
-    const code = c.charCodeAt(0);
-    return code < 256 ? '\\x' + ('0' + code.toString(16)).slice(-2) : '\\u' + ('000' + code.toString(16)).slice(-4);
-  });
+  return escapeCapturedText(String(text));
 }
 
 function isNumber(value) {

@@ -17,6 +17,8 @@ export class FakeAgentDouble {
   private buffers = new WeakMap<net.Socket, string>();
   private controlMessages: unknown[] = [];
   private authenticated = new Set<net.Socket>();
+  /** Observable transport evidence for cross-bundle singleton tests. */
+  get authenticatedConnectionCount(): number { return this.authenticated.size; }
   // Answers request/response controls (e.g. get_tcp_samples) on the socket
   // that asked; a null return sends nothing.
   responder: ((msg: Record<string, unknown>) => Record<string, unknown> | null) | null = null;

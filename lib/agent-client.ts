@@ -1,29 +1,77 @@
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
-import { StringDecoder } from 'node:string_decoder';
 import { readAgentToken, resolveAgentTokenPath } from './agent-auth';
-import { isAgentAuthenticatedMessage } from './agent-mapping';
+import { isAgentAuthenticatedMessage, mapStreamData } from './agent-mapping';
 import {
   AgentRequestError,
   MAX_AGENT_WRITE_BACKLOG,
   PendingRequests,
+  REPLY_HEAD_BYTES,
   REQUEST_TIMEOUT_MS,
   newRequestId,
   replyTypeFor,
-  replyTypeForLine,
-  requestIdFromHead,
+  registerReplyType,
   type DropReason,
 } from './agent-request';
 import './tcp-samples-reply';
-import type { AgentAuthenticateMessage } from './types';
+import { FOLLOW_LIMITS, type AgentAuthenticateMessage, type FollowRequest, type FollowResponse } from './types';
 
 const RECONNECT_DELAY_MS = 2000;
+
+// Includes LF. The largest checked-in ordinary wire fixture is 4,156
+// bytes. Allow larger packet and aggregate events an independent budget.
+export const MAX_EVENT_LINE_BYTES = 16 * 1024 * 1024;
+registerReplyType({ type: 'stream_data', maxLineBytes: FOLLOW_LIMITS.lineBytes, validate: mapStreamData });
+
+const COMPACT_TYPE = /^\{"type":"([a-z0-9_]+)"/;
+
+/** JSON.parse keeps the last duplicate key. Check the discriminator on raw
+ * bytes first, including JSON-escaped keys. Nested type fields are ordinary
+ * data. The common compact envelope needs only two native buffer searches. */
+function hasDuplicateType(bytes: Buffer, compactType: string | undefined): boolean {
+  if (compactType && bytes.indexOf('"type"', 2) < 0 && !bytes.includes(92)) return false;
+  let depth = 0;
+  let seen = false;
+  let i = 0;
+  while (i < bytes.length) {
+    const byte = bytes[i];
+    i++;
+    if (byte === 123 || byte === 91) { depth++; continue; }
+    if (byte === 125 || byte === 93) { depth--; continue; }
+    if (byte !== 34) continue;
+    const start = i;
+    const end = jsonStringEnd(bytes, start);
+    i = end + 1;
+    // Four letters, each at most six bytes as a JSON Unicode escape.
+    if (depth !== 1 || end - start < 4 || end - start > 24) continue;
+    let next = end + 1;
+    while ([9, 10, 13, 32].includes(bytes[next])) next++;
+    if (bytes[next] !== 58) continue;
+    const key = bytes.toString('latin1', start, end).replace(/\\u([\da-fA-F]{4})/g,
+      (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+    if (key !== 'type') continue;
+    if (seen) return true;
+    seen = true;
+  }
+  return false;
+}
+
+/** Index of the quote that closes a JSON string whose body starts at
+ * `start`, skipping escapes; past the end when the string is unterminated. */
+function jsonStringEnd(bytes: Buffer, start: number): number {
+  let i = start;
+  while (i < bytes.length && bytes[i] !== 34) i += bytes[i] === 92 ? 2 : 1;
+  return i;
+}
 
 export class AgentClient extends EventEmitter {
   private host: string;
   private port: number;
   private socket: net.Socket | null = null;
-  private buffer = '';
+  private buffer = Buffer.alloc(0);
+  private used = 0;
+  private lineType: string | undefined;
+  private waitingForDrain = false;
   private stopped = false;
   private reconnectTimer: NodeJS.Timeout | null = null;
 
@@ -79,7 +127,6 @@ export class AgentClient extends EventEmitter {
     this.socket = socket;
     let handled = false;
     let ackBuffer = Buffer.alloc(0);
-    const decoder = new StringDecoder('utf8');
     const active = () => !this.stopped && this.socket === socket && !handled;
     const disconnect = () => {
       if (!active()) return;
@@ -87,7 +134,8 @@ export class AgentClient extends EventEmitter {
       if (!this.authenticated) this.diagnostic('handshake');
       this.authenticated = false;
       this.ioSeriesStatus = undefined;
-      this.buffer = '';
+      this.resetLine();
+      this.waitingForDrain = false;
       this.discardingLine = false;
       this.requests.failAll(503, 'agent disconnected');
       ackBuffer.fill(0);
@@ -129,55 +177,95 @@ export class AgentClient extends EventEmitter {
         if (!active()) return;
         chunk = chunk.subarray(newline + 1);
       }
-      this.buffer += decoder.write(chunk);
-      if (this.discardingLine) {
-        const end = this.buffer.indexOf('\n');
-        if (end < 0) {
-          this.buffer = '';
-          return;
-        }
-        this.buffer = this.buffer.slice(end + 1);
-        this.discardingLine = false;
-      }
-      let newlineIndex: number;
-      while ((newlineIndex = this.buffer.indexOf('\n')) !== -1) {
-        const line = this.buffer.slice(0, newlineIndex);
-        this.buffer = this.buffer.slice(newlineIndex + 1);
-        if (line.trim().length === 0) continue;
-        this.handleLine(line);
-        if (!active()) return;
-      }
-      this.guardPartialReply();
+      this.readLines(chunk, active);
+    });
+    socket.on('drain', () => {
+      if (active()) this.waitingForDrain = false;
     });
     socket.on('error', disconnect);
     socket.on('close', disconnect);
   }
 
-  /**
-   * One complete line. Registered reply types (plan P4) are measured in
-   * bytes against their ceiling before parsing and go to their request,
-   * never to 'event' listeners; every other line keeps its existing
-   * handling.
-   */
-  private handleLine(line: string): void {
-    const prefixed = replyTypeForLine(line);
-    if (prefixed && Buffer.byteLength(line, 'utf8') + 1 > prefixed.maxLineBytes) {
-      this.requests.oversized(requestIdFromHead(line));
+  private resetLine(): void {
+    this.buffer = Buffer.alloc(0);
+    this.used = 0;
+    this.lineType = undefined;
+  }
+
+  private head(part: Buffer): string {
+    const prefix = this.buffer.subarray(0, Math.min(this.used, REPLY_HEAD_BYTES));
+    const rest = part.subarray(0, REPLY_HEAD_BYTES - prefix.length);
+    return prefix.toString('latin1') + rest.toString('latin1');
+  }
+
+  /** The agent emits a compact type-first envelope. Unknown layout gets the
+   * private reply ceiling until parsed. No partial UTF-8 string is retained. */
+  private readLines(chunk: Buffer, active: () => boolean): void {
+    let start = 0;
+    while (start < chunk.length && active()) {
+      const newline = chunk.indexOf(10, start);
+      const part = chunk.subarray(start, newline < 0 ? chunk.length : newline);
+      start = newline < 0 ? chunk.length : newline + 1;
+      if (this.discardingLine) {
+        this.discardingLine = newline < 0;
+        continue;
+      }
+
+      if (!this.lineType && this.used < REPLY_HEAD_BYTES) {
+        this.lineType = COMPACT_TYPE.exec(this.head(part))?.[1];
+      }
+      const replyType = replyTypeFor(this.lineType);
+      const limit = replyType?.maxLineBytes ?? (this.lineType ? MAX_EVENT_LINE_BYTES : FOLLOW_LIMITS.lineBytes);
+      const length = this.used + part.length;
+      if (length >= limit) {
+        this.requests.discardLine('oversized', this.head(part));
+        this.resetLine();
+        this.discardingLine = newline < 0;
+        continue;
+      }
+
+      if (newline >= 0 && !this.used) {
+        const type = this.lineType;
+        this.resetLine();
+        this.handleLine(part, type);
+        continue;
+      }
+      if (length > this.buffer.length) {
+        const capacity = Math.min(limit - 1, Math.max(256, length, this.buffer.length * 2));
+        const grown = Buffer.allocUnsafe(capacity);
+        this.buffer.copy(grown, 0, 0, this.used);
+        this.buffer = grown;
+      }
+      part.copy(this.buffer, this.used);
+      this.used = length;
+      if (newline >= 0) {
+        const line = this.buffer.subarray(0, this.used);
+        const type = this.lineType;
+        this.resetLine();
+        this.handleLine(line, type);
+      }
+    }
+  }
+
+  private handleLine(bytes: Buffer, framedType: string | undefined): void {
+    if (hasDuplicateType(bytes, framedType)) {
+      this.requests.discardLine('invalid');
       return;
     }
     let event: unknown;
     try {
-      event = JSON.parse(line);
+      event = JSON.parse(bytes.toString('utf8'));
     } catch {
-      // Preserve normal post-authentication tolerance of malformed event lines.
+      this.requests.discardLine('invalid', bytes.subarray(0, REPLY_HEAD_BYTES).toString('latin1'));
       return;
     }
     const type = (event as { type?: unknown } | null)?.type;
+    if (framedType && framedType !== type) return;
     if (type === 'authenticate' || type === 'authenticated') return;
     const replyType = replyTypeFor(type);
     if (replyType) {
-      if (!prefixed && Buffer.byteLength(line, 'utf8') + 1 > replyType.maxLineBytes) {
-        this.requests.oversized(requestIdFromHead(line));
+      if (bytes.length >= replyType.maxLineBytes) {
+        this.requests.discardLine('oversized', bytes.subarray(0, REPLY_HEAD_BYTES).toString('latin1'));
         return;
       }
       this.requests.deliver(event as Record<string, unknown>, replyType);
@@ -185,21 +273,6 @@ export class AgentClient extends EventEmitter {
     }
     if (type === 'io_series_status') this.ioSeriesStatus = event;
     this.emit('event', event);
-  }
-
-  /**
-   * A reply line still waiting for its newline is never buffered past its
-   * ceiling: its request fails and the rest of the line is discarded as it
-   * arrives. A UTF-16 code unit is at most 3 UTF-8 bytes, so the byte count
-   * is only taken once the partial line could possibly be over.
-   */
-  private guardPartialReply(): void {
-    const replyType = replyTypeForLine(this.buffer);
-    if (!replyType || this.buffer.length * 3 < replyType.maxLineBytes) return;
-    if (Buffer.byteLength(this.buffer, 'utf8') < replyType.maxLineBytes) return;
-    this.requests.oversized(requestIdFromHead(this.buffer));
-    this.buffer = '';
-    this.discardingLine = true;
   }
 
   /**
@@ -219,13 +292,23 @@ export class AgentClient extends EventEmitter {
     if (opts.signal.aborted) return Promise.reject(new AgentRequestError(499, 'request aborted'));
     const socket = this.socket;
     if (!this.authenticated || !socket) return Promise.reject(new AgentRequestError(503, 'agent not connected'));
-    if (socket.writableLength > MAX_AGENT_WRITE_BACKLOG) {
+    if (this.waitingForDrain || socket.writableNeedDrain || socket.writableLength > MAX_AGENT_WRITE_BACKLOG || this.requests.size() >= 8) {
       return Promise.reject(new AgentRequestError(503, 'agent connection backlogged'));
     }
     const requestId = newRequestId();
     const reply = this.requests.add(requestId, replyType.type, opts.timeoutMs ?? REQUEST_TIMEOUT_MS, opts.signal);
-    socket.write(JSON.stringify({ ...message, requestId }) + '\n');
+    try {
+      if (!socket.write(JSON.stringify({ ...message, requestId }) + '\n')) this.waitingForDrain = true;
+    } catch {
+      this.requests.fail(requestId, new AgentRequestError(503, 'agent write failed'));
+    }
     return reply as Promise<T>;
+  }
+
+  requestStream(input: FollowRequest, options: { signal: AbortSignal; relayPort: number }): Promise<FollowResponse> {
+    return this.request({ ...input, type: 'get_stream', relayPort: options.relayPort }, {
+      replyType: 'stream_data', signal: options.signal,
+    });
   }
 
   pendingRequestCount(): number {
@@ -273,7 +356,8 @@ export class AgentClient extends EventEmitter {
     if (this.authTimer) clearTimeout(this.authTimer);
     this.authTimer = null;
     this.authenticated = false;
-    this.buffer = '';
+    this.resetLine();
+    this.waitingForDrain = false;
     this.discardingLine = false;
     this.requests.failAll(503, 'agent client stopped');
     this.socket?.destroy();

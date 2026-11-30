@@ -77,11 +77,12 @@ pub fn encode_stream_data(
     })
 }
 
-/// Zeroizes a reply once it has been written, or failed to be. Every byte
-/// ever written lies below the current length (`write_line`), so this
-/// clears all of it.
-pub fn release_output(output: &mut Zeroizing<Vec<u8>>) {
+/// Wipes a reply before releasing its buffer for reuse. `write_line` keeps
+/// every outstanding byte below the current length. The observer sees the
+/// wiped bytes before clearing that length.
+pub fn release_output(output: &mut Zeroizing<Vec<u8>>, observe_wipe: impl FnOnce(&[u8])) {
     output.as_mut_slice().zeroize();
+    observe_wipe(output);
     output.clear();
 }
 

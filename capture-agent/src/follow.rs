@@ -25,6 +25,9 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::time::{Duration, Instant};
+
+pub const REPLAY_EOF_RETENTION: Duration = Duration::from_secs(5 * 60);
 
 use zeroize::{Zeroize, Zeroizing};
 
@@ -1590,6 +1593,7 @@ pub struct FollowStore {
     reserved: usize,
     map_bytes: usize,
     last_cut_ms: Option<u64>,
+    replay_deadline: Option<Instant>,
 }
 
 impl fmt::Debug for FollowStore {
@@ -1612,6 +1616,21 @@ impl FollowStore {
             reserved: 0,
             map_bytes: 0,
             last_cut_ms: None,
+            replay_deadline: None,
+        }
+    }
+
+    /// Start a fixed monotonic retention deadline on EOF or replay failure.
+    /// Repeated terminal notifications and content reads cannot extend it.
+    pub fn finish_replay(&mut self, now: Instant) {
+        self.replay_deadline.get_or_insert(now + REPLAY_EOF_RETENTION);
+    }
+
+    /// Called by the emitter and under the request's store lock before encoding.
+    /// Does not advance capture-time classification, holes, or flow aging.
+    pub fn expire_replay(&mut self, now: Instant) {
+        if self.replay_deadline.is_some_and(|deadline| now >= deadline) {
+            self.reset();
         }
     }
 
@@ -1739,6 +1758,7 @@ impl FollowStore {
         self.entries.clear();
         self.reserved -= freed;
         self.last_cut_ms = None;
+        self.replay_deadline = None;
     }
 
     pub fn with_entry<R>(&self, connection_id: &str, f: impl FnOnce(Option<&FollowEntry>) -> R) -> R {
@@ -2716,6 +2736,42 @@ mod tests {
         let r = release_hook::take();
         assert!(r.iter().all(|&zero| zero), "a buffer was released without zeroizing: {r:?}");
         r.len()
+    }
+
+    #[test]
+    fn replay_eof_deadline_zeroizes_without_capture_clock_progress() {
+        let k = key();
+        let mut store = FollowStore::new(1);
+        fill_two_chunks(&mut store, &k);
+        let now = Instant::now();
+        store.expire_replay(now + REPLAY_EOF_RETENTION);
+        assert_eq!(store.flow_count(), 1, "live/unfinished replay has no EOF deadline");
+        store.finish_replay(now);
+        store.finish_replay(now + Duration::from_secs(10));
+        store.expire_replay(now + REPLAY_EOF_RETENTION - Duration::from_nanos(1));
+        assert_eq!(store.flow_count(), 1);
+        store.with_entry(&id(&k), |e| assert!(e.is_some()));
+        let _ = release_hook::take();
+        store.expire_replay(now + REPLAY_EOF_RETENTION);
+        assert_eq!(store.flow_count(), 0, "reads/repeated EOF must not extend expiry");
+        assert_eq!(released_all_zero(), 2);
+        store.with_entry(&id(&k), |e| assert!(e.is_none()));
+        store.audit().unwrap();
+    }
+
+    #[test]
+    fn reset_cancels_replay_deadline_and_preserves_generation() {
+        let k = key();
+        let mut store = FollowStore::new(1);
+        open(&mut store, &k);
+        let before = store.with_entry(&id(&k), |e| e.unwrap().generation());
+        let now = Instant::now();
+        store.finish_replay(now);
+        store.reset();
+        open(&mut store, &k);
+        store.expire_replay(now + REPLAY_EOF_RETENTION);
+        assert_eq!(store.flow_count(), 1);
+        assert_ne!(before, store.with_entry(&id(&k), |e| e.unwrap().generation()));
     }
 
     #[test]

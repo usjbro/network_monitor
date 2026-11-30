@@ -24,6 +24,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -1621,19 +1622,42 @@ enum SourceFrame {
     ReplayError(String),
 }
 
+/// How long a live read waits for a packet before returning `Timeout`, so
+/// the capture loop can apply queued control changes on a quiet capture.
+const LIVE_READ_WAIT_MS: libc::c_int = 1000;
+
+/// Waits up to `timeout_ms` for `fd` to become readable. An error or a
+/// signal counts as a wake-up: the caller just reads again.
+fn wait_readable(fd: std::os::fd::RawFd, timeout_ms: libc::c_int) {
+    let mut pollfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: `pollfd` is one valid, initialised entry that outlives the call.
+    unsafe { libc::poll(&mut pollfd, 1, timeout_ms) };
+}
+
 impl PacketSource {
     fn next_frame(&mut self) -> SourceFrame {
         match self {
-            PacketSource::Live(cap) => match cap.next_packet() {
-                Ok(packet) => SourceFrame::Bytes {
-                    data: packet.data.to_vec(),
-                    original_len: packet.header.len,
-                    link_type: None,
-                    timestamp: std::time::SystemTime::now(), // live mode's existing behavior — unchanged
-                },
-                Err(pcap::Error::TimeoutExpired) => SourceFrame::Timeout,
-                Err(_) => SourceFrame::Eof, // a live device closing is treated the same as replay EOF — both mean "no more frames"
-            },
+            // Live handles are non-blocking. On Linux, libpcap's read timeout
+            // does not expire while no packet arrives, so a blocking read left
+            // queued filter, snap length and interface changes waiting for
+            // traffic that might never match. Wait on the descriptor instead.
+            PacketSource::Live(cap) => {
+                let mut read = cap.next_packet();
+                if matches!(read, Err(pcap::Error::TimeoutExpired)) {
+                    wait_readable(cap.as_raw_fd(), LIVE_READ_WAIT_MS);
+                    read = cap.next_packet();
+                }
+                match read {
+                    Ok(packet) => SourceFrame::Bytes {
+                        data: packet.data.to_vec(),
+                        original_len: packet.header.len,
+                        link_type: None,
+                        timestamp: std::time::SystemTime::now(), // live mode's existing behavior — unchanged
+                    },
+                    Err(pcap::Error::TimeoutExpired) => SourceFrame::Timeout,
+                    Err(_) => SourceFrame::Eof, // a live device closing is treated the same as replay EOF — both mean "no more frames"
+                }
+            }
             PacketSource::ReplayPcapng(reader) => match reader.next_packet() {
                 Ok(Some(packet)) => SourceFrame::Bytes {
                     data: packet.data,
@@ -1972,6 +1996,7 @@ fn resolve_packet_source() -> ResolvedPacketSource {
                 // it arrives instead.
                 .immediate_mode(true)
                 .open()
+                .and_then(pcap::Capture::setnonblock)
         })
         .unwrap_or_else(|e| {
             panic!("capture-agent: failed to open capture device {interface_name}: {e}")
@@ -2269,6 +2294,7 @@ fn apply_capture_config_request(
                     .timeout(1000)
                     .immediate_mode(true)
                     .open()
+                    .and_then(pcap::Capture::setnonblock)
             });
             let mut new_cap = match reopened {
                 Ok(new_cap) => new_cap,
@@ -2413,6 +2439,7 @@ fn apply_interface_switch_request(
             .timeout(1000)
             .immediate_mode(true)
             .open()
+            .and_then(pcap::Capture::setnonblock)
     });
     let new_cap = match reopened {
         Ok(c) => c,
@@ -3536,6 +3563,9 @@ async fn main() -> std::io::Result<()> {
                         continue;
                     }
                     SourceFrame::ReplayError(error) => {
+                        if let Some(store) = &follow_store {
+                            store.lock().unwrap().finish_replay(Instant::now());
+                        }
                         eprintln!("capture-agent: replay failed: {error}");
                         // JAM-18: report everything counted so far, then mark
                         // the rest of the file as not observed.
@@ -3549,6 +3579,11 @@ async fn main() -> std::io::Result<()> {
                         break;
                     }
                     SourceFrame::Eof => {
+                        if mode == "replay" {
+                            if let Some(store) = &follow_store {
+                                store.lock().unwrap().finish_replay(Instant::now());
+                            }
+                        }
                         // Replay fully consumed, or a live device errored
                         // out for good (spec Components §2: both mean "no
                         // more frames coming"). Ends this thread cleanly —
@@ -3655,8 +3690,8 @@ async fn main() -> std::io::Result<()> {
                     );
                     let evicted = ft.evict_stale(now_ms);
                     // KAN-110: still ticked while paused, so live idle
-                    // expiry continues; a replay's clock stops at EOF, and
-                    // so does expiry.
+                    // expiry continues. Replay capture time freezes at EOF,
+                    // but Follow payload retention has its own wall-time cap.
                     if let Some(store) = &follow_store {
                         tick_follow_store(store, &evicted, now_ms);
                     }
@@ -4140,6 +4175,8 @@ async fn main() -> std::io::Result<()> {
                 flow_table,
                 follow_store,
                 relay_port: follow_ports.map(|ports| ports.relay),
+                #[cfg(test)]
+                observe_stream_wipe: None,
             };
             serve_connection(reader, write_half, &shared).await;
         });
@@ -4166,6 +4203,30 @@ struct ConnectionShared {
     follow_store: Option<Arc<Mutex<follow::FollowStore>>>,
     /// The relay port live capture excludes (plan P2's comparison).
     relay_port: Option<u16>,
+    #[cfg(test)]
+    observe_stream_wipe: Option<Box<StreamWipeObserver>>,
+}
+
+#[cfg(test)]
+type StreamWipeObserver = dyn Fn(&[u8]) + Send + Sync;
+
+/// Wipes a connection's reusable reply buffer when a reply goes out of scope,
+/// including if the connection task is cancelled during a pending write.
+struct StreamReply<'a> {
+    bytes: &'a mut zeroize::Zeroizing<Vec<u8>>,
+    #[cfg(test)]
+    observe_wipe: Option<&'a StreamWipeObserver>,
+}
+
+impl Drop for StreamReply<'_> {
+    fn drop(&mut self) {
+        follow_response::release_output(self.bytes, |_bytes| {
+            #[cfg(test)]
+            if let Some(observe) = self.observe_wipe {
+                observe(_bytes);
+            }
+        });
+    }
 }
 
 /// One authenticated relay connection: the IO-series bootstrap, then
@@ -4194,6 +4255,8 @@ where
         flow_table,
         follow_store,
         relay_port,
+        #[cfg(test)]
+        observe_stream_wipe,
     } = shared;
     let mut rx = trace_tx.subscribe();
     // JAM-18: tell this (re)connected relay the current IO-graph
@@ -4390,19 +4453,24 @@ where
                                 // at most: inside the plan's 512 KiB / four-reply
                                 // budget, so no reply ever has to be refused as busy.
                                 // The store is locked only while encoding.
-                                let output = stream_output.get_or_insert_with(follow_response::new_output);
+                                let reply = StreamReply {
+                                    bytes: stream_output.get_or_insert_with(follow_response::new_output),
+                                    #[cfg(test)]
+                                    observe_wipe: observe_stream_wipe.as_deref(),
+                                };
                                 let encoded = {
-                                    let store = follow_store.as_ref().map(|store| store.lock().unwrap());
-                                    follow_response::encode_stream_data(store.as_deref(), &request, *relay_port, output)
+                                    let mut store = follow_store.as_ref().map(|store| store.lock().unwrap());
+                                    if let Some(store) = store.as_deref_mut() {
+                                        store.expire_replay(Instant::now());
+                                    }
+                                    follow_response::encode_stream_data(store.as_deref(), &request, *relay_port, reply.bytes)
                                 };
                                 // The variant names a bug class only; no content.
                                 if let Err(error) = encoded {
                                     eprintln!("capture-agent: stream_data reply not sent: {error:?}");
                                     continue;
                                 }
-                                let sent = write_half.write_all(output).await.is_ok();
-                                follow_response::release_output(output);
-                                if !sent {
+                                if write_half.write_all(reply.bytes).await.is_err() {
                                     break;
                                 }
                             }
@@ -6351,6 +6419,7 @@ fn feed_follow_store(
 /// that lock, so a fast replay ticks the same times at every speed.
 fn tick_follow_store(store: &Mutex<follow::FollowStore>, evicted: &flow::EvictedFlows, now_ms: u64) {
     let mut store = store.lock().unwrap();
+    store.expire_replay(Instant::now());
     for key in evicted.iter() {
         store.drop_flow(key);
     }
@@ -6484,6 +6553,7 @@ mod tcp_samples_reply_path_tests {
             flow_table: flow_table.clone(),
             follow_store: None,
             relay_port: None,
+            observe_stream_wipe: None,
         }
     }
 
@@ -6677,6 +6747,154 @@ mod tcp_samples_reply_path_tests {
         )
     }
 
+    fn observe_follow_wipe() -> (ConnectionShared, mpsc::Receiver<(usize, bool)>) {
+        let (trace_tx, _) = broadcast::channel::<String>(4);
+        let mut shared = shared(&trace_tx, &flow_table_with_samples(0));
+        shared.relay_port = Some(FOLLOW_RELAY);
+        shared.follow_store = Some(store_with_exchange());
+        let (tx, rx) = mpsc::channel();
+        shared.observe_stream_wipe = Some(Box::new(move |bytes| {
+            let _ = tx.send((bytes.len(), bytes.iter().all(|byte| *byte == 0)));
+        }));
+        (shared, rx)
+    }
+
+    fn assert_reply_wiped(wipes: &mpsc::Receiver<(usize, bool)>) -> usize {
+        let (len, zeroed) = wipes
+            .try_recv()
+            .expect("observe the reply wipe while its bytes are still allocated");
+        assert!(
+            len > 0,
+            "the observer must see a non-empty reply wiped before it is cleared"
+        );
+        assert!(zeroed, "the reply was not fully wiped");
+        assert!(
+            wipes.try_recv().is_err(),
+            "each reply is wiped once before clearing"
+        );
+        len
+    }
+
+    async fn follow_reply_started(
+        shared: ConnectionShared,
+    ) -> (BufReader<DuplexStream>, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncReadExt;
+
+        // The peer takes one byte of the reply, leaving the writer pending
+        // on a pipe too small to hold the rest of that reply.
+        let (agent_end, peer) = tokio::io::duplex(64);
+        let task = tokio::spawn(async move {
+            let (read, write) = tokio::io::split(agent_end);
+            serve_connection(BufReader::new(read), write, &shared).await;
+        });
+        let mut peer = BufReader::new(peer);
+        let mut bootstrap = String::new();
+        timeout(Duration::from_secs(5), peer.read_line(&mut bootstrap))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(bootstrap.contains("\"io_series_status\""));
+        let request = get_stream(1, FOLLOW_RELAY);
+        timeout(Duration::from_secs(5), peer.get_mut().write_all(request.as_bytes()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(5), peer.read_u8()).await.unwrap().unwrap(),
+            b'{'
+        );
+        (peer, task)
+    }
+
+    #[tokio::test]
+    async fn follow_reply_is_wiped_after_successful_write() {
+        let (shared, wipes) = observe_follow_wipe();
+        let (mut peer, task) = follow_reply_started(shared).await;
+        let mut line = String::from("{");
+        timeout(Duration::from_secs(5), peer.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&line).expect("a complete stream reply");
+        assert!(reply["found"] == true && reply["type"] == "stream_data");
+        assert!(decoded(&reply, "clientToServer").starts_with(b"GET / HTTP/1.1\r\n"));
+        assert_eq!(assert_reply_wiped(&wipes), line.len());
+        assert!(!task.is_finished(), "the idle peer must still be connected");
+        drop(peer);
+        timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn follow_reply_is_wiped_when_peer_disconnects_during_write() {
+        let (shared, wipes) = observe_follow_wipe();
+        let (peer, task) = follow_reply_started(shared).await;
+        assert!(wipes.try_recv().is_err());
+        drop(peer);
+        timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+        assert_reply_wiped(&wipes);
+    }
+
+    #[tokio::test]
+    async fn follow_reply_is_wiped_when_pending_write_is_cancelled() {
+        let (shared, wipes) = observe_follow_wipe();
+        let (_peer, task) = follow_reply_started(shared).await;
+        assert!(wipes.try_recv().is_err());
+        task.abort();
+        assert!(timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap_err()
+            .is_cancelled());
+        assert_reply_wiped(&wipes);
+    }
+
+    #[tokio::test]
+    async fn follow_reply_is_wiped_after_a_writer_error() {
+        use std::io;
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+        use tokio::io::AsyncWrite;
+
+        #[derive(Default)]
+        struct FailingWriter {
+            offered_reply_bytes: usize,
+        }
+
+        impl AsyncWrite for FailingWriter {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                bytes: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                if bytes.starts_with(b"{\"type\":\"io_series_status\"") {
+                    return Poll::Ready(Ok(bytes.len()));
+                }
+                assert!(bytes.starts_with(b"{\"type\":\"stream_data\""));
+                self.offered_reply_bytes = bytes.len();
+                Poll::Ready(Err(io::ErrorKind::Other.into()))
+            }
+
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        let (shared, wipes) = observe_follow_wipe();
+        let request = get_stream(1, FOLLOW_RELAY);
+        let mut writer = FailingWriter::default();
+        timeout(
+            Duration::from_secs(5),
+            serve_connection(request.as_bytes(), &mut writer, &shared),
+        )
+        .await
+        .unwrap();
+        assert_eq!(assert_reply_wiped(&wipes), writer.offered_reply_bytes);
+    }
+
     /// Sends `requests`, then reads until `replies` stream_data lines came.
     async fn ask(peer: DuplexStream, requests: &[String], replies_wanted: usize) -> Vec<String> {
         let (read, mut write) = tokio::io::split(peer);
@@ -6718,6 +6936,20 @@ mod tcp_samples_reply_path_tests {
         assert!(!replies[0].contains(SECRET), "the line carries the secret");
         assert!(!String::from_utf8_lossy(&c2s).contains(SECRET), "the bytes carry the secret");
         assert!(other_viewer.try_recv().is_err(), "the reply reached the broadcast channel");
+    }
+
+    #[tokio::test]
+    async fn get_stream_expires_replay_before_the_next_emitter_tick() {
+        let (trace_tx, _keep) = broadcast::channel::<String>(4);
+        let store = store_with_exchange();
+        store.lock().unwrap().finish_replay(Instant::now() - follow::REPLAY_EOF_RETENTION);
+        assert_eq!(store.lock().unwrap().flow_count(), 1);
+        let peer = connect_follow(&trace_tx, Some(Arc::clone(&store)), 64 * 1024);
+        let reply: serde_json::Value = serde_json::from_str(&ask(peer, &[get_stream(2, FOLLOW_RELAY)], 1).await[0]).unwrap();
+        assert_eq!(reply["found"], false);
+        assert!(decoded(&reply, "clientToServer").is_empty());
+        assert!(decoded(&reply, "serverToClient").is_empty());
+        assert_eq!(store.lock().unwrap().flow_count(), 0);
     }
 
     #[tokio::test]
@@ -6891,6 +7123,17 @@ mod follow_feed_tests {
         drop(guard);
         let evicted = flow::EvictedFlows { idle: vec![], capacity: vec![kb.0.clone()] };
         tick_follow_store(&store, &evicted, 2);
+        assert_eq!(store.lock().unwrap().flow_count(), 0);
+    }
+
+    #[test]
+    fn the_tick_expires_replay_with_frozen_capture_time() {
+        let store = Mutex::new(FollowStore::new(1));
+        let first = tcp(1000, false, b"abc");
+        let key = flow(&first);
+        feed_follow_store(&store, None, Some(&key), &first, 0);
+        store.lock().unwrap().finish_replay(Instant::now() - follow::REPLAY_EOF_RETENTION);
+        tick_follow_store(&store, &flow::EvictedFlows::default(), 0);
         assert_eq!(store.lock().unwrap().flow_count(), 0);
     }
 

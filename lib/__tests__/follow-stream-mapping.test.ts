@@ -142,6 +142,20 @@ describe('stream_data strictness', () => {
     expect(() => mapStreamData(edited(edit))).toThrow(/malformed stream_data/);
   });
 
+  it('enforces the decoded 32 KiB page limit when base64 lengths are equal', () => {
+    const withPageBytes = (length: number) => edited((w) => {
+      const p = page(w);
+      p.dataBase64 = Buffer.alloc(length).toString('base64');
+      p.nextOffset = p.offset + length;
+      p.storedBytes = p.nextOffset;
+      p.seenBytes = p.nextOffset;
+    });
+
+    const accepted = mapStreamData(withPageBytes(32_768)).directions.clientToServer;
+    expect(Buffer.from(accepted.dataBase64, 'base64')).toHaveLength(32_768);
+    expect(() => mapStreamData(withPageBytes(32_769))).toThrow(/malformed stream_data: clientToServer\.dataBase64/);
+  });
+
   it('rejects a gap or range before a page that starts past 0', () => {
     const page = (continued as any).directions.clientToServer;
     expect(page.offset).toBe(16);
