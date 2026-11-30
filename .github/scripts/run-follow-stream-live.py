@@ -160,7 +160,9 @@ def main():
             )
             try:
                 wait_for_next(next_process, output, args.port)
-                env["FOLLOW_TEST_RELAY_URL"] = f"http://{LOOPBACK}:{args.port}"  # NOSONAR: the Next server this script started on 127.0.0.1
+                # The Next server started above on LOOPBACK; spelled out so the
+                # URL is visibly loopback-only.
+                env["FOLLOW_TEST_RELAY_URL"] = f"http://127.0.0.1:{args.port}"
                 env["FOLLOW_TEST_TOKEN_FILE"] = str(token)
                 live_test = subprocess.Popen(
                     [str(executable), "--ignored", "--test-threads=1"],
