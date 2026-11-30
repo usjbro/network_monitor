@@ -16,7 +16,7 @@ Jira is the source of truth for status. If this file and Jira disagree, Jira win
 ## Per-issue cycle
 
 1. Fast-forward local `main` (`git fetch origin && git merge --ff-only origin/main` in the main checkout).
-2. Gate: `create-gate.sh` → `approve-gate.sh` (citing the standing instruction) → `claim-gate-delegation.sh` → `new-task.sh <slug> claude-code "<goal>" <KAN-key>` → `mark-gate-delegated.sh <key> <slug> in-session`. Move the issue to In Progress.
+2. Gate: `create-gate.sh` → `approve-gate.sh` (citing the standing instruction) → `claim-gate-delegation.sh` → `new-task.sh <slug> claude-code "<goal>" <KAN-key>` → `mark-gate-delegated.sh <key> <slug> in-session`. Move the issue to In Progress (Jira connector: `transitionJiraIssue` with `transitionId` 21 In Progress, 31 In Review, 41 Done). With Slack off, export `SLACK_BOT_TOKEN= SLACK_WEBHOOK_URL= SLACK_CHANNEL_ID=` before the scripts so they don't post.
 3. Read the issue, its links and the code. Write the failing test first and show it fails.
 4. Make the smallest correct change. Run the checks in CLAUDE.md §4 that apply.
 5. Commit, push, open the PR (body ends with the Claude Code footer). Comment the PR link on the issue; move it to In Review.
@@ -32,8 +32,8 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 
 | # | Issue | Status | Notes |
 |---|---|---|---|
-| 1 | KAN-177 cargo fmt + CI check | ⏳ | Formats all of capture-agent; touch nothing else in the same commit. |
-| 2 | KAN-182 Dependabot alerts (minimatch, postcss-selector-parser) | | Ask first if a fix means adding or bumping a dependency beyond a patch. |
+| 1 | KAN-177 cargo fmt + CI check | 🔄 #365 | Formats all of capture-agent; touch nothing else in the same commit. CodeQL re-fingerprints moved test-only alerts; James decides on dismissal. |
+| 2 | KAN-182 Dependabot alerts (minimatch, postcss-selector-parser) | ⏳ | Ask first if a fix means adding or bumping a dependency beyond a patch. |
 | 3 | KAN-290 eight unchecked fetches in `app/page.tsx` | | Added before KAN-58 (James, 2026-11-30). |
 | 4 | KAN-58 last S9383 finding (`bin/osi-inspect.js` `main()`) | ⛔ by KAN-290 | Then confirm S9383 is 0. |
 | 5 | KAN-281 shared page EventSource test helper | | Test-only. |
@@ -73,4 +73,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 
 ## Log
 
-- 2026-11-30: KAN-110 merged (#363); closeout PR #364 open and clean (CI, SonarCloud, Snyk, CodeQL), awaiting merge, then KAN-110 to Done. KAN-357 Done. Backlog links reviewed; parents set for 14 issues; KAN-284 closed as a duplicate; KAN-315 back to To Do. KAN-310/311/312 (Project-Mercury, not this project) deleted by James. James removed the KAN-221 → KAN-265 Blocks link; a Relates link replaces it.
+- 2026-11-30: KAN-110 merged (#363) and closed out (#364, merged); KAN-110 Done. KAN-177 PR #365 opened. KAN-357 Done. Backlog links reviewed; parents set for 14 issues; KAN-284 closed as a duplicate; KAN-315 back to To Do. KAN-310/311/312 (Project-Mercury, not this project) deleted by James. James removed the KAN-221 → KAN-265 Blocks link; a Relates link replaces it.
