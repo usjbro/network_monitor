@@ -111,9 +111,13 @@ function responds(url: string): Promise<boolean> {
   });
 }
 
-// `localAddrs` is the agent's REPLAY_LOCAL_ADDRS. The fixture client is
-// 192.0.2.1; listing the server too makes every conversation both-local.
-export async function openRealReplay(speed: 'fast' | 'realtime', localAddrs = '192.0.2.1'): Promise<ReplayServer> {
+// `localAddrs` is the agent's REPLAY_LOCAL_ADDRS; listing both fixture
+// addresses makes every conversation both-local. `swapEndpoints` makes
+// 198.51.100.80 the client of every conversation.
+export async function openRealReplay(
+  speed: 'fast' | 'realtime',
+  { localAddrs = '192.0.2.1', swapEndpoints = false }: { localAddrs?: string; swapEndpoints?: boolean } = {},
+): Promise<ReplayServer> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'follow-replay-'));
   const auditPayload = 'replay-audit-' + randomUUID() + '\n';
   const audit = replayOutputAudit(auditPayload);
@@ -148,7 +152,7 @@ export async function openRealReplay(speed: 'fast' | 'realtime', localAddrs = '1
     const { port } = relayReservation.address() as net.AddressInfo;
     const url = `http://${LOOPBACK}:${port}`;
     const capture = path.join(dir, 'fixture.pcap');
-    fs.writeFileSync(capture, browserPcap(auditPayload), { mode: 0o600 });
+    fs.writeFileSync(capture, browserPcap(auditPayload, swapEndpoints), { mode: 0o600 });
     const token = path.join(dir, 'token');
     const env: NodeJS.ProcessEnv = { ...process.env, AGENT_TOKEN_FILE: token };
     delete env.NETWORK_MONITOR_E2E_TOKEN_FILE;

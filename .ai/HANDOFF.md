@@ -1,11 +1,6 @@
 # KAN-110 closeout — 2026-11-30
 
-James approved the closeout in chat (2026-11-30, "all as recommended"): fix stale records, cover the both-local loopback fix in a browser, then move KAN-110 to Done. PR #363 merged as `3e0aef2` with every check passing, including the Linux capture fix (KAN-357, now Done).
-
-- New real-agent browser test: `e2e/follow-stream-real.spec.ts` "both endpoints local" replays the fixture with both endpoints in `REPLAY_LOCAL_ADDRS`. It asserts one connection row and both directions in Follow Stream. Passed locally on macOS; failed with the `flow.rs` both-local branch disabled (the reversed row `Tcp-198.51.100.80:80-192.0.2.1:51000` appeared).
-- Records corrected: `docs/feature-flags.md` (shipped, off by default, no LAN before KAN-105), the review's retention row (James's 2026-11-29 five-minute decision), a status line on the plan, `coordination/tasks/follow-stream.md` done.
-- Source disagreement resolved: the earlier handoff below names four `kan-110__follow-stream-{relay,renderer,ui,docs}` gates; only `relay` existed, still awaiting approval. It was withdrawn as superseded by #363 (`follow-stream-current` gate).
-- Out of scope, unchanged: Linux exact-fragment acceptance (excluded by James 2026-11-28); LAN enablement waits for KAN-105.
+PR #364: details in `.ai/CURRENT_TASK.md`. Checks for this change: the full real-agent replay suite (`playwright.follow-real.config.ts`) on macOS, tsc, lint, Standing Rules sync. Not rerun locally, because no agent or web source changed: Vitest, cargo test and live recapture (live recapture last passed in CI at `3e0aef2`). Next: KAN-110 to Done after merge, then the queue in `.ai/BACKLOG_RUNBOOK.md`.
 
 ---
 
