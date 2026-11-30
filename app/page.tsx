@@ -610,6 +610,13 @@ export default function TerminalApp() {
   // cache+log clear — a stale "Looking up…" or "Unavailable" badge left over
   // from before the clear would be misleading once enrichment is off and the
   // cache is gone.
+  // KAN-290: a new request clears only its own earlier failure, so opening
+  // the interface picker or starting a trace doesn't wipe an unrelated
+  // error before it has been read.
+  const clearOwnControlError = (label: string) => {
+    setControlError((prev) => (prev?.startsWith(`${label} request failed`) ? null : prev));
+  };
+
   const resetAfterClear = () => {
     setEnrichmentMode('off');
     for (const timer of lookupTimers.current.values()) clearTimeout(timer);
@@ -690,7 +697,9 @@ export default function TerminalApp() {
     lookupTimers.current.set(connectionId, timer);
 
     // KAN-290: a lookup the server never accepted can't produce a result,
-    // so it's unavailable now rather than after LOOKUP_TIMEOUT_MS.
+    // so it's unavailable now rather than after LOOKUP_TIMEOUT_MS, and the
+    // banner says the request failed rather than that no data exists.
+    clearOwnControlError('Ownership lookup');
     void (async () => {
       try {
         const res = await fetch('/api/enrichment/lookup', {
@@ -699,8 +708,9 @@ export default function TerminalApp() {
           body: JSON.stringify({ connectionId, remoteAddr }),
         });
         if (res.ok) return;
+        setControlError(`Ownership lookup request failed (HTTP ${res.status}).`);
       } catch {
-        // Not delivered; handled below like a refused request.
+        setControlError('Ownership lookup request failed.');
       }
       markUnavailable();
     })();
@@ -719,12 +729,14 @@ export default function TerminalApp() {
   // anywhere in the app (see the design spec's Explicitly out of scope
   // section and the implementation plan's Global Constraints).
   const handleTraceRoute = (connectionId: string, remoteAddr: string) => {
+    const previousHops = traceroute[connectionId];
     targetIpToConnectionId.current.set(remoteAddr, connectionId);
     setTraceroute((prev) => ({ ...prev, [connectionId]: [] }));
     setTraceInFlight((prev) => ({ ...prev, [connectionId]: true }));
-    setControlError(null);
+    clearOwnControlError('Traceroute');
     // KAN-290: a trace that never started sends no hops and no completion,
-    // so the button is re-enabled and the failure shown here.
+    // so the button is re-enabled, the last trace is put back and the
+    // failure shown here.
     void (async () => {
       try {
         const res = await fetch('/api/traceroute/start', {
@@ -737,6 +749,12 @@ export default function TerminalApp() {
       } catch {
         setControlError('Traceroute request failed.');
       }
+      setTraceroute((prev) => {
+        const next = { ...prev };
+        if (previousHops) next[connectionId] = previousHops;
+        else delete next[connectionId];
+        return next;
+      });
       setTraceInFlight((prev) => ({ ...prev, [connectionId]: false }));
     })();
   };
@@ -758,11 +776,12 @@ export default function TerminalApp() {
   };
 
   // KAN-290: posts one agent control message and shows a request that failed
-  // or was refused in the control-error banner, naming the control. The
+  // or was refused in the control-error banner, naming the control (and
+  // clearing only that control's earlier failure). The
   // agent still validates the message itself and reports its own rejections
   // as events (`capture_file_error`, ...); this covers only the request.
   const postControl = async (label: string, message: Record<string, unknown>) => {
-    setControlError(null);
+    clearOwnControlError(label);
     try {
       const res = await fetch('/api/control', {
         method: 'POST',

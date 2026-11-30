@@ -289,7 +289,45 @@ it.each(['rejected', 'non-OK'] as const)('marks a %s ownership lookup unavailabl
   expect(fetch).toHaveBeenLastCalledWith('/api/enrichment/lookup', expect.anything());
   expect(screen.getByText(/Unavailable — no ownership data/)).toBeInTheDocument();
   expect(screen.queryByText('Looking up…')).not.toBeInTheDocument();
+  // The row alone would read as "no ownership data exists"; the banner says
+  // the request itself failed.
+  expect(screen.getByText(failure === 'non-OK' ? 'Ownership lookup request failed (HTTP 503).' : 'Ownership lookup request failed.')).toBeInTheDocument();
   expect(document.body).not.toHaveTextContent('PRIVATE_EXCEPTION_DETAIL');
+});
+
+// Review of #367: opening the interface picker or starting a trace must not
+// wipe an unrelated failure before the user has read it.
+it.each([
+  ['the interface list', async () => { await runCommand('iface list'); }],
+  ['a trace', async () => {
+    fireEvent.click(screen.getByTestId('tab-connections'));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Trace Route/ })); });
+  }],
+])('keeps an unrelated failure on screen while requesting %s', async (_name, other) => {
+  render(<TerminalApp />);
+  showConnection();
+  vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 400 } as Response);
+  await runCommand('filter port 53');
+  expect(screen.getByText('Capture filter request failed (HTTP 400).')).toBeInTheDocument();
+  await other();
+  expect(screen.getByText('Capture filter request failed (HTTP 400).')).toBeInTheDocument();
+});
+
+it('keeps the last trace when a retry fails to start', async () => {
+  render(<TerminalApp />);
+  showConnection();
+  fireEvent.click(screen.getByTestId('tab-connections'));
+  const trace = screen.getByRole('button', { name: /Trace Route/ });
+  await act(async () => { fireEvent.click(trace); });
+  for (const hop of [
+    { targetIp: '93.184.216.34', hopNumber: 1, hopIp: '10.9.8.7', rttMs: 1.5 },
+    { targetIp: '93.184.216.34', hopNumber: 2, hopIp: '93.184.216.34', rttMs: 9.5 },
+  ]) act(() => FakeEventSource.instance.onmessage!({ data: JSON.stringify({ type: 'traceroute_hop', hop }) } as MessageEvent));
+  expect(screen.getByText('10.9.8.7')).toBeInTheDocument();
+  vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 503 } as Response);
+  await act(async () => { fireEvent.click(trace); });
+  expect(screen.getByText('Traceroute request failed (HTTP 503).')).toBeInTheDocument();
+  expect(screen.getByText('10.9.8.7')).toBeInTheDocument();
 });
 
 it('keeps an accepted ownership lookup pending until its result or timeout', async () => {
