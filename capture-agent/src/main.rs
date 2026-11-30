@@ -24,6 +24,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -1621,19 +1622,42 @@ enum SourceFrame {
     ReplayError(String),
 }
 
+/// How long a live read waits for a packet before returning `Timeout`, so
+/// the capture loop can apply queued control changes on a quiet capture.
+const LIVE_READ_WAIT_MS: libc::c_int = 1000;
+
+/// Waits up to `timeout_ms` for `fd` to become readable. An error or a
+/// signal counts as a wake-up: the caller just reads again.
+fn wait_readable(fd: std::os::fd::RawFd, timeout_ms: libc::c_int) {
+    let mut pollfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: `pollfd` is one valid, initialised entry that outlives the call.
+    unsafe { libc::poll(&mut pollfd, 1, timeout_ms) };
+}
+
 impl PacketSource {
     fn next_frame(&mut self) -> SourceFrame {
         match self {
-            PacketSource::Live(cap) => match cap.next_packet() {
-                Ok(packet) => SourceFrame::Bytes {
-                    data: packet.data.to_vec(),
-                    original_len: packet.header.len,
-                    link_type: None,
-                    timestamp: std::time::SystemTime::now(), // live mode's existing behavior — unchanged
-                },
-                Err(pcap::Error::TimeoutExpired) => SourceFrame::Timeout,
-                Err(_) => SourceFrame::Eof, // a live device closing is treated the same as replay EOF — both mean "no more frames"
-            },
+            // Live handles are non-blocking. On Linux, libpcap's read timeout
+            // does not expire while no packet arrives, so a blocking read left
+            // queued filter, snap length and interface changes waiting for
+            // traffic that might never match. Wait on the descriptor instead.
+            PacketSource::Live(cap) => {
+                let mut read = cap.next_packet();
+                if matches!(read, Err(pcap::Error::TimeoutExpired)) {
+                    wait_readable(cap.as_raw_fd(), LIVE_READ_WAIT_MS);
+                    read = cap.next_packet();
+                }
+                match read {
+                    Ok(packet) => SourceFrame::Bytes {
+                        data: packet.data.to_vec(),
+                        original_len: packet.header.len,
+                        link_type: None,
+                        timestamp: std::time::SystemTime::now(), // live mode's existing behavior — unchanged
+                    },
+                    Err(pcap::Error::TimeoutExpired) => SourceFrame::Timeout,
+                    Err(_) => SourceFrame::Eof, // a live device closing is treated the same as replay EOF — both mean "no more frames"
+                }
+            }
             PacketSource::ReplayPcapng(reader) => match reader.next_packet() {
                 Ok(Some(packet)) => SourceFrame::Bytes {
                     data: packet.data,
@@ -1972,6 +1996,7 @@ fn resolve_packet_source() -> ResolvedPacketSource {
                 // it arrives instead.
                 .immediate_mode(true)
                 .open()
+                .and_then(pcap::Capture::setnonblock)
         })
         .unwrap_or_else(|e| {
             panic!("capture-agent: failed to open capture device {interface_name}: {e}")
@@ -2269,6 +2294,7 @@ fn apply_capture_config_request(
                     .timeout(1000)
                     .immediate_mode(true)
                     .open()
+                    .and_then(pcap::Capture::setnonblock)
             });
             let mut new_cap = match reopened {
                 Ok(new_cap) => new_cap,
@@ -2413,6 +2439,7 @@ fn apply_interface_switch_request(
             .timeout(1000)
             .immediate_mode(true)
             .open()
+            .and_then(pcap::Capture::setnonblock)
     });
     let new_cap = match reopened {
         Ok(c) => c,
