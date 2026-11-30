@@ -440,6 +440,8 @@ describe('ambiguous agent envelopes', () => {
       '{"type":"agent_status","type":"stream_data","type":"agent_status"}',
       '{"type":"stream_data","t\\u0079pe":"agent_status"}',
       '{ "marker":1,"type":"stream_data","type":"agent_status"}',
+      // An escaped quote then a bracket inside a value must not hide the second tag.
+      '{"note":"\\"[","type":"stream_data","type":"agent_status"}',
     ]) feed(line + '\n');
     const legitimate = { type: 'agent_status', nested: [{ type: 'sample', text: 'a "type" marker' }] };
     feed(JSON.stringify(legitimate) + '\n');

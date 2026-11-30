@@ -52,19 +52,19 @@ export const REPLY_HEAD_BYTES = 512;
 function memberValueEnd(head: string, start: number): number {
   const quoted = /"(?:[^"\\]|\\[\s\S])*"/y;
   let depth = 0;
-  for (let index = start; index < head.length; index++) {
+  let index = start;
+  while (index < head.length) {
     const char = head[index];
     if (char === '"') {
       quoted.lastIndex = index;
       if (!quoted.test(head)) break;
-      index = quoted.lastIndex - 1;
-    } else if (depth === 0 && (char === ',' || char === '}')) {
-      return index;
-    } else if (char === '{' || char === '[') {
-      depth++;
-    } else if (char === '}' || char === ']') {
-      depth--;
+      index = quoted.lastIndex;
+      continue;
     }
+    if (depth === 0 && (char === ',' || char === '}')) return index;
+    if (char === '{' || char === '[') depth++;
+    else if (char === '}' || char === ']') depth--;
+    index++;
   }
   return head.length;
 }

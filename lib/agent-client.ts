@@ -32,28 +32,36 @@ function hasDuplicateType(bytes: Buffer, compactType: string | undefined): boole
   if (compactType && bytes.indexOf('"type"', 2) < 0 && !bytes.includes(92)) return false;
   let depth = 0;
   let seen = false;
-  for (let i = 0; i < bytes.length; i++) {
+  let i = 0;
+  while (i < bytes.length) {
     const byte = bytes[i];
+    i++;
     if (byte === 123 || byte === 91) { depth++; continue; }
     if (byte === 125 || byte === 93) { depth--; continue; }
     if (byte !== 34) continue;
-    const start = ++i;
-    for (; i < bytes.length; i++) {
-      if (bytes[i] === 92) { i++; continue; }
-      if (bytes[i] === 34) break;
-    }
+    const start = i;
+    const end = jsonStringEnd(bytes, start);
+    i = end + 1;
     // Four letters, each at most six bytes as a JSON Unicode escape.
-    if (depth !== 1 || i - start < 4 || i - start > 24) continue;
-    let next = i + 1;
+    if (depth !== 1 || end - start < 4 || end - start > 24) continue;
+    let next = end + 1;
     while ([9, 10, 13, 32].includes(bytes[next])) next++;
     if (bytes[next] !== 58) continue;
-    const key = bytes.toString('latin1', start, i).replace(/\\u([\da-fA-F]{4})/g,
-      (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+    const key = bytes.toString('latin1', start, end).replace(/\\u([\da-fA-F]{4})/g,
+      (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
     if (key !== 'type') continue;
     if (seen) return true;
     seen = true;
   }
   return false;
+}
+
+/** Index of the quote that closes a JSON string whose body starts at
+ * `start`, skipping escapes; past the end when the string is unterminated. */
+function jsonStringEnd(bytes: Buffer, start: number): number {
+  let i = start;
+  while (i < bytes.length && bytes[i] !== 34) i += bytes[i] === 92 ? 2 : 1;
+  return i;
 }
 
 export class AgentClient extends EventEmitter {
