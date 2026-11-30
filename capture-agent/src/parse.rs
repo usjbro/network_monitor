@@ -214,14 +214,14 @@ pub enum ParseFailure {
 /// unknown EtherTypes are unsupported, not proof their payload is valid.
 /// The Option-returning API above remains available to existing consumers
 /// while the fuzz target exercises this classified path for every link type.
-pub fn parse_packet_result(
-    data: &[u8],
-    link_type: LinkType,
-) -> Result<ParsedPacket, ParseFailure> {
+pub fn parse_packet_result(data: &[u8], link_type: LinkType) -> Result<ParsedPacket, ParseFailure> {
     match link_type {
         LinkType::Ethernet => {
             let sliced = SlicedPacket::from_ethernet(data).map_err(|_| ParseFailure::Malformed)?;
-            if !matches!(sliced.net, Some(NetSlice::Ipv4(_)) | Some(NetSlice::Ipv6(_))) {
+            if !matches!(
+                sliced.net,
+                Some(NetSlice::Ipv4(_)) | Some(NetSlice::Ipv6(_))
+            ) {
                 // Opaque MACsec can conceal IP traffic. A decodable SecTag
                 // without an inspectable next protocol is still a decode
                 // failure for this agent, not evidence of unsupported non-IP.
@@ -303,9 +303,10 @@ pub fn parse_packet_result(
                 return Err(ParseFailure::UnsupportedNonIp);
             }
             let (src_mac, dst_mac) = match &sliced.link {
-                Some(etherparse::LinkSlice::Ethernet2(eth)) => {
-                    (mac_to_string(eth.source()), mac_to_string(eth.destination()))
-                }
+                Some(etherparse::LinkSlice::Ethernet2(eth)) => (
+                    mac_to_string(eth.source()),
+                    mac_to_string(eth.destination()),
+                ),
                 _ => return Err(ParseFailure::Malformed),
             };
             // The outermost 802.1Q tag, if this frame is VLAN-tagged —
@@ -321,10 +322,18 @@ pub fn parse_packet_result(
                 .ok_or(ParseFailure::Malformed)
         }
         LinkType::NullLoopback => {
-            let ip_data = data.get(NULL_LOOPBACK_HEADER_LEN..).ok_or(ParseFailure::Malformed)?;
+            let ip_data = data
+                .get(NULL_LOOPBACK_HEADER_LEN..)
+                .ok_or(ParseFailure::Malformed)?;
             let sliced = SlicedPacket::from_ip(ip_data).map_err(|_| ParseFailure::Malformed)?;
-            build_parsed_packet(&sliced, NO_MAC.to_string(), NO_MAC.to_string(), None, ip_data)
-                .ok_or(ParseFailure::Malformed)
+            build_parsed_packet(
+                &sliced,
+                NO_MAC.to_string(),
+                NO_MAC.to_string(),
+                None,
+                ip_data,
+            )
+            .ok_or(ParseFailure::Malformed)
         }
         LinkType::Raw => {
             let sliced = SlicedPacket::from_ip(data).map_err(|_| ParseFailure::Malformed)?;
@@ -344,102 +353,129 @@ fn build_parsed_packet(
     vlan_tag: Option<String>,
     frame_data: &[u8],
 ) -> Option<ParsedPacket> {
-    let (src_ip, dst_ip, ttl, ip_version, ip_checksum, ip_header_len, ip_declared_payload_len, ip_fragment) =
-        match &sliced.net {
-            Some(NetSlice::Ipv4(ipv4)) => {
-                let header = ipv4.header();
-                let auth_len = ipv4.extensions().auth.map_or(0, |auth| auth.slice().len());
-                let ip_header_len = (header.slice().len() + auth_len) as u32;
-                // The header's own declared payload length. `saturating_sub`
-                // because `total_len` is attacker-controlled and can be
-                // smaller than the header it precedes.
-                let declared_payload_len = (header.total_len() as u32).saturating_sub(ip_header_len);
-                let offset_bytes = header.fragments_offset().value() as u32 * 8;
-                let is_fragment = header.more_fragments() || offset_bytes != 0;
-                // An authentication extension header sits between the IPv4
-                // header slice and the fragment payload, so rebuilding a
-                // datagram from `header` + rejoined payload would silently
-                // drop it. Fragmented-plus-AH is vanishingly rare; skipping
-                // reassembly for it is an explicit, narrow refusal rather
-                // than an unnoticed corruption.
-                let fragment = if is_fragment && auth_len == 0 {
-                    Some(Ipv4Fragment {
-                        identification: header.identification(),
-                        offset_bytes,
-                        more_fragments: header.more_fragments(),
-                        protocol: header.protocol().0,
-                        header: header.slice().to_vec(),
-                        payload: ipv4.payload().payload.to_vec(),
-                    })
-                } else {
-                    None
-                };
-                (
-                    header.source_addr().to_string(),
-                    header.destination_addr().to_string(),
-                    header.ttl(),
-                    4u8,
-                    Some(header.header_checksum()),
-                    ip_header_len,
-                    declared_payload_len,
-                    fragment,
-                )
-            }
-            Some(NetSlice::Ipv6(ipv6)) => {
-                let exts_len = ipv6.extensions().slice().len() as u32;
-                (
-                    ipv6.header().source_addr().to_string(),
-                    ipv6.header().destination_addr().to_string(),
-                    ipv6.header().hop_limit(),
-                    6u8,
-                    None,
-                    ipv6.header().slice().len() as u32 + exts_len,
-                    // IPv6's payload_length counts everything after the
-                    // fixed 40-byte header, extension headers included, so
-                    // the transport-and-beyond length is that minus them.
-                    (ipv6.header().payload_length() as u32).saturating_sub(exts_len),
-                    // IPv6 fragment extension headers are out of JAM-16's
-                    // stated scope (IPv4 fragments and TCP segments only).
-                    None,
-                )
-            }
-            None => return None,
-            _ => return None,
-        };
-
-    let (protocol, src_port, dst_port, tcp_flags, seq, payload, transport_header_len) = match &sliced.transport {
-        Some(TransportSlice::Tcp(tcp)) => (
-            TransportProtocol::Tcp,
-            Some(tcp.source_port()),
-            Some(tcp.destination_port()),
-            Some(TcpFlags {
-                syn: tcp.syn(),
-                ack: tcp.ack(),
-                fin: tcp.fin(),
-                rst: tcp.rst(),
-                window_size: tcp.window_size(),
-                ack_number: tcp.acknowledgment_number(),
-                psh: tcp.psh(),
-                window_scale: if tcp.syn() { tcp_window_scale_option(tcp.options()) } else { None },
-            }),
-            Some(tcp.sequence_number()),
-            tcp.payload().to_vec(),
-            tcp.header_slice().len() as u32,
-        ),
-        Some(TransportSlice::Udp(udp)) => (
-            TransportProtocol::Udp,
-            Some(udp.source_port()),
-            Some(udp.destination_port()),
-            None,
-            None,
-            udp.payload().to_vec(),
-            udp.header_slice().len() as u32,
-        ),
-        Some(TransportSlice::Icmpv4(_)) | Some(TransportSlice::Icmpv6(_)) => {
-            (TransportProtocol::Icmp, None, None, None, None, Vec::new(), 0)
+    let (
+        src_ip,
+        dst_ip,
+        ttl,
+        ip_version,
+        ip_checksum,
+        ip_header_len,
+        ip_declared_payload_len,
+        ip_fragment,
+    ) = match &sliced.net {
+        Some(NetSlice::Ipv4(ipv4)) => {
+            let header = ipv4.header();
+            let auth_len = ipv4.extensions().auth.map_or(0, |auth| auth.slice().len());
+            let ip_header_len = (header.slice().len() + auth_len) as u32;
+            // The header's own declared payload length. `saturating_sub`
+            // because `total_len` is attacker-controlled and can be
+            // smaller than the header it precedes.
+            let declared_payload_len = (header.total_len() as u32).saturating_sub(ip_header_len);
+            let offset_bytes = header.fragments_offset().value() as u32 * 8;
+            let is_fragment = header.more_fragments() || offset_bytes != 0;
+            // An authentication extension header sits between the IPv4
+            // header slice and the fragment payload, so rebuilding a
+            // datagram from `header` + rejoined payload would silently
+            // drop it. Fragmented-plus-AH is vanishingly rare; skipping
+            // reassembly for it is an explicit, narrow refusal rather
+            // than an unnoticed corruption.
+            let fragment = if is_fragment && auth_len == 0 {
+                Some(Ipv4Fragment {
+                    identification: header.identification(),
+                    offset_bytes,
+                    more_fragments: header.more_fragments(),
+                    protocol: header.protocol().0,
+                    header: header.slice().to_vec(),
+                    payload: ipv4.payload().payload.to_vec(),
+                })
+            } else {
+                None
+            };
+            (
+                header.source_addr().to_string(),
+                header.destination_addr().to_string(),
+                header.ttl(),
+                4u8,
+                Some(header.header_checksum()),
+                ip_header_len,
+                declared_payload_len,
+                fragment,
+            )
         }
-        None => (TransportProtocol::Other, None, None, None, None, Vec::new(), 0),
+        Some(NetSlice::Ipv6(ipv6)) => {
+            let exts_len = ipv6.extensions().slice().len() as u32;
+            (
+                ipv6.header().source_addr().to_string(),
+                ipv6.header().destination_addr().to_string(),
+                ipv6.header().hop_limit(),
+                6u8,
+                None,
+                ipv6.header().slice().len() as u32 + exts_len,
+                // IPv6's payload_length counts everything after the
+                // fixed 40-byte header, extension headers included, so
+                // the transport-and-beyond length is that minus them.
+                (ipv6.header().payload_length() as u32).saturating_sub(exts_len),
+                // IPv6 fragment extension headers are out of JAM-16's
+                // stated scope (IPv4 fragments and TCP segments only).
+                None,
+            )
+        }
+        None => return None,
+        _ => return None,
     };
+
+    let (protocol, src_port, dst_port, tcp_flags, seq, payload, transport_header_len) =
+        match &sliced.transport {
+            Some(TransportSlice::Tcp(tcp)) => (
+                TransportProtocol::Tcp,
+                Some(tcp.source_port()),
+                Some(tcp.destination_port()),
+                Some(TcpFlags {
+                    syn: tcp.syn(),
+                    ack: tcp.ack(),
+                    fin: tcp.fin(),
+                    rst: tcp.rst(),
+                    window_size: tcp.window_size(),
+                    ack_number: tcp.acknowledgment_number(),
+                    psh: tcp.psh(),
+                    window_scale: if tcp.syn() {
+                        tcp_window_scale_option(tcp.options())
+                    } else {
+                        None
+                    },
+                }),
+                Some(tcp.sequence_number()),
+                tcp.payload().to_vec(),
+                tcp.header_slice().len() as u32,
+            ),
+            Some(TransportSlice::Udp(udp)) => (
+                TransportProtocol::Udp,
+                Some(udp.source_port()),
+                Some(udp.destination_port()),
+                None,
+                None,
+                udp.payload().to_vec(),
+                udp.header_slice().len() as u32,
+            ),
+            Some(TransportSlice::Icmpv4(_)) | Some(TransportSlice::Icmpv6(_)) => (
+                TransportProtocol::Icmp,
+                None,
+                None,
+                None,
+                None,
+                Vec::new(),
+                0,
+            ),
+            None => (
+                TransportProtocol::Other,
+                None,
+                None,
+                None,
+                None,
+                Vec::new(),
+                0,
+            ),
+        };
 
     let header_bytes = frame_data[..frame_data.len() - payload.len()].to_vec();
 
@@ -601,8 +637,14 @@ mod tests {
         // `fragment_offset` is set), so this must land in the `Other`/no-port
         // arm rather than being misread as UDP with garbage ports.
         let payload = b"raw-fragment-bytes-not-a-udp-header";
-        let mut ip = Ipv4Header::new(payload.len() as u16, 64, IpNumber::UDP, [192, 168, 1, 10], [93, 184, 216, 34])
-            .unwrap();
+        let mut ip = Ipv4Header::new(
+            payload.len() as u16,
+            64,
+            IpNumber::UDP,
+            [192, 168, 1, 10],
+            [93, 184, 216, 34],
+        )
+        .unwrap();
         ip.more_fragments = true;
         ip.fragment_offset = IpFragOffset::try_new(185).unwrap();
         ip.header_checksum = ip.calc_header_checksum();
@@ -632,8 +674,14 @@ mod tests {
         // fields reassembly keys on. Offset 185 counts 8-byte units, so it
         // must be reported as 1480 bytes, not 185.
         let payload = b"raw-fragment-bytes-not-a-udp-header";
-        let mut ip =
-            Ipv4Header::new(payload.len() as u16, 64, IpNumber::UDP, [192, 168, 1, 10], [93, 184, 216, 34]).unwrap();
+        let mut ip = Ipv4Header::new(
+            payload.len() as u16,
+            64,
+            IpNumber::UDP,
+            [192, 168, 1, 10],
+            [93, 184, 216, 34],
+        )
+        .unwrap();
         ip.identification = 0xbeef;
         ip.more_fragments = false;
         ip.fragment_offset = IpFragOffset::try_new(185).unwrap();
@@ -644,7 +692,9 @@ mod tests {
         data.extend_from_slice(payload);
 
         let parsed = parse_packet(&data, LinkType::Raw).expect("a fragment must still parse");
-        let fragment = parsed.ip_fragment.expect("a nonzero fragment offset makes this a fragment");
+        let fragment = parsed
+            .ip_fragment
+            .expect("a nonzero fragment offset makes this a fragment");
         assert_eq!(fragment.identification, 0xbeef);
         assert_eq!(fragment.offset_bytes, 185 * 8);
         assert!(!fragment.more_fragments, "this is the last fragment");
@@ -656,7 +706,14 @@ mod tests {
     #[test]
     fn a_first_fragment_with_more_fragments_set_is_a_fragment_even_at_offset_zero() {
         let payload = [0x41u8; 64];
-        let mut ip = Ipv4Header::new(payload.len() as u16, 64, IpNumber::TCP, [10, 0, 0, 1], [10, 0, 0, 2]).unwrap();
+        let mut ip = Ipv4Header::new(
+            payload.len() as u16,
+            64,
+            IpNumber::TCP,
+            [10, 0, 0, 1],
+            [10, 0, 0, 2],
+        )
+        .unwrap();
         ip.identification = 7;
         ip.more_fragments = true;
         ip.header_checksum = ip.calc_header_checksum();
@@ -706,7 +763,14 @@ mod tests {
     #[test]
     fn declared_payload_length_for_a_fragment_covers_its_own_fragment_bytes() {
         let payload = [0x41u8; 128];
-        let mut ip = Ipv4Header::new(payload.len() as u16, 64, IpNumber::TCP, [10, 0, 0, 1], [10, 0, 0, 2]).unwrap();
+        let mut ip = Ipv4Header::new(
+            payload.len() as u16,
+            64,
+            IpNumber::TCP,
+            [10, 0, 0, 1],
+            [10, 0, 0, 2],
+        )
+        .unwrap();
         ip.more_fragments = true;
         ip.header_checksum = ip.calc_header_checksum();
         let mut data = Vec::new();
@@ -756,7 +820,14 @@ mod tests {
         tcp.syn = syn;
         tcp.ack = !syn;
         tcp.set_options_raw(options).unwrap();
-        let mut ip = Ipv4Header::new(tcp.header_len() as u16, 64, IpNumber::TCP, [192, 168, 1, 10], [93, 184, 216, 34]).unwrap();
+        let mut ip = Ipv4Header::new(
+            tcp.header_len() as u16,
+            64,
+            IpNumber::TCP,
+            [192, 168, 1, 10],
+            [93, 184, 216, 34],
+        )
+        .unwrap();
         ip.header_checksum = ip.calc_header_checksum();
         tcp.checksum = tcp.calc_checksum_ipv4(&ip, &[]).unwrap();
         let mut data = Vec::new();
@@ -766,7 +837,8 @@ mod tests {
     }
 
     fn window_scale_on_the_wire(options: &[u8]) -> Option<u8> {
-        let parsed = parse_packet(&tcp_with_raw_options(options, true), LinkType::Raw).expect("parses");
+        let parsed =
+            parse_packet(&tcp_with_raw_options(options, true), LinkType::Raw).expect("parses");
         assert_eq!(parsed.transport_header_len as usize, 20 + options.len());
         parsed.tcp_flags.unwrap().window_scale
     }
@@ -794,7 +866,8 @@ mod tests {
 
     #[test]
     fn window_scale_comes_only_from_syn_segments() {
-        let parsed = parse_packet(&tcp_with_raw_options(&[1, 3, 3, 7], false), LinkType::Raw).unwrap();
+        let parsed =
+            parse_packet(&tcp_with_raw_options(&[1, 3, 3, 7], false), LinkType::Raw).unwrap();
         let flags = parsed.tcp_flags.unwrap();
         assert!(!flags.syn);
         assert_eq!(flags.window_scale, None);
@@ -804,8 +877,20 @@ mod tests {
     fn no_options_means_no_window_scale() {
         assert_eq!(tcp_window_scale_option(&[]), None);
         let mut data = Vec::new();
-        PacketBuilder::ethernet2([0; 6], [1; 6]).ipv4([192, 168, 1, 10], [93, 184, 216, 34], 64).tcp(51000, 443, 1, 65535).syn().write(&mut data, &[]).unwrap();
-        assert_eq!(parse_packet(&data, LinkType::Ethernet).unwrap().tcp_flags.unwrap().window_scale, None);
+        PacketBuilder::ethernet2([0; 6], [1; 6])
+            .ipv4([192, 168, 1, 10], [93, 184, 216, 34], 64)
+            .tcp(51000, 443, 1, 65535)
+            .syn()
+            .write(&mut data, &[])
+            .unwrap();
+        assert_eq!(
+            parse_packet(&data, LinkType::Ethernet)
+                .unwrap()
+                .tcp_flags
+                .unwrap()
+                .window_scale,
+            None
+        );
     }
 
     #[test]
@@ -816,22 +901,54 @@ mod tests {
 
     #[test]
     fn length_zero_and_length_one_options_are_rejected_without_looping() {
-        assert_eq!(window_scale_on_the_wire(&[8, 0, 1, 1, 3, 3, 7, 1]), None, "length 0");
-        assert_eq!(window_scale_on_the_wire(&[8, 1, 1, 1, 3, 3, 7, 1]), None, "length 1");
+        assert_eq!(
+            window_scale_on_the_wire(&[8, 0, 1, 1, 3, 3, 7, 1]),
+            None,
+            "length 0"
+        );
+        assert_eq!(
+            window_scale_on_the_wire(&[8, 1, 1, 1, 3, 3, 7, 1]),
+            None,
+            "length 1"
+        );
     }
 
     #[test]
     fn an_option_running_past_the_header_is_rejected() {
-        assert_eq!(window_scale_on_the_wire(&[1, 1, 3, 3]), None, "window scale cut short");
-        assert_eq!(window_scale_on_the_wire(&[1, 1, 1, 3]), None, "no room for the length byte");
-        assert_eq!(window_scale_on_the_wire(&[3, 3, 7, 1, 8, 10, 0, 0]), None, "a later option overruns");
-        assert_eq!(tcp_window_scale_option(&[3, 3]), None, "truncated mid-option");
+        assert_eq!(
+            window_scale_on_the_wire(&[1, 1, 3, 3]),
+            None,
+            "window scale cut short"
+        );
+        assert_eq!(
+            window_scale_on_the_wire(&[1, 1, 1, 3]),
+            None,
+            "no room for the length byte"
+        );
+        assert_eq!(
+            window_scale_on_the_wire(&[3, 3, 7, 1, 8, 10, 0, 0]),
+            None,
+            "a later option overruns"
+        );
+        assert_eq!(
+            tcp_window_scale_option(&[3, 3]),
+            None,
+            "truncated mid-option"
+        );
     }
 
     #[test]
     fn end_of_option_list_stops_the_walk() {
-        assert_eq!(window_scale_on_the_wire(&[3, 3, 7, 0, 8, 0, 0, 0]), Some(7), "bytes after EOL are padding");
-        assert_eq!(window_scale_on_the_wire(&[0, 3, 3, 7]), None, "the option after EOL is not read");
+        assert_eq!(
+            window_scale_on_the_wire(&[3, 3, 7, 0, 8, 0, 0, 0]),
+            Some(7),
+            "bytes after EOL are padding"
+        );
+        assert_eq!(
+            window_scale_on_the_wire(&[0, 3, 3, 7]),
+            None,
+            "the option after EOL is not read"
+        );
     }
 
     #[test]
@@ -848,14 +965,32 @@ mod tests {
             .write(&mut data, &[])
             .unwrap();
         data.extend_from_slice(&[3, 3, 9, 0xaa, 0xaa, 0xaa]);
-        assert_eq!(parse_packet(&data, LinkType::Ethernet).unwrap().tcp_flags.unwrap().window_scale, Some(5));
+        assert_eq!(
+            parse_packet(&data, LinkType::Ethernet)
+                .unwrap()
+                .tcp_flags
+                .unwrap()
+                .window_scale,
+            Some(5)
+        );
     }
 
     #[test]
     fn psh_is_parsed() {
         let mut data = Vec::new();
-        PacketBuilder::ethernet2([0; 6], [1; 6]).ipv4([192, 168, 1, 10], [93, 184, 216, 34], 64).tcp(51000, 443, 1, 65535).psh().write(&mut data, b"x").unwrap();
-        assert!(parse_packet(&data, LinkType::Ethernet).unwrap().tcp_flags.unwrap().psh);
+        PacketBuilder::ethernet2([0; 6], [1; 6])
+            .ipv4([192, 168, 1, 10], [93, 184, 216, 34], 64)
+            .tcp(51000, 443, 1, 65535)
+            .psh()
+            .write(&mut data, b"x")
+            .unwrap();
+        assert!(
+            parse_packet(&data, LinkType::Ethernet)
+                .unwrap()
+                .tcp_flags
+                .unwrap()
+                .psh
+        );
     }
 
     #[test]
@@ -939,7 +1074,9 @@ mod tests {
         // that also carried the 4-byte AF prefix — that prefix is not a
         // protocol header and must never show up in a byte-highlighting pane.
         assert_eq!(parsed.header_bytes.len(), ip_packet.len() - payload.len());
-        assert_eq!(parsed.header_bytes, &ip_packet[..ip_packet.len() - payload.len()]);
+        assert_eq!(
+            parsed.header_bytes,
+            &ip_packet[..ip_packet.len() - payload.len()]
+        );
     }
 }
-

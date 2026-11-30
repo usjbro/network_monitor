@@ -48,7 +48,9 @@ fn dns_payload(id: u16, response: bool) -> Vec<u8> {
     bytes.extend(1u16.to_be_bytes());
     bytes.extend(0u16.to_be_bytes());
     bytes.extend(0u32.to_be_bytes());
-    bytes.extend([4, b't', b'e', b's', b't', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0]);
+    bytes.extend([
+        4, b't', b'e', b's', b't', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0,
+    ]);
     bytes.extend(1u16.to_be_bytes());
     bytes.extend(1u16.to_be_bytes());
     bytes
@@ -107,9 +109,15 @@ impl Run {
         let mut out: BTreeMap<String, (u64, Vec<[u64; 3]>)> = BTreeMap::new();
         for msg in &self.buckets {
             for s in msg["series"].as_array().unwrap() {
-                let e = out.entry(s["id"].as_str().unwrap().to_string()).or_default();
+                let e = out
+                    .entry(s["id"].as_str().unwrap().to_string())
+                    .or_default();
                 for b in s["buckets"].as_array().unwrap() {
-                    let b = [b[0].as_u64().unwrap(), b[1].as_u64().unwrap(), b[2].as_u64().unwrap()];
+                    let b = [
+                        b[0].as_u64().unwrap(),
+                        b[1].as_u64().unwrap(),
+                        b[2].as_u64().unwrap(),
+                    ];
                     e.0 += b[1];
                     e.1.push(b);
                 }
@@ -121,7 +129,13 @@ impl Run {
     fn not_observed_reasons(&self) -> Vec<String> {
         self.buckets
             .iter()
-            .flat_map(|m| m["notObserved"].as_array().unwrap().iter().map(|n| n["reason"].as_str().unwrap().to_string()))
+            .flat_map(|m| {
+                m["notObserved"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|n| n["reason"].as_str().unwrap().to_string())
+            })
             .collect()
     }
 }
@@ -172,9 +186,15 @@ fn replay(path: &PathBuf, speed: &str, series: Value) -> Run {
         }
     };
     let mut reader = auth.authenticate(stream);
-    reader.get_mut().set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    reader
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
 
-    let mut run = Run { statuses: Vec::new(), buckets: Vec::new() };
+    let mut run = Run {
+        statuses: Vec::new(),
+        buckets: Vec::new(),
+    };
     let mut sent = false;
     let mut finished_at: Option<Instant> = None;
     let overall = Instant::now() + Duration::from_secs(60);
@@ -192,10 +212,19 @@ fn replay(path: &PathBuf, speed: &str, series: Value) -> Run {
         match reader.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) => {}
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue
+            }
             Err(e) => panic!("read failed: {e}"),
         }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
         match v["type"].as_str() {
             Some("io_series_status") => {
                 if !sent {
@@ -250,7 +279,10 @@ fn counts_are_complete_above_the_packet_event_rate() {
     let totals = run.totals();
     assert_eq!(totals["all"].0, 3_000, "every frame counted, not ~100/s");
     assert_eq!(totals["dns"].0, 300);
-    assert_eq!(totals["rt"].0, fixture.responses, "transaction fields are series inputs");
+    assert_eq!(
+        totals["rt"].0, fixture.responses,
+        "transaction fields are series inputs"
+    );
     assert_eq!(totals.get("none").map(|t| t.0).unwrap_or(0), 0);
 
     // Bytes are on-wire lengths, buckets are 100 ms wide and in order, and
@@ -261,10 +293,15 @@ fn counts_are_complete_above_the_packet_event_rate() {
     for pair in run.buckets.windows(2) {
         assert_eq!(pair[0]["coveredToMs"], pair[1]["coveredFromMs"]);
     }
-    let first = run.buckets.first().unwrap()["coveredFromMs"].as_u64().unwrap();
+    let first = run.buckets.first().unwrap()["coveredFromMs"]
+        .as_u64()
+        .unwrap();
     let last = run.buckets.last().unwrap()["coveredToMs"].as_u64().unwrap();
     assert_eq!((first, last), (T0_US / 1_000, T0_US / 1_000 + 3_000));
-    assert!(run.buckets.iter().all(|m| m["revision"] == 1 && m["bucketMs"] == 100));
+    assert!(run
+        .buckets
+        .iter()
+        .all(|m| m["revision"] == 1 && m["bucketMs"] == 100));
 }
 
 #[test]
@@ -293,7 +330,12 @@ fn a_truncated_file_reports_replay_error_after_what_it_counted() {
     let file = write_temp("truncated", &bytes);
     let run = replay(&file.0, "fast", standard_series());
     assert_eq!(run.totals()["all"].0, 499);
-    assert!(run.not_observed_reasons().contains(&"replay_error".to_string()), "{:?}", run.not_observed_reasons());
+    assert!(
+        run.not_observed_reasons()
+            .contains(&"replay_error".to_string()),
+        "{:?}",
+        run.not_observed_reasons()
+    );
 }
 
 #[test]
@@ -313,8 +355,14 @@ fn aggregate_series_carry_exact_count_sum_min_max_from_the_real_agent() {
         ]),
     );
     let accepted = &run.statuses[1];
-    assert_eq!(accepted["series"][0]["aggregate"], json!({ "fn": "sum", "field": "frame.len" }));
-    assert_eq!(accepted["series"][2]["ok"], false, "a non-uint aggregate field is a compile error");
+    assert_eq!(
+        accepted["series"][0]["aggregate"],
+        json!({ "fn": "sum", "field": "frame.len" })
+    );
+    assert_eq!(
+        accepted["series"][2]["ok"], false,
+        "a non-uint aggregate field is a compile error"
+    );
 
     let (mut len, mut rtt) = ((0u64, 0u64, 0u64), (0u64, 0u64, u64::MAX, 0u64));
     for msg in &run.buckets {
@@ -337,5 +385,8 @@ fn aggregate_series_carry_exact_count_sum_min_max_from_the_real_agent() {
     }
     assert_eq!(len.0, 3_000);
     assert_eq!(len.1, len.2);
-    assert_eq!(rtt, (fixture.responses, 2_000 * fixture.responses, 2_000, 2_000));
+    assert_eq!(
+        rtt,
+        (fixture.responses, 2_000 * fixture.responses, 2_000, 2_000)
+    );
 }

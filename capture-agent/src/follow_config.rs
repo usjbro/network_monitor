@@ -65,7 +65,11 @@ impl fmt::Display for PortError {
             "FRONT_DOOR_PORT" => "the mTLS front door's listen port",
             _ => "the relay's port",
         };
-        write!(f, "{} {why}; FOLLOW_STREAM=1 needs {what} (default {})", self.var, self.default)
+        write!(
+            f,
+            "{} {why}; FOLLOW_STREAM=1 needs {what} (default {})",
+            self.var, self.default
+        )
     }
 }
 
@@ -75,8 +79,16 @@ impl std::error::Error for PortError {}
 /// `default`, and anything set must be a plain decimal port in 1..=65535,
 /// or opted-in startup fails.
 pub fn parse_port(var: &'static str, default: u16, value: Option<&str>) -> Result<u16, PortError> {
-    let fail = |problem| Err(PortError { var, default, problem });
-    let Some(value) = value else { return Ok(default) };
+    let fail = |problem| {
+        Err(PortError {
+            var,
+            default,
+            problem,
+        })
+    };
+    let Some(value) = value else {
+        return Ok(default);
+    };
     if value.trim().is_empty() {
         return fail(PortProblem::Blank);
     }
@@ -112,7 +124,10 @@ pub fn resolve_follow_ports(
 mod tests {
     use super::*;
 
-    const DEFAULTS: FollowPorts = FollowPorts { relay: DEFAULT_RELAY_PORT, front_door: DEFAULT_FRONT_DOOR_PORT };
+    const DEFAULTS: FollowPorts = FollowPorts {
+        relay: DEFAULT_RELAY_PORT,
+        front_door: DEFAULT_FRONT_DOOR_PORT,
+    };
 
     fn relay(value: Option<&str>) -> Result<u16, PortError> {
         parse_port("RELAY_PORT", DEFAULT_RELAY_PORT, value)
@@ -124,30 +139,59 @@ mod tests {
 
     #[test]
     fn ports_are_read_only_when_follow_stream_is_on() {
-        assert_eq!(resolve_follow_ports(None, Some("garbage"), Some("garbage")), Ok(None));
-        assert_eq!(resolve_follow_ports(Some("0"), Some(""), Some("")), Ok(None));
+        assert_eq!(
+            resolve_follow_ports(None, Some("garbage"), Some("garbage")),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_follow_ports(Some("0"), Some(""), Some("")),
+            Ok(None)
+        );
         assert_eq!(resolve_follow_ports(None, None, None), Ok(None));
-        assert_eq!(resolve_follow_ports(Some("1"), None, None), Ok(Some(DEFAULTS)));
+        assert_eq!(
+            resolve_follow_ports(Some("1"), None, None),
+            Ok(Some(DEFAULTS))
+        );
         assert_eq!(
             resolve_follow_ports(Some("1"), Some("3100"), Some("9443")),
-            Ok(Some(FollowPorts { relay: 3100, front_door: 9443 }))
+            Ok(Some(FollowPorts {
+                relay: 3100,
+                front_door: 9443
+            }))
         );
     }
 
     #[test]
     fn a_bad_port_names_its_variable() {
         let e = resolve_follow_ports(Some("1"), Some("3100"), Some("x")).unwrap_err();
-        assert_eq!((e.var, e.problem), ("FRONT_DOOR_PORT", PortProblem::NotDecimal));
-        assert!(e.to_string().starts_with("FRONT_DOOR_PORT is not a decimal number"), "{e}");
-        assert!(e.to_string().contains("front door's listen port (default 8443)"), "{e}");
+        assert_eq!(
+            (e.var, e.problem),
+            ("FRONT_DOOR_PORT", PortProblem::NotDecimal)
+        );
+        assert!(
+            e.to_string()
+                .starts_with("FRONT_DOOR_PORT is not a decimal number"),
+            "{e}"
+        );
+        assert!(
+            e.to_string()
+                .contains("front door's listen port (default 8443)"),
+            "{e}"
+        );
         let e = resolve_follow_ports(Some("1"), Some("x"), None).unwrap_err();
         assert_eq!(e.var, "RELAY_PORT");
-        assert!(e.to_string().contains("the relay's port (default 3000)"), "{e}");
+        assert!(
+            e.to_string().contains("the relay's port (default 3000)"),
+            "{e}"
+        );
     }
 
     #[test]
     fn follow_ports_contain_both() {
-        let p = FollowPorts { relay: 3100, front_door: 9443 };
+        let p = FollowPorts {
+            relay: 3100,
+            front_door: 9443,
+        };
         assert!(p.contains(3100) && p.contains(9443));
         assert!(!p.contains(3000) && !p.contains(8443));
     }
@@ -155,7 +199,18 @@ mod tests {
     #[test]
     fn follow_stream_is_on_only_for_exactly_one() {
         assert!(follow_enabled(Some("1")));
-        for off in [None, Some(""), Some(" "), Some("0"), Some("true"), Some("yes"), Some(" 1"), Some("1 "), Some("01"), Some("+1")] {
+        for off in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("0"),
+            Some("true"),
+            Some("yes"),
+            Some(" 1"),
+            Some("1 "),
+            Some("01"),
+            Some("+1"),
+        ] {
             assert!(!follow_enabled(off), "{off:?} enabled Follow Stream");
         }
     }
@@ -163,7 +218,10 @@ mod tests {
     #[test]
     fn an_unset_port_is_the_default() {
         assert_eq!(relay(None), Ok(DEFAULT_RELAY_PORT));
-        assert_eq!(parse_port("FRONT_DOOR_PORT", DEFAULT_FRONT_DOOR_PORT, None), Ok(8443));
+        assert_eq!(
+            parse_port("FRONT_DOOR_PORT", DEFAULT_FRONT_DOOR_PORT, None),
+            Ok(8443)
+        );
     }
 
     #[test]
@@ -176,7 +234,11 @@ mod tests {
     #[test]
     fn out_of_range_ports_fail() {
         for v in ["0", "65536", "99999999999999999999"] {
-            assert_eq!(problem(relay(Some(v))), Some(PortProblem::OutOfRange), "{v}");
+            assert_eq!(
+                problem(relay(Some(v))),
+                Some(PortProblem::OutOfRange),
+                "{v}"
+            );
         }
     }
 
@@ -189,8 +251,22 @@ mod tests {
 
     #[test]
     fn malformed_ports_fail() {
-        for v in ["+3000", "-1", " 3000", "3000 ", "30 00", "3e3", "0x10", "3000a", "３０００"] {
-            assert_eq!(problem(relay(Some(v))), Some(PortProblem::NotDecimal), "{v:?}");
+        for v in [
+            "+3000",
+            "-1",
+            " 3000",
+            "3000 ",
+            "30 00",
+            "3e3",
+            "0x10",
+            "3000a",
+            "３０００",
+        ] {
+            assert_eq!(
+                problem(relay(Some(v))),
+                Some(PortProblem::NotDecimal),
+                "{v:?}"
+            );
         }
     }
 }

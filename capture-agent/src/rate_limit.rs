@@ -63,7 +63,10 @@ mod tests {
     fn first_call_is_allowed_and_an_immediate_second_call_is_denied() {
         let mut limiter = PacketEventLimiter::new(3, 1000);
         assert!(limiter.allow(0));
-        assert!(!limiter.allow(10), "10ms since last allow is well under the ~333ms interval");
+        assert!(
+            !limiter.allow(10),
+            "10ms since last allow is well under the ~333ms interval"
+        );
     }
 
     #[test]
@@ -78,10 +81,22 @@ mod tests {
         // budget of 2 per 1000ms => admit at most one every 500ms.
         let mut limiter = PacketEventLimiter::new(2, 1000);
         assert!(limiter.allow(0), "first call is always allowed");
-        assert!(!limiter.allow(400), "400ms since last allow is < the 500ms interval");
-        assert!(limiter.allow(500), "500ms since last allow meets the interval");
-        assert!(!limiter.allow(999), "499ms since last allow is < the 500ms interval");
-        assert!(limiter.allow(1000), "500ms since last allow meets the interval");
+        assert!(
+            !limiter.allow(400),
+            "400ms since last allow is < the 500ms interval"
+        );
+        assert!(
+            limiter.allow(500),
+            "500ms since last allow meets the interval"
+        );
+        assert!(
+            !limiter.allow(999),
+            "499ms since last allow is < the 500ms interval"
+        );
+        assert!(
+            limiter.allow(1000),
+            "500ms since last allow meets the interval"
+        );
     }
 
     #[test]
@@ -110,7 +125,11 @@ mod tests {
         // Every allowed event is spaced by (approximately) the interval —
         // no two allowed events are closer together than the interval.
         for pair in allowed_at.windows(2) {
-            assert!(pair[1] - pair[0] >= 10, "events {:?} closer than the 10ms interval", pair);
+            assert!(
+                pair[1] - pair[0] >= 10,
+                "events {:?} closer than the 10ms interval",
+                pair
+            );
         }
     }
 }

@@ -21,7 +21,10 @@ use capture_agent::ja3::compute_ja3;
 use capture_agent::l7::{sniff_l7, L7Info};
 use capture_agent::parse::{parse_packet, LinkType, TransportProtocol};
 
-fn check(name: &'static str, run: impl FnOnce() -> Result<(), String> + std::panic::UnwindSafe) -> Result<(), String> {
+fn check(
+    name: &'static str,
+    run: impl FnOnce() -> Result<(), String> + std::panic::UnwindSafe,
+) -> Result<(), String> {
     std::panic::catch_unwind(run).unwrap_or_else(|payload| {
         let msg = payload
             .downcast_ref::<&str>()
@@ -54,15 +57,25 @@ fn protocol_classification_regression_corpus() {
 
                 let p = parse_packet(&syn, LinkType::Ethernet).ok_or("SYN failed to parse")?;
                 require(p.protocol == TransportProtocol::Tcp, "SYN: wrong protocol")?;
-                require(p.tcp_flags.map(|f| f.syn && !f.ack).unwrap_or(false), "SYN: expected syn && !ack")?;
+                require(
+                    p.tcp_flags.map(|f| f.syn && !f.ack).unwrap_or(false),
+                    "SYN: expected syn && !ack",
+                )?;
                 require(p.ip_version == 4, "SYN: expected IPv4")?;
                 require(p.dst_port == Some(443), "SYN: wrong dst_port")?;
 
-                let p = parse_packet(&syn_ack, LinkType::Ethernet).ok_or("SYN+ACK failed to parse")?;
-                require(p.tcp_flags.map(|f| f.syn && f.ack).unwrap_or(false), "SYN+ACK: expected syn && ack")?;
+                let p =
+                    parse_packet(&syn_ack, LinkType::Ethernet).ok_or("SYN+ACK failed to parse")?;
+                require(
+                    p.tcp_flags.map(|f| f.syn && f.ack).unwrap_or(false),
+                    "SYN+ACK: expected syn && ack",
+                )?;
 
                 let p = parse_packet(&ack, LinkType::Ethernet).ok_or("ACK failed to parse")?;
-                require(p.tcp_flags.map(|f| !f.syn && f.ack).unwrap_or(false), "ACK: expected !syn && ack")?;
+                require(
+                    p.tcp_flags.map(|f| !f.syn && f.ack).unwrap_or(false),
+                    "ACK: expected !syn && ack",
+                )?;
                 Ok(())
             }),
         ),
@@ -72,7 +85,10 @@ fn protocol_classification_regression_corpus() {
                 let data = fixtures::ethernet_ipv6_tcp_syn();
                 let p = parse_packet(&data, LinkType::Ethernet).ok_or("failed to parse")?;
                 require(p.ip_version == 6, "expected IPv6")?;
-                require(p.ip_checksum.is_none(), "IPv6 must never report a header checksum")?;
+                require(
+                    p.ip_checksum.is_none(),
+                    "IPv6 must never report a header checksum",
+                )?;
                 require(p.protocol == TransportProtocol::Tcp, "wrong protocol")?;
                 require(p.dst_ip.contains(':'), "dst_ip does not look like IPv6")?;
                 Ok(())
@@ -84,7 +100,10 @@ fn protocol_classification_regression_corpus() {
                 let data = fixtures::null_loopback_tcp();
                 let p = parse_packet(&data, LinkType::NullLoopback).ok_or("failed to parse")?;
                 require(p.src_ip == "127.0.0.1", "wrong src_ip")?;
-                require(p.src_mac == "00:00:00:00:00:00", "loopback must report synthetic all-zero MAC")?;
+                require(
+                    p.src_mac == "00:00:00:00:00:00",
+                    "loopback must report synthetic all-zero MAC",
+                )?;
                 Ok(())
             }),
         ),
@@ -103,8 +122,14 @@ fn protocol_classification_regression_corpus() {
             Box::new(|| {
                 let data = fixtures::vlan_tagged_tcp();
                 let p = parse_packet(&data, LinkType::Ethernet).ok_or("failed to parse")?;
-                require(p.vlan_tag.as_deref() == Some("100"), "wrong or missing vlan_tag")?;
-                require(p.protocol == TransportProtocol::Tcp, "VLAN tag disturbed transport parsing")?;
+                require(
+                    p.vlan_tag.as_deref() == Some("100"),
+                    "wrong or missing vlan_tag",
+                )?;
+                require(
+                    p.protocol == TransportProtocol::Tcp,
+                    "VLAN tag disturbed transport parsing",
+                )?;
                 Ok(())
             }),
         ),
@@ -130,15 +155,19 @@ fn protocol_classification_regression_corpus() {
         ),
         (
             "http11_response",
-            Box::new(|| match sniff_l7(&fixtures::http11_response(), Some(51000)) {
-                L7Info::HttpResponse { status, .. } => require(status == "200", "wrong status"),
-                other => Err(format!("expected HttpResponse, got {other:?}")),
-            }),
+            Box::new(
+                || match sniff_l7(&fixtures::http11_response(), Some(51000)) {
+                    L7Info::HttpResponse { status, .. } => require(status == "200", "wrong status"),
+                    other => Err(format!("expected HttpResponse, got {other:?}")),
+                },
+            ),
         ),
         (
             "dns_query",
             Box::new(|| match sniff_l7(&fixtures::dns_query(), Some(53)) {
-                L7Info::Dns { query_name, .. } => require(query_name == "a.com", "wrong query_name"),
+                L7Info::Dns { query_name, .. } => {
+                    require(query_name == "a.com", "wrong query_name")
+                }
                 other => Err(format!("expected Dns, got {other:?}")),
             }),
         ),
@@ -150,7 +179,10 @@ fn protocol_classification_regression_corpus() {
                 match sniff_l7(&record, Some(443)) {
                     L7Info::TlsClientHello { sni, ja3, .. } => {
                         require(sni == "example.com", "wrong sni")?;
-                        require(ja3.as_deref() == Some(expected_ja3.as_str()), "ja3 hash does not match independently computed value")
+                        require(
+                            ja3.as_deref() == Some(expected_ja3.as_str()),
+                            "ja3 hash does not match independently computed value",
+                        )
                     }
                     other => Err(format!("expected TlsClientHello, got {other:?}")),
                 }
@@ -164,13 +196,19 @@ fn protocol_classification_regression_corpus() {
                 match sniff_l7(&record, Some(443)) {
                     L7Info::TlsClientHello { sni, ja3, .. } => {
                         require(sni == "example.com", "wrong sni")?;
-                        require(ja3.as_deref() == Some(expected_ja3.as_str()), "ja3 hash does not match independently computed value")?;
+                        require(
+                            ja3.as_deref() == Some(expected_ja3.as_str()),
+                            "ja3 hash does not match independently computed value",
+                        )?;
                         // The TLS 1.2 and 1.3 fixtures must not collide on
                         // JA3 — they carry different extension lists (the
                         // supported_versions extension is TLS 1.3-only),
                         // which is exactly what JA3 is supposed to capture.
                         let (_, tls12_fields) = fixtures::tls12_client_hello();
-                        require(expected_ja3 != compute_ja3(&tls12_fields), "TLS 1.2 and 1.3 fixtures must not hash identically")
+                        require(
+                            expected_ja3 != compute_ja3(&tls12_fields),
+                            "TLS 1.2 and 1.3 fixtures must not hash identically",
+                        )
                     }
                     other => Err(format!("expected TlsClientHello, got {other:?}")),
                 }
@@ -188,7 +226,10 @@ fn protocol_classification_regression_corpus() {
                     .iter()
                     .any(|o| matches!(o, FrameOutcome::Frame { stream_id: 1, body, .. } if body == b"hello world"));
                 require(saw_headers, "expected a HEADERS frame outcome on stream 1")?;
-                require(saw_data, "expected a DATA frame outcome with body 'hello world' on stream 1")
+                require(
+                    saw_data,
+                    "expected a DATA frame outcome with body 'hello world' on stream 1",
+                )
             }),
         ),
     ];
@@ -200,6 +241,9 @@ fn protocol_classification_regression_corpus() {
     }
 
     if !failures.is_empty() {
-        panic!("protocol classification regressions detected:\n{}", failures.join("\n"));
+        panic!(
+            "protocol classification regressions detected:\n{}",
+            failures.join("\n")
+        );
     }
 }

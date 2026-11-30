@@ -175,7 +175,11 @@ pub fn parse_icmp_reply(bytes: &[u8]) -> Option<ParsedIcmpReply> {
         },
         IcmpReplyType::Other => (None, None),
     };
-    Some(ParsedIcmpReply { reply_type, identifier, sequence })
+    Some(ParsedIcmpReply {
+        reply_type,
+        identifier,
+        sequence,
+    })
 }
 
 const HOP_CEILING: u8 = 30;
@@ -195,7 +199,12 @@ type BoxedProbeFuture<'a> = Pin<Box<dyn Future<Output = Option<(String, f64)>> +
 /// fake that never replies, so `cargo test`'s default run never touches a
 /// socket or the network — see `mod tests` below.
 trait Prober {
-    fn probe<'a>(&'a mut self, target_ip: &'a str, ttl: u8, timeout_duration: Duration) -> BoxedProbeFuture<'a>;
+    fn probe<'a>(
+        &'a mut self,
+        target_ip: &'a str,
+        ttl: u8,
+        timeout_duration: Duration,
+    ) -> BoxedProbeFuture<'a>;
 }
 
 /// One ICMP ping-socket, opened once per traceroute run (not once per
@@ -258,8 +267,18 @@ impl ProbeSession {
 }
 
 impl Prober for ProbeSession {
-    fn probe<'a>(&'a mut self, target_ip: &'a str, ttl: u8, timeout_duration: Duration) -> BoxedProbeFuture<'a> {
-        Box::pin(send_probe_and_await_reply(self, target_ip, ttl, timeout_duration))
+    fn probe<'a>(
+        &'a mut self,
+        target_ip: &'a str,
+        ttl: u8,
+        timeout_duration: Duration,
+    ) -> BoxedProbeFuture<'a> {
+        Box::pin(send_probe_and_await_reply(
+            self,
+            target_ip,
+            ttl,
+            timeout_duration,
+        ))
     }
 }
 
@@ -288,9 +307,16 @@ pub async fn run_traceroute_with_timeouts(
     // Unprivileged ping-sockets are confirmed available on this platform
     // (Task 1's spike), so a failure here is an unexpected runtime problem
     // (e.g. resource exhaustion), not the expected path.
-    let session = ProbeSession::open()
-        .map_err(|e| TracerouteError::ProbeSocketUnavailable(e.to_string()))?;
-    Ok(run_traceroute_loop(target_ip, per_hop_timeout, total_trace_timeout, on_hop, session).await)
+    let session =
+        ProbeSession::open().map_err(|e| TracerouteError::ProbeSocketUnavailable(e.to_string()))?;
+    Ok(run_traceroute_loop(
+        target_ip,
+        per_hop_timeout,
+        total_trace_timeout,
+        on_hop,
+        session,
+    )
+    .await)
 }
 
 /// The actual bounded probe loop (hop ceiling / per-hop timeout+retry /
@@ -313,7 +339,11 @@ async fn run_traceroute_loop<P: Prober>(
         if Instant::now() >= deadline {
             break;
         }
-        let mut hop = HopResult { hop_number: ttl, hop_ip: None, rtt_ms: None };
+        let mut hop = HopResult {
+            hop_number: ttl,
+            hop_ip: None,
+            rtt_ms: None,
+        };
         for _attempt in 0..PER_HOP_RETRIES {
             if Instant::now() >= deadline {
                 break;
@@ -425,7 +455,8 @@ mod tests {
             "/tests/fixtures/icmp/time_exceeded.bin"
         ))
         .unwrap();
-        let parsed = parse_icmp_reply(&raw).expect("should parse a well-formed Time Exceeded reply");
+        let parsed =
+            parse_icmp_reply(&raw).expect("should parse a well-formed Time Exceeded reply");
         assert_eq!(parsed.reply_type, IcmpReplyType::TimeExceeded);
     }
 
@@ -464,7 +495,12 @@ mod tests {
     struct NeverReplyingProbe;
 
     impl Prober for NeverReplyingProbe {
-        fn probe<'a>(&'a mut self, _target_ip: &'a str, _ttl: u8, timeout_duration: Duration) -> BoxedProbeFuture<'a> {
+        fn probe<'a>(
+            &'a mut self,
+            _target_ip: &'a str,
+            _ttl: u8,
+            timeout_duration: Duration,
+        ) -> BoxedProbeFuture<'a> {
             Box::pin(async move {
                 tokio::time::sleep(timeout_duration).await;
                 None
@@ -497,7 +533,10 @@ mod tests {
             NeverReplyingProbe,
         )
         .await;
-        assert!(hops.len() <= 30, "must respect the hop ceiling even when nothing ever replies");
+        assert!(
+            hops.len() <= 30,
+            "must respect the hop ceiling even when nothing ever replies"
+        );
         assert!(
             hops.iter().all(|h| h.hop_ip.is_none()),
             "every hop should be recorded as no-response, not fabricated"
@@ -515,7 +554,10 @@ mod tests {
             NeverReplyingProbe,
         )
         .await;
-        assert!(!seen.is_empty(), "on_hop must be called at least once per hop attempted, even for no-response hops");
+        assert!(
+            !seen.is_empty(),
+            "on_hop must be called at least once per hop attempted, even for no-response hops"
+        );
     }
 
     #[tokio::test]

@@ -3,11 +3,12 @@ use std::collections::HashMap;
 
 use capture_agent::flow::FlowKey;
 use capture_agent::follow::{
-    Classification, Direction, FollowSegment, FollowStore, Generation, MAX_DIRECTION_BYTES, MAX_FLOWS,
-    MAX_TOTAL_BYTES,
+    Classification, Direction, FollowSegment, FollowStore, Generation, MAX_DIRECTION_BYTES,
+    MAX_FLOWS, MAX_TOTAL_BYTES,
 };
 use capture_agent::follow_response::{
-    encode_stream_data, new_output, MAX_STREAM_DATA_LINE_BYTES, PAGE_DATA_BYTES, PAGE_GAPS, PAGE_RANGES, PAGE_TURNS,
+    encode_stream_data, new_output, MAX_STREAM_DATA_LINE_BYTES, PAGE_DATA_BYTES, PAGE_GAPS,
+    PAGE_RANGES, PAGE_TURNS,
 };
 use capture_agent::parse::TransportProtocol;
 use capture_agent::wire::StreamRequest;
@@ -73,7 +74,12 @@ fn direction(i: usize) -> Direction {
 /// generation, emitted bytes are immutable: they may only grow. The single
 /// exception is a flow found to be TLS from its first byte (D3), which drops
 /// everything, including the other direction's earlier cleartext.
-fn check_flow(store: &FollowStore, n: u16, seen: &mut HashMap<(u16, usize), (Generation, Vec<u8>)>, buf: &mut [u8]) {
+fn check_flow(
+    store: &FollowStore,
+    n: u16,
+    seen: &mut HashMap<(u16, usize), (Generation, Vec<u8>)>,
+    buf: &mut [u8],
+) {
     let id = key(n).connection_id();
     store.with_entry(&id, |entry| {
         let Some(entry) = entry else {
@@ -84,17 +90,27 @@ fn check_flow(store: &FollowStore, n: u16, seen: &mut HashMap<(u16, usize), (Gen
         for i in 0..2 {
             let d = entry.direction(direction(i));
             let len = entry.copy_masked(direction(i), 0, u32::MAX, buf);
-            assert_eq!(len as u32, d.emittable, "copy_masked disagrees with the horizon");
+            assert_eq!(
+                len as u32, d.emittable,
+                "copy_masked disagrees with the horizon"
+            );
             assert!(d.stored_bytes <= MAX_DIRECTION_BYTES);
             match d.classification {
                 Classification::Pending => assert_eq!(len, 0, "pending bytes emitted"),
-                Classification::Tls => assert!(len as u32 <= d.tls_from.unwrap_or(0), "TLS bytes emitted"),
+                Classification::Tls => {
+                    assert!(len as u32 <= d.tls_from.unwrap_or(0), "TLS bytes emitted")
+                }
                 Classification::Cleartext => {}
             }
             for r in d.redacted_ranges {
                 let end = (r.start + r.len).min(len as u32);
                 if r.start < end {
-                    assert!(buf[r.start as usize..end as usize].iter().all(|&b| b == b'*'), "a masked byte was emitted");
+                    assert!(
+                        buf[r.start as usize..end as usize]
+                            .iter()
+                            .all(|&b| b == b'*'),
+                        "a masked byte was emitted"
+                    );
                 }
             }
             let dropped = d.classification == Classification::Tls && d.tls_from.is_none();
@@ -130,12 +146,19 @@ fn check_pages(store: &FollowStore, n: u16, start: u32, turns_from: u32, buf: &m
             turns_from,
             relay_port,
         };
-        encode_stream_data(Some(store), &request, Some(3000), &mut out).expect("a content-free reply fits");
+        encode_stream_data(Some(store), &request, Some(3000), &mut out)
+            .expect("a content-free reply fits");
         let reply: serde_json::Value = serde_json::from_slice(&out).expect("valid JSON");
         for name in ["clientToServer", "serverToClient"] {
-            assert_eq!(reply["directions"][name]["dataBase64"], "", "content in a refused reply");
+            assert_eq!(
+                reply["directions"][name]["dataBase64"], "",
+                "content in a refused reply"
+            );
         }
-        assert!(reply["turns"].as_array().is_none_or(|t| t.is_empty()), "turns in a refused reply");
+        assert!(
+            reply["turns"].as_array().is_none_or(|t| t.is_empty()),
+            "turns in a refused reply"
+        );
     }
     let Some(emitted) = store.with_entry(&id, |entry| {
         entry.map(|entry| {
@@ -159,17 +182,27 @@ fn check_pages(store: &FollowStore, n: u16, start: u32, turns_from: u32, buf: &m
             turns_from,
             relay_port: Some(3000),
         };
-        encode_stream_data(Some(store), &request, Some(3000), &mut out).expect("a reply always fits");
-        assert!(out.len() <= MAX_STREAM_DATA_LINE_BYTES && out.last() == Some(&b'\n'), "line ceiling");
+        encode_stream_data(Some(store), &request, Some(3000), &mut out)
+            .expect("a reply always fits");
+        assert!(
+            out.len() <= MAX_STREAM_DATA_LINE_BYTES && out.last() == Some(&b'\n'),
+            "line ceiling"
+        );
         let reply: serde_json::Value = serde_json::from_slice(&out).expect("valid JSON");
         assert!(reply["turns"].as_array().unwrap().len() <= PAGE_TURNS);
         let mut moved = false;
         for (i, name) in ["clientToServer", "serverToClient"].into_iter().enumerate() {
             let page = &reply["directions"][name];
-            let (offset, next) = (page["offset"].as_u64().unwrap() as u32, page["nextOffset"].as_u64().unwrap() as u32);
+            let (offset, next) = (
+                page["offset"].as_u64().unwrap() as u32,
+                page["nextOffset"].as_u64().unwrap() as u32,
+            );
             assert_eq!(offset, offsets[i]);
-            let data = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, page["dataBase64"].as_str().unwrap())
-                .unwrap();
+            let data = base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                page["dataBase64"].as_str().unwrap(),
+            )
+            .unwrap();
             assert_eq!(data.len() as u32, next - offset);
             assert!(data.len() <= PAGE_DATA_BYTES as usize);
             assert!(page["gaps"].as_array().unwrap().len() <= PAGE_GAPS);
@@ -185,7 +218,10 @@ fn check_pages(store: &FollowStore, n: u16, start: u32, turns_from: u32, buf: &m
             break;
         }
     }
-    assert_eq!(joined, emitted, "paged bytes differ from the masked emission");
+    assert_eq!(
+        joined, emitted,
+        "paged bytes differ from the masked emission"
+    );
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -222,7 +258,9 @@ fuzz_target!(|data: &[u8]| {
                     // Large fills reach the direction and global caps.
                     _ => vec![b'a' + (len % 26); usize::from(len) * 1024],
                 };
-                let base = *cursor.entry((n, outbound)).or_insert(u32::from(delta) << 16);
+                let base = *cursor
+                    .entry((n, outbound))
+                    .or_insert(u32::from(delta) << 16);
                 let seq = base.wrapping_add(i32::from(delta as i16) as u32 >> (flags >> 6));
                 // Acknowledge near the other side's cursor, so an RST from a
                 // side that sent nothing is reachable (KAN-292).
@@ -238,7 +276,8 @@ fuzz_target!(|data: &[u8]| {
                     now_ms,
                 };
                 store.ingest(&key(n), outbound, segment);
-                let consumed = payload.len() as u32 + u32::from(segment.syn) + u32::from(segment.fin);
+                let consumed =
+                    payload.len() as u32 + u32::from(segment.syn) + u32::from(segment.fin);
                 cursor.insert((n, outbound), seq.wrapping_add(consumed));
                 check_flow(&store, n, &mut seen, &mut buf);
             }
@@ -265,11 +304,20 @@ fuzz_target!(|data: &[u8]| {
                 let Some(n) = input.u16() else { break };
                 let Some(start) = input.u16() else { break };
                 let Some(turns_from) = input.u16() else { break };
-                check_pages(&store, n % KEYS, u32::from(start) * 4, u32::from(turns_from), &mut buf);
+                check_pages(
+                    &store,
+                    n % KEYS,
+                    u32::from(start) * 4,
+                    u32::from(turns_from),
+                    &mut buf,
+                );
             }
         }
         store.audit().expect("store invariants");
-        assert!(store.reserved_bytes() <= MAX_TOTAL_BYTES, "global reserved-capacity cap breached");
+        assert!(
+            store.reserved_bytes() <= MAX_TOTAL_BYTES,
+            "global reserved-capacity cap breached"
+        );
         assert!(store.flow_count() <= MAX_FLOWS, "flow cap breached");
     }
     store.reset();

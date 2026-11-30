@@ -18,11 +18,19 @@ pub fn parse_lsof_output(output: &str) -> HashMap<u16, ProcessInfo> {
             continue;
         }
         let name = fields[0].to_string();
-        let Ok(pid) = fields[1].parse::<u32>() else { continue };
+        let Ok(pid) = fields[1].parse::<u32>() else {
+            continue;
+        };
         let name_field = fields[8];
-        let Some(local_part) = name_field.split("->").next() else { continue };
-        let Some(port_str) = local_part.rsplit(':').next() else { continue };
-        let Ok(port) = port_str.parse::<u16>() else { continue };
+        let Some(local_part) = name_field.split("->").next() else {
+            continue;
+        };
+        let Some(port_str) = local_part.rsplit(':').next() else {
+            continue;
+        };
+        let Ok(port) = port_str.parse::<u16>() else {
+            continue;
+        };
         map.insert(port, ProcessInfo { name, pid });
     }
     map
@@ -81,7 +89,12 @@ Slack    5678 jamesb   12u  IPv4 0x456      0t0  UDP 192.168.1.10:60123->8.8.8.8
 
     #[test]
     fn refresh_returns_an_empty_map_when_the_lsof_command_fails_entirely() {
-        let map = refresh_with(|| Err(io::Error::new(io::ErrorKind::NotFound, "lsof: command not found")));
+        let map = refresh_with(|| {
+            Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "lsof: command not found",
+            ))
+        });
         assert!(map.is_empty());
     }
 

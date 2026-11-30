@@ -72,7 +72,9 @@ impl ObservedDnsNames {
             let before = reachable.len();
             for answer in answers.iter().filter(|a| a.rtype == RTYPE_CNAME) {
                 let target = answer.data.to_ascii_lowercase();
-                if reachable.iter().any(|n| answer.name.eq_ignore_ascii_case(n))
+                if reachable
+                    .iter()
+                    .any(|n| answer.name.eq_ignore_ascii_case(n))
                     && !reachable.contains(&target)
                 {
                     reachable.push(target);
@@ -86,11 +88,14 @@ impl ObservedDnsNames {
             if !matches!(answer.rtype, RTYPE_A | RTYPE_AAAA) || answer.data.is_empty() {
                 continue;
             }
-            if !reachable.iter().any(|n| answer.name.eq_ignore_ascii_case(n)) {
+            if !reachable
+                .iter()
+                .any(|n| answer.name.eq_ignore_ascii_case(n))
+            {
                 continue;
             }
-            let retention = (u64::from(answer.ttl) * 1000)
-                .clamp(MIN_NAME_RETENTION_MS, MAX_NAME_RETENTION_MS);
+            let retention =
+                (u64::from(answer.ttl) * 1000).clamp(MIN_NAME_RETENTION_MS, MAX_NAME_RETENTION_MS);
             self.insert(&answer.data, name.clone(), now_ms.saturating_add(retention));
         }
     }
@@ -99,7 +104,8 @@ impl ObservedDnsNames {
     /// entry left to take the slot.
     fn insert(&mut self, addr: &str, name: String, expires_ms: u64) {
         if let Some(old) = self.entries.remove(addr) {
-            self.by_expiry.remove(&(old.expires_ms, old.seq, addr.to_string()));
+            self.by_expiry
+                .remove(&(old.expires_ms, old.seq, addr.to_string()));
         } else if self.entries.len() >= self.capacity {
             if let Some((_, _, victim)) = self.by_expiry.pop_first() {
                 self.entries.remove(&victim);
@@ -112,7 +118,14 @@ impl ObservedDnsNames {
         let seq = self.next_seq;
         self.next_seq += 1;
         self.by_expiry.insert((expires_ms, seq, addr.to_string()));
-        self.entries.insert(addr.to_string(), Entry { name, expires_ms, seq });
+        self.entries.insert(
+            addr.to_string(),
+            Entry {
+                name,
+                expires_ms,
+                seq,
+            },
+        );
     }
 
     /// Removes every entry at or past its expiry. Not an eviction: the
@@ -159,10 +172,16 @@ impl ObservedDnsNames {
 /// a name whose last label is all digits: no such TLD exists, and `8.8.8.8`
 /// shown as a host's name would pass for its address.
 fn is_learnable_name(name: &str) -> bool {
-    let last_label = name.trim_end_matches('.').rsplit('.').next().unwrap_or_default();
+    let last_label = name
+        .trim_end_matches('.')
+        .rsplit('.')
+        .next()
+        .unwrap_or_default();
     !name.is_empty()
         && name.len() <= MAX_NAME_BYTES
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
         && (last_label.is_empty() || !last_label.bytes().all(|b| b.is_ascii_digit()))
 }
 
@@ -171,7 +190,13 @@ mod tests {
     use super::*;
 
     fn ans(name: &str, rtype: u16, ttl: u32, data: &str) -> DnsAnswer {
-        DnsAnswer { name: name.into(), rtype, ttl, data: data.into(), data_truncated: false }
+        DnsAnswer {
+            name: name.into(),
+            rtype,
+            ttl,
+            data: data.into(),
+            data_truncated: false,
+        }
     }
     fn a(name: &str, ip: &str) -> DnsAnswer {
         ans(name, 1, 300, ip)
@@ -192,17 +217,38 @@ mod tests {
         // The flow table keys on `ParsedPacket::src_ip`, and the name table on
         // an AAAA answer's decoded text. Both come from the real parsers here,
         // from the same sixteen bytes, and a compressible address must agree.
-        let octets: [u8; 16] = "2001:db8:0:0:0:0:0:1".parse::<std::net::Ipv6Addr>().unwrap().octets();
-        let client: [u8; 16] = "2001:db8:0:0:0:0:0:2".parse::<std::net::Ipv6Addr>().unwrap().octets();
-        let resolver: [u8; 16] = "2001:db8:0:0:0:0:0:53".parse::<std::net::Ipv6Addr>().unwrap().octets();
-        let response = crate::l7::dns_test_support::response(1, "v6.example", 28, 0, &[(28, 300, octets.to_vec())]);
+        let octets: [u8; 16] = "2001:db8:0:0:0:0:0:1"
+            .parse::<std::net::Ipv6Addr>()
+            .unwrap()
+            .octets();
+        let client: [u8; 16] = "2001:db8:0:0:0:0:0:2"
+            .parse::<std::net::Ipv6Addr>()
+            .unwrap()
+            .octets();
+        let resolver: [u8; 16] = "2001:db8:0:0:0:0:0:53"
+            .parse::<std::net::Ipv6Addr>()
+            .unwrap()
+            .octets();
+        let response = crate::l7::dns_test_support::response(
+            1,
+            "v6.example",
+            28,
+            0,
+            &[(28, 300, octets.to_vec())],
+        );
         let mut response_frame = Vec::new();
         etherparse::PacketBuilder::ipv6(resolver, client, 64)
             .udp(53, 40000)
             .write(&mut response_frame, &response)
             .unwrap();
-        let parsed = crate::parse::parse_packet(&response_frame, crate::parse::LinkType::Raw).expect("a DNS response");
-        let crate::l7::L7Info::DnsResponse { query_name, answers, .. } = crate::l7::sniff_l7(&parsed.payload, parsed.dst_port) else {
+        let parsed = crate::parse::parse_packet(&response_frame, crate::parse::LinkType::Raw)
+            .expect("a DNS response");
+        let crate::l7::L7Info::DnsResponse {
+            query_name,
+            answers,
+            ..
+        } = crate::l7::sniff_l7(&parsed.payload, parsed.dst_port)
+        else {
             panic!("expected a decoded response");
         };
         let mut t = ObservedDnsNames::new(8);
@@ -214,7 +260,8 @@ mod tests {
             .udp(443, 40000)
             .write(&mut host_frame, b"traffic")
             .unwrap();
-        let host = crate::parse::parse_packet(&host_frame, crate::parse::LinkType::Raw).expect("a v6 packet");
+        let host = crate::parse::parse_packet(&host_frame, crate::parse::LinkType::Raw)
+            .expect("a v6 packet");
         assert_eq!(host.src_ip, "2001:db8::1");
         assert_eq!(t.lookup(&host.src_ip, 0), Some("v6.example"));
     }
@@ -235,7 +282,11 @@ mod tests {
         let mut t = ObservedDnsNames::new(8);
         t.learn_response(
             "www.a.com",
-            &[a("edge.c.org", "1.2.3.4"), cname("cdn.b.net", "edge.c.org"), cname("www.a.com", "cdn.b.net")],
+            &[
+                a("edge.c.org", "1.2.3.4"),
+                cname("cdn.b.net", "edge.c.org"),
+                cname("www.a.com", "cdn.b.net"),
+            ],
             0,
         );
         assert_eq!(t.lookup("1.2.3.4", 0), Some("www.a.com"));
@@ -244,7 +295,11 @@ mod tests {
     #[test]
     fn cname_loop_terminates() {
         let mut t = ObservedDnsNames::new(8);
-        t.learn_response("a.com", &[cname("a.com", "b.com"), cname("b.com", "a.com")], 0);
+        t.learn_response(
+            "a.com",
+            &[cname("a.com", "b.com"), cname("b.com", "a.com")],
+            0,
+        );
         assert_eq!(t.len(), 0);
     }
 
@@ -348,7 +403,11 @@ mod tests {
     #[test]
     fn ttl_above_ceiling_uses_the_ceiling() {
         let mut t = ObservedDnsNames::new(8);
-        t.learn_response("a.com", &[ans("a.com", 1, u32::MAX, "1.2.3.4")], u64::MAX - 1);
+        t.learn_response(
+            "a.com",
+            &[ans("a.com", 1, u32::MAX, "1.2.3.4")],
+            u64::MAX - 1,
+        );
         assert!(t.lookup("1.2.3.4", u64::MAX - 1).is_some());
         let t = learn_with_ttl(u32::MAX);
         assert!(t.lookup("1.2.3.4", MAX_NAME_RETENTION_MS - 1).is_some());
@@ -365,7 +424,11 @@ mod tests {
     #[test]
     fn re_resolving_extends_expiry() {
         let mut t = learn_with_ttl(0);
-        t.learn_response("a.com", &[ans("a.com", 1, 0, "1.2.3.4")], MIN_NAME_RETENTION_MS - 10);
+        t.learn_response(
+            "a.com",
+            &[ans("a.com", 1, 0, "1.2.3.4")],
+            MIN_NAME_RETENTION_MS - 10,
+        );
         assert!(t.lookup("1.2.3.4", MIN_NAME_RETENTION_MS + 10).is_some());
         assert_eq!(t.len(), 1);
     }
@@ -431,7 +494,11 @@ mod tests {
         let mut hi = MAX_NAME_RETENTION_MS + 1;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if t.lookup("1.2.3.4", mid).is_none() { hi = mid } else { lo = mid + 1 }
+            if t.lookup("1.2.3.4", mid).is_none() {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
         }
         lo
     }

@@ -31,18 +31,38 @@ fn frames() -> Vec<Vec<u8>> {
             0 => {
                 let mut dns = Vec::from(i.to_be_bytes());
                 dns.extend([0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]);
-                dns.extend([4, b't', b'e', b's', b't', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0, 1]);
-                PacketBuilder::ethernet2([0; 6], [1; 6]).ipv4([192, 0, 2, 1], [198, 51, 100, 53], 64).udp(53000, 53).write(&mut frame, &dns).unwrap();
+                dns.extend([
+                    4, b't', b'e', b's', b't', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0, 0,
+                    1, 0, 1,
+                ]);
+                PacketBuilder::ethernet2([0; 6], [1; 6])
+                    .ipv4([192, 0, 2, 1], [198, 51, 100, 53], 64)
+                    .udp(53000, 53)
+                    .write(&mut frame, &dns)
+                    .unwrap();
             }
             1 => {
-                let request = b"GET /index.html HTTP/1.1\r\nHost: example.com\r\nUser-Agent: bench\r\n\r\n";
-                PacketBuilder::ethernet2([0; 6], [1; 6]).ipv4([192, 0, 2, 1], [203, 0, 113, 7], 64).tcp(51000, 80, 1, 64240).write(&mut frame, request).unwrap();
+                let request =
+                    b"GET /index.html HTTP/1.1\r\nHost: example.com\r\nUser-Agent: bench\r\n\r\n";
+                PacketBuilder::ethernet2([0; 6], [1; 6])
+                    .ipv4([192, 0, 2, 1], [203, 0, 113, 7], 64)
+                    .tcp(51000, 80, 1, 64240)
+                    .write(&mut frame, request)
+                    .unwrap();
             }
             2 => {
-                PacketBuilder::ethernet2([0; 6], [1; 6]).ipv4([203, 0, 113, 7], [192, 0, 2, 1], 64).tcp(443, 51001, 9, 64240).write(&mut frame, &[0x17; 1200]).unwrap();
+                PacketBuilder::ethernet2([0; 6], [1; 6])
+                    .ipv4([203, 0, 113, 7], [192, 0, 2, 1], 64)
+                    .tcp(443, 51001, 9, 64240)
+                    .write(&mut frame, &[0x17; 1200])
+                    .unwrap();
             }
             _ => {
-                PacketBuilder::ethernet2([0; 6], [1; 6]).ipv4([192, 0, 2, 1], [192, 0, 2, 9], 64).udp(20000, 20001).write(&mut frame, b"filler").unwrap();
+                PacketBuilder::ethernet2([0; 6], [1; 6])
+                    .ipv4([192, 0, 2, 1], [192, 0, 2, 9], 64)
+                    .udp(20000, 20001)
+                    .write(&mut frame, b"filler")
+                    .unwrap();
             }
         }
         out.push(frame);
@@ -74,7 +94,10 @@ const AGG_FIELDS: [&str; 8] = [
 ];
 
 fn per_frame_ns(frames: &[Vec<u8>], series: usize, aggregates: bool, rounds: usize) -> f64 {
-    let compiled: Vec<_> = SERIES[..series].iter().map(|s| compile_for_series(s).unwrap()).collect();
+    let compiled: Vec<_> = SERIES[..series]
+        .iter()
+        .map(|s| compile_for_series(s).unwrap())
+        .collect();
     let start = Instant::now();
     let mut matched = 0u64;
     for _ in 0..rounds {
@@ -87,7 +110,9 @@ fn per_frame_ns(frames: &[Vec<u8>], series: usize, aggregates: bool, rounds: usi
                     let hit = c.matches(&tree, u32::from(parsed.total_len));
                     matched += hit as u64;
                     if aggregates && hit {
-                        matched += uint_value(&tree, u32::from(parsed.total_len), AGG_FIELDS[i]).unwrap_or(0) & 1;
+                        matched += uint_value(&tree, u32::from(parsed.total_len), AGG_FIELDS[i])
+                            .unwrap_or(0)
+                            & 1;
                     }
                 }
             }
@@ -107,17 +132,32 @@ fn io_series_per_frame_cost() {
     let mut results = Vec::new();
     for (series, aggregates) in [(0usize, false), (1, false), (8, false), (8, true)] {
         // Best of five, to keep scheduler noise out of the comparison.
-        let best = (0..5).map(|_| per_frame_ns(&frames, series, aggregates, rounds)).fold(f64::INFINITY, f64::min);
+        let best = (0..5)
+            .map(|_| per_frame_ns(&frames, series, aggregates, rounds))
+            .fold(f64::INFINITY, f64::min);
         results.push((series, aggregates, best));
     }
     let baseline = results[0].2;
-    println!("JAM-18 IO graph per-frame cost ({} frames x {rounds} rounds, best of 5):", frames.len());
+    println!(
+        "JAM-18 IO graph per-frame cost ({} frames x {rounds} rounds, best of 5):",
+        frames.len()
+    );
     for (series, aggregates, ns) in &results {
         let label = if *aggregates { " + aggregates" } else { "" };
-        println!("  {series} series{label}: {ns:8.0} ns/frame  ({:.2}x baseline, +{:.0} ns)", ns / baseline, ns - baseline);
+        println!(
+            "  {series} series{label}: {ns:8.0} ns/frame  ({:.2}x baseline, +{:.0} ns)",
+            ns / baseline,
+            ns - baseline
+        );
     }
-    println!("  8-series / 0-series ratio: {:.2} (plan threshold: 2.00)", results[2].2 / baseline);
-    println!("  aggregates add {:.0} ns/frame over 8 plain series", results[3].2 - results[2].2);
+    println!(
+        "  8-series / 0-series ratio: {:.2} (plan threshold: 2.00)",
+        results[2].2 / baseline
+    );
+    println!(
+        "  aggregates add {:.0} ns/frame over 8 plain series",
+        results[3].2 - results[2].2
+    );
 }
 
 fn replay_seconds(path: &std::path::Path, series: usize, aggregates: bool) -> f64 {
@@ -147,7 +187,9 @@ fn replay_seconds(path: &std::path::Path, series: usize, aggregates: bool) -> f6
     let mut _socket = None;
     if series > 0 {
         let stream = loop {
-            if let Ok(s) = std::net::TcpStream::connect("127.0.0.1:9990") { break s; }
+            if let Ok(s) = std::net::TcpStream::connect("127.0.0.1:9990") {
+                break s;
+            }
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
         let mut reader = auth.authenticate(stream);
@@ -166,13 +208,26 @@ fn replay_seconds(path: &std::path::Path, series: usize, aggregates: bool) -> f6
             })
             .collect();
         let msg = serde_json::json!({"type":"set_io_series","baseEpoch":status["epoch"],"baseRevision":0,"requestId":"0000aaaa","series":list});
-        reader.get_mut().write_all(format!("{msg}\n").as_bytes()).unwrap();
+        reader
+            .get_mut()
+            .write_all(format!("{msg}\n").as_bytes())
+            .unwrap();
         _socket = Some(reader);
     }
     let end = loop {
-        let (at, line) = rx.recv_timeout(std::time::Duration::from_secs(120)).expect("agent output");
-        if line.contains(if series > 0 { "starting replay" } else { "mode=replay" }) { start = Some(at); }
-        if line.contains("replay finished") { break at; }
+        let (at, line) = rx
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("agent output");
+        if line.contains(if series > 0 {
+            "starting replay"
+        } else {
+            "mode=replay"
+        }) {
+            start = Some(at);
+        }
+        if line.contains("replay finished") {
+            break at;
+        }
     };
     let _ = child.kill();
     let _ = child.wait();
@@ -205,14 +260,23 @@ fn io_series_end_to_end_replay_throughput() {
     println!("JAM-18 end-to-end fast replay, {count} frames (best of 3):");
     let mut results = Vec::new();
     for (series, aggregates) in [(0usize, false), (1, false), (8, false), (8, true)] {
-        let best = (0..3).map(|_| replay_seconds(&path, series, aggregates)).fold(f64::INFINITY, f64::min);
+        let best = (0..3)
+            .map(|_| replay_seconds(&path, series, aggregates))
+            .fold(f64::INFINITY, f64::min);
         results.push((series, aggregates, best));
     }
     let _ = std::fs::remove_file(&path);
     let baseline = results[0].2;
     for (series, aggregates, secs) in &results {
         let label = if *aggregates { " + aggregates" } else { "" };
-        println!("  {series} series{label}: {:7.0} ns/frame  ({:.2}x)", secs * 1e9 / count as f64, secs / baseline);
+        println!(
+            "  {series} series{label}: {:7.0} ns/frame  ({:.2}x)",
+            secs * 1e9 / count as f64,
+            secs / baseline
+        );
     }
-    println!("  8-series / 0-series ratio: {:.2} (plan threshold: 2.00)", results[2].2 / baseline);
+    println!(
+        "  8-series / 0-series ratio: {:.2} (plan threshold: 2.00)",
+        results[2].2 / baseline
+    );
 }

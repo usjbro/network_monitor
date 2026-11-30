@@ -4,7 +4,9 @@ use crate::parse::{ParsedPacket, TransportProtocol};
 use crate::rollup::{
     Bounds, RollupTable, DEFAULT_MAX_CONVERSATIONS, DEFAULT_MAX_ENDPOINTS, DEFAULT_ROLLUP_TOP_N,
 };
-use crate::tcp_samples::{flag, label_for, RingHandle, RingView, SegmentObservation, TcpSampleStore};
+use crate::tcp_samples::{
+    flag, label_for, RingHandle, RingView, SegmentObservation, TcpSampleStore,
+};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
@@ -36,12 +38,21 @@ impl FlowKey {
     pub fn from_connection_id(id: &str) -> Option<FlowKey> {
         fn endpoint(half: &str) -> Option<(String, u16)> {
             let (addr, port) = half.rsplit_once(':')?;
-            Some((addr.parse::<std::net::IpAddr>().ok()?.to_string(), port.parse().ok()?))
+            Some((
+                addr.parse::<std::net::IpAddr>().ok()?.to_string(),
+                port.parse().ok()?,
+            ))
         }
         let (local, remote) = id.strip_prefix("Tcp-")?.split_once('-')?;
         let (local_addr, local_port) = endpoint(local)?;
         let (remote_addr, remote_port) = endpoint(remote)?;
-        let key = FlowKey { protocol: TransportProtocol::Tcp, local_addr, local_port, remote_addr, remote_port };
+        let key = FlowKey {
+            protocol: TransportProtocol::Tcp,
+            local_addr,
+            local_port,
+            remote_addr,
+            remote_port,
+        };
         (key.connection_id() == id).then_some(key)
     }
 }
@@ -137,7 +148,9 @@ fn tcp_flags_byte(flags: &crate::parse::TcpFlags) -> u8 {
 pub fn random_epoch() -> u64 {
     use ring::rand::{SecureRandom, SystemRandom};
     let mut bytes = [0u8; 8];
-    SystemRandom::new().fill(&mut bytes).expect("system random source");
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .expect("system random source");
     u64::from_be_bytes(bytes)
 }
 
@@ -448,10 +461,7 @@ impl FlowTable {
             idle_evictions: 0,
             protocol_tree: ProtocolNode::default(),
             endpoint_rollups: RollupTable::new(DEFAULT_MAX_ENDPOINTS, DEFAULT_ROLLUP_TOP_N),
-            conversation_rollups: RollupTable::new(
-                DEFAULT_MAX_CONVERSATIONS,
-                DEFAULT_ROLLUP_TOP_N,
-            ),
+            conversation_rollups: RollupTable::new(DEFAULT_MAX_CONVERSATIONS, DEFAULT_ROLLUP_TOP_N),
             last_endpoint_snapshot_ms: 0,
             last_conversation_snapshot_ms: 0,
             observed_names: ObservedDnsNames::new(DEFAULT_MAX_OBSERVED_DNS_NAMES),
@@ -473,9 +483,14 @@ impl FlowTable {
         replay: bool,
     ) -> Option<ObserveResult> {
         match reassembled {
-            Some(reassembled) => {
-                self.observe_reassembled_inner(physical, reassembled, l7, now_ms, Some(frame_us), replay)
-            }
+            Some(reassembled) => self.observe_reassembled_inner(
+                physical,
+                reassembled,
+                l7,
+                now_ms,
+                Some(frame_us),
+                replay,
+            ),
             None => self.observe_inner(physical, l7, now_ms, Some(frame_us), true, replay),
         }
     }
@@ -511,7 +526,8 @@ impl FlowTable {
     /// Records the addresses an answered DNS response gave `query_name`.
     /// `now_ms` is the same clock `endpoint_snapshot` is called with.
     pub fn learn_dns_response(&mut self, query_name: &str, answers: &[DnsAnswer], now_ms: u64) {
-        self.observed_names.learn_response(query_name, answers, now_ms);
+        self.observed_names
+            .learn_response(query_name, answers, now_ms);
     }
 
     /// The measured protocol hierarchy accumulated since capture start —
@@ -556,11 +572,16 @@ impl FlowTable {
             } else {
                 (&packet.dst_ip, dst_port, &packet.src_ip, src_port)
             };
-            Some((FlowKey {
-                protocol: packet.protocol,
-                local_addr: local_addr.clone(), local_port,
-                remote_addr: remote_addr.clone(), remote_port,
-            }, outbound))
+            Some((
+                FlowKey {
+                    protocol: packet.protocol,
+                    local_addr: local_addr.clone(),
+                    local_port,
+                    remote_addr: remote_addr.clone(),
+                    remote_port,
+                },
+                outbound,
+            ))
         } else if self.is_local(&packet.src_ip) {
             Some((
                 FlowKey {
@@ -695,7 +716,14 @@ impl FlowTable {
         if physical_fragment.ip_fragment.is_none() {
             return self.observe_inner(physical_fragment, l7, now_ms, frame_us, true, replay);
         }
-        let physical = self.observe_inner(physical_fragment, &L7Info::None, now_ms, frame_us, true, replay);
+        let physical = self.observe_inner(
+            physical_fragment,
+            &L7Info::None,
+            now_ms,
+            frame_us,
+            true,
+            replay,
+        );
         let mut result = self.observe_inner(reassembled, l7, now_ms, frame_us, false, replay)?;
         // A first fragment arriving last carries ports, so it may be the
         // packet that expired a stale reused tuple: keep that closure.
@@ -1152,7 +1180,10 @@ impl FlowTable {
                     last_seen_ms: row.last_seen_ms,
                     ja3_label: row.ja3_label,
                     history_complete: row.history_complete,
-                    observed_name: self.observed_names.lookup(&host, now_ms).map(str::to_string),
+                    observed_name: self
+                        .observed_names
+                        .lookup(&host, now_ms)
+                        .map(str::to_string),
                     host,
                 }
             })
@@ -1369,13 +1400,18 @@ mod tests {
 
     #[test]
     fn both_local_endpoints_share_one_flow_and_opposite_directions() {
-        for (a, b) in [("127.0.0.1", "127.0.0.1"), ("::1", "::1"),
-                       ("192.168.1.10", "192.168.1.11")] {
+        for (a, b) in [
+            ("127.0.0.1", "127.0.0.1"),
+            ("::1", "::1"),
+            ("192.168.1.10", "192.168.1.11"),
+        ] {
             let mut table = FlowTable::new(vec![a.into(), b.into()]);
             let mut request = tcp_packet(true, TcpFlags::default(), 100);
-            request.src_ip = a.into(); request.dst_ip = b.into();
+            request.src_ip = a.into();
+            request.dst_ip = b.into();
             let mut response = tcp_packet(false, TcpFlags::default(), 250);
-            response.src_ip = b.into(); response.dst_ip = a.into();
+            response.src_ip = b.into();
+            response.dst_ip = a.into();
             let (forward, direction) = table.key_for(&request).unwrap();
             let (reverse, reverse_direction) = table.key_for(&response).unwrap();
             assert_eq!(forward, reverse, "both local endpoints must share identity");
@@ -1384,7 +1420,10 @@ mod tests {
             table.observe(&response, &L7Info::None, 1);
             let snapshots = table.snapshot(1000);
             assert_eq!(snapshots.len(), 1);
-            assert_eq!(snapshots[0].tx_bytes_total + snapshots[0].rx_bytes_total, 350);
+            assert_eq!(
+                snapshots[0].tx_bytes_total + snapshots[0].rx_bytes_total,
+                350
+            );
             assert!(snapshots[0].tx_bytes_total > 0 && snapshots[0].rx_bytes_total > 0);
         }
     }
@@ -3015,15 +3054,33 @@ mod tests {
     fn an_unparsable_address_is_counted_and_not_recorded() {
         let mut table = rollup_table(vec![LOCAL_IP.to_string()], 10, 10);
         table.observe(&out_to("not-an-ip", 51000), &L7Info::None, 1);
-        assert_eq!(table.snapshot(1).len(), 1, "the flow itself is still tracked");
+        assert_eq!(
+            table.snapshot(1).len(),
+            1,
+            "the flow itself is still tracked"
+        );
         let (rows, bounds) = table.endpoint_snapshot(1000);
-        assert_eq!((rows.len(), bounds.unkeyed, bounds.totals.tx_packets), (0, 1, 0));
+        assert_eq!(
+            (rows.len(), bounds.unkeyed, bounds.totals.tx_packets),
+            (0, 1, 0)
+        );
         let (rows, bounds) = table.conversation_snapshot(1000);
-        assert_eq!((rows.len(), bounds.unkeyed, bounds.totals.tx_packets), (0, 1, 0));
+        assert_eq!(
+            (rows.len(), bounds.unkeyed, bounds.totals.tx_packets),
+            (0, 1, 0)
+        );
 
         let mut table = rollup_table(vec!["not-an-ip".to_string()], 10, 10);
-        table.observe(&flow_packet("not-an-ip", "10.0.0.1", 51000, 443), &L7Info::None, 1);
-        assert_eq!(table.snapshot(1).len(), 1, "the flow itself is still tracked");
+        table.observe(
+            &flow_packet("not-an-ip", "10.0.0.1", 51000, 443),
+            &L7Info::None,
+            1,
+        );
+        assert_eq!(
+            table.snapshot(1).len(),
+            1,
+            "the flow itself is still tracked"
+        );
         let (rows, bounds) = table.endpoint_snapshot(1000);
         assert_eq!((rows.len(), bounds.unkeyed), (1, 0));
         let (rows, bounds) = table.conversation_snapshot(1000);
@@ -3124,16 +3181,34 @@ mod tests {
         };
         let mut table = rollup_table(vec![LOCAL_IP.to_string()], 1, 1);
         table.observe(&out_to("10.0.0.1", 51000), &hello("label one"), 1);
-        assert_eq!(table.endpoint_snapshot(10).0[0].ja3_label, Some("label one"));
-        assert_eq!(table.conversation_snapshot(10).0[0].ja3_label, Some("label one"));
+        assert_eq!(
+            table.endpoint_snapshot(10).0[0].ja3_label,
+            Some("label one")
+        );
+        assert_eq!(
+            table.conversation_snapshot(10).0[0].ja3_label,
+            Some("label one")
+        );
 
         table.observe(&out_to("10.0.0.2", 51001), &hello("label two"), 2);
-        assert_eq!(table.endpoint_snapshot(20).0[0].ja3_label, Some("label two"));
-        assert_eq!(table.conversation_snapshot(20).0[0].ja3_label, Some("label two"));
+        assert_eq!(
+            table.endpoint_snapshot(20).0[0].ja3_label,
+            Some("label two")
+        );
+        assert_eq!(
+            table.conversation_snapshot(20).0[0].ja3_label,
+            Some("label two")
+        );
     }
 
     fn dns_answer(name: &str, ip: &str) -> DnsAnswer {
-        DnsAnswer { name: name.into(), rtype: 1, ttl: 300, data: ip.into(), data_truncated: false }
+        DnsAnswer {
+            name: name.into(),
+            rtype: 1,
+            ttl: 300,
+            data: ip.into(),
+            data_truncated: false,
+        }
     }
 
     fn table_with_remote_93_184_216_34() -> FlowTable {
@@ -3145,7 +3220,11 @@ mod tests {
     #[test]
     fn endpoint_snapshot_carries_a_live_observed_name() {
         let mut table = table_with_remote_93_184_216_34();
-        table.learn_dns_response("example.com", &[dns_answer("example.com", "93.184.216.34")], 0);
+        table.learn_dns_response(
+            "example.com",
+            &[dns_answer("example.com", "93.184.216.34")],
+            0,
+        );
         let (endpoints, _) = table.endpoint_snapshot(1000);
         assert_eq!(endpoints[0].observed_name.as_deref(), Some("example.com"));
     }
@@ -3153,7 +3232,11 @@ mod tests {
     #[test]
     fn endpoint_snapshot_omits_an_expired_name() {
         let mut table = table_with_remote_93_184_216_34();
-        table.learn_dns_response("example.com", &[dns_answer("example.com", "93.184.216.34")], 0);
+        table.learn_dns_response(
+            "example.com",
+            &[dns_answer("example.com", "93.184.216.34")],
+            0,
+        );
         let (endpoints, _) = table.endpoint_snapshot(crate::dns_names::MIN_NAME_RETENTION_MS);
         assert_eq!(endpoints[0].observed_name, None);
     }
@@ -3161,7 +3244,11 @@ mod tests {
     #[test]
     fn reset_clears_observed_names() {
         let mut table = table_with_remote_93_184_216_34();
-        table.learn_dns_response("example.com", &[dns_answer("example.com", "93.184.216.34")], 0);
+        table.learn_dns_response(
+            "example.com",
+            &[dns_answer("example.com", "93.184.216.34")],
+            0,
+        );
         assert_eq!(
             table.endpoint_snapshot(500).0[0].observed_name.as_deref(),
             Some("example.com")
@@ -3174,8 +3261,8 @@ mod tests {
 
     #[test]
     fn observed_name_evictions_are_readable_and_survive_reset() {
-        let mut table = FlowTable::new(vec!["192.168.1.10".to_string()])
-            .with_observed_name_capacity(1);
+        let mut table =
+            FlowTable::new(vec!["192.168.1.10".to_string()]).with_observed_name_capacity(1);
         assert_eq!(table.observed_name_evictions(), 0);
         table.learn_dns_response("a.com", &[dns_answer("a.com", "1.1.1.1")], 0);
         table.learn_dns_response("b.com", &[dns_answer("b.com", "2.2.2.2")], 1);
@@ -3242,7 +3329,13 @@ mod tcp_sample_tests {
         }
     }
 
-    fn segment(local_port: u16, outbound: bool, seq: u32, flags: TcpFlags, payload: &[u8]) -> ParsedPacket {
+    fn segment(
+        local_port: u16,
+        outbound: bool,
+        seq: u32,
+        flags: TcpFlags,
+        payload: &[u8],
+    ) -> ParsedPacket {
         let (src_ip, dst_ip, src_port, dst_port) = if outbound {
             (LOCAL, REMOTE, local_port, 443)
         } else {
@@ -3273,7 +3366,12 @@ mod tcp_sample_tests {
     }
 
     fn ack_flags(ack_number: u32, window_size: u16) -> TcpFlags {
-        TcpFlags { ack: true, ack_number, window_size, ..Default::default() }
+        TcpFlags {
+            ack: true,
+            ack_number,
+            window_size,
+            ..Default::default()
+        }
     }
 
     fn table() -> FlowTable {
@@ -3291,7 +3389,16 @@ mod tcp_sample_tests {
             segment(51000, true, 1000, ack_flags(1, 500), b"abc"),
             segment(51000, true, 1000, ack_flags(1, 500), b"abc"), // retransmission
             segment(51000, false, 1, ack_flags(1003, 700), b""),
-            segment(51000, true, 1003, TcpFlags { psh: true, ..ack_flags(1, 500) }, b"de"),
+            segment(
+                51000,
+                true,
+                1003,
+                TcpFlags {
+                    psh: true,
+                    ..ack_flags(1, 500)
+                },
+                b"de",
+            ),
         ];
         let mut retransmits = Vec::new();
         for (i, packet) in segments.iter().enumerate() {
@@ -3301,15 +3408,28 @@ mod tcp_sample_tests {
         assert_eq!(retransmits, vec![false, true, false, false]);
 
         let samples = view(&table, 51000).expect("a ring").samples;
-        assert_eq!(samples.len(), segments.len(), "exactly one sample per segment");
-        let marked: Vec<bool> = samples.iter().map(|s| s.mark & mark::RETRANSMIT != 0).collect();
-        assert_eq!(marked, retransmits, "the same is_retransmit observe returned");
+        assert_eq!(
+            samples.len(),
+            segments.len(),
+            "exactly one sample per segment"
+        );
+        let marked: Vec<bool> = samples
+            .iter()
+            .map(|s| s.mark & mark::RETRANSMIT != 0)
+            .collect();
+        assert_eq!(
+            marked, retransmits,
+            "the same is_retransmit observe returned"
+        );
         let s = samples[3];
         assert_eq!((s.seq, s.ack, s.win, s.len), (1003, 1, 500, 2));
         assert_eq!(s.flags, flag::ACK | flag::PSH);
         assert_eq!(s.mark & mark::OUTBOUND, mark::OUTBOUND);
         assert_eq!(samples[2].mark & mark::OUTBOUND, 0);
-        assert_eq!(s.t_us, 13_000, "observe without a frame time uses now_ms in microseconds");
+        assert_eq!(
+            s.t_us, 13_000,
+            "observe without a frame time uses now_ms in microseconds"
+        );
     }
 
     #[test]
@@ -3317,12 +3437,22 @@ mod tcp_sample_tests {
         let mut table = table();
         let data = segment(51000, true, 1000, ack_flags(1, 500), b"abc");
         let ack = segment(51000, false, 1, ack_flags(1003, 700), b"");
-        table.observe_frame(&data, None, &L7Info::None, 5, 5_000_123, false).unwrap();
-        let result = table.observe_frame(&ack, None, &L7Info::None, 5, 5_000_456, true).unwrap();
+        table
+            .observe_frame(&data, None, &L7Info::None, 5, 5_000_123, false)
+            .unwrap();
+        let result = table
+            .observe_frame(&ack, None, &L7Info::None, 5, 5_000_456, true)
+            .unwrap();
         assert!(!result.is_outbound);
         let samples = view(&table, 51000).unwrap().samples;
-        assert_eq!(samples.iter().map(|s| s.t_us).collect::<Vec<_>>(), vec![5_000_123, 5_000_456]);
-        assert_eq!((samples[1].mark & mark::RTT, samples[1].rtt_us), (mark::RTT, 333));
+        assert_eq!(
+            samples.iter().map(|s| s.t_us).collect::<Vec<_>>(),
+            vec![5_000_123, 5_000_456]
+        );
+        assert_eq!(
+            (samples[1].mark & mark::RTT, samples[1].rtt_us),
+            (mark::RTT, 333)
+        );
     }
 
     #[test]
@@ -3333,22 +3463,47 @@ mod tcp_sample_tests {
             let mut a = table();
             let mut b = table();
             let via_frame = a.observe_frame(&packet, None, &L7Info::None, 7, 7_000, replay);
-            let via_old = if replay { b.observe_replay(&packet, &L7Info::None, 7) } else { b.observe(&packet, &L7Info::None, 7) };
+            let via_old = if replay {
+                b.observe_replay(&packet, &L7Info::None, 7)
+            } else {
+                b.observe(&packet, &L7Info::None, 7)
+            };
             assert_eq!(via_frame, via_old);
             assert_eq!(a.snapshot(8).len(), b.snapshot(8).len());
-            assert_eq!(view(&a, 51000).unwrap().samples, view(&b, 51000).unwrap().samples);
+            assert_eq!(
+                view(&a, 51000).unwrap().samples,
+                view(&b, 51000).unwrap().samples
+            );
         }
     }
 
     #[test]
     fn the_handshake_window_scale_reaches_the_ring() {
         let mut table = table();
-        let syn = segment(51000, true, 999, TcpFlags { syn: true, window_size: 64_240, window_scale: Some(7), ..Default::default() }, b"");
+        let syn = segment(
+            51000,
+            true,
+            999,
+            TcpFlags {
+                syn: true,
+                window_size: 64_240,
+                window_scale: Some(7),
+                ..Default::default()
+            },
+            b"",
+        );
         let syn_ack = segment(
             51000,
             false,
             4_999,
-            TcpFlags { syn: true, ack: true, ack_number: 1000, window_size: 65_535, window_scale: Some(8), ..Default::default() },
+            TcpFlags {
+                syn: true,
+                ack: true,
+                ack_number: 1000,
+                window_size: 65_535,
+                window_scale: Some(8),
+                ..Default::default()
+            },
             b"",
         );
         let ack = segment(51000, true, 1000, ack_flags(5_000, 502), b"");
@@ -3375,22 +3530,45 @@ mod tcp_sample_tests {
             sni_len: 11,
         };
         let server_hello: &[u8] = &[22, 3, 3, 0, 0x7a, 2, 0, 0, 0x76, 3, 3];
-        let request = L7Info::Http { method: "GET".into(), path: "/x?secret=1".into() };
+        let request = L7Info::Http {
+            method: "GET".into(),
+            path: "/x?secret=1".into(),
+        };
         let segments = [
-            (segment(51000, true, 1000, ack_flags(1, 500), b"\x16\x03\x01hello"), hello),
-            (segment(51000, false, 5000, ack_flags(1, 500), server_hello), L7Info::None),
-            (segment(51000, true, 1100, ack_flags(1, 500), b"plain"), L7Info::None),
-            (segment(51000, true, 1200, ack_flags(1, 500), b"GET /x?secret=1"), request),
+            (
+                segment(51000, true, 1000, ack_flags(1, 500), b"\x16\x03\x01hello"),
+                hello,
+            ),
+            (
+                segment(51000, false, 5000, ack_flags(1, 500), server_hello),
+                L7Info::None,
+            ),
+            (
+                segment(51000, true, 1100, ack_flags(1, 500), b"plain"),
+                L7Info::None,
+            ),
+            (
+                segment(51000, true, 1200, ack_flags(1, 500), b"GET /x?secret=1"),
+                request,
+            ),
         ];
         for (i, (p, l7)) in segments.iter().enumerate() {
             table.observe(p, l7, i as u64).unwrap();
         }
         let view = view(&table, 51000).unwrap();
-        let labels: Vec<_> = view.labels.iter().map(|l| (l.index, l.kind, l.text().to_string())).collect();
+        let labels: Vec<_> = view
+            .labels
+            .iter()
+            .map(|l| (l.index, l.kind, l.text().to_string()))
+            .collect();
         assert_eq!(
             labels,
             vec![
-                (0, LabelKind::TlsClientHello, "ClientHello (SNI: example.com)".to_string()),
+                (
+                    0,
+                    LabelKind::TlsClientHello,
+                    "ClientHello (SNI: example.com)".to_string()
+                ),
                 (1, LabelKind::TlsServerHello, "ServerHello".to_string()),
                 (3, LabelKind::HttpRequest, "HTTP GET /x".to_string()),
             ]
@@ -3427,8 +3605,16 @@ mod tcp_sample_tests {
     #[test]
     fn evict_stale_releases_the_rings_of_the_flows_it_returns() {
         let mut table = table();
-        table.observe(&segment(51000, true, 1, ack_flags(1, 1), b"a"), &L7Info::None, 0);
-        table.observe(&segment(51001, true, 1, ack_flags(1, 1), b"a"), &L7Info::None, 1_799_000);
+        table.observe(
+            &segment(51000, true, 1, ack_flags(1, 1), b"a"),
+            &L7Info::None,
+            0,
+        );
+        table.observe(
+            &segment(51001, true, 1, ack_flags(1, 1), b"a"),
+            &L7Info::None,
+            1_799_000,
+        );
         assert_eq!(table.tcp_sample_store().rings(), 2);
         let evicted = table.evict_stale(1_800_500);
         assert_eq!(evicted.idle, vec![key(51000)]);
@@ -3440,8 +3626,16 @@ mod tcp_sample_tests {
     #[test]
     fn capacity_eviction_releases_rings_too() {
         let mut table = FlowTable::new_with_capacity(vec![LOCAL.to_string()], 1);
-        table.observe(&segment(51000, true, 1, ack_flags(1, 1), b"a"), &L7Info::None, 1);
-        table.observe(&segment(51001, true, 1, ack_flags(1, 1), b"a"), &L7Info::None, 2);
+        table.observe(
+            &segment(51000, true, 1, ack_flags(1, 1), b"a"),
+            &L7Info::None,
+            1,
+        );
+        table.observe(
+            &segment(51001, true, 1, ack_flags(1, 1), b"a"),
+            &L7Info::None,
+            2,
+        );
         let evicted = table.evict_stale(3);
         assert_eq!(evicted.capacity, vec![key(51000)]);
         assert_eq!(table.tcp_sample_store().rings(), 1);
@@ -3456,13 +3650,19 @@ mod tcp_sample_tests {
         let first = view(&table, 51000).unwrap().generation;
         // Idle past the TCP threshold: observe_replay expires the old flow
         // on arrival and starts a new one with the same tuple.
-        let result = table.observe_replay(&packet, &L7Info::None, 1_900_000).unwrap();
+        let result = table
+            .observe_replay(&packet, &L7Info::None, 1_900_000)
+            .unwrap();
         assert!(result.closed_connection_id.is_some());
         let second = view(&table, 51000).unwrap();
         assert_ne!(second.generation, first);
         assert_eq!(second.generation.0, first.0, "same epoch");
         assert_eq!(second.samples.len(), 1, "the new flow's ring starts empty");
-        assert_eq!(table.tcp_sample_store().rings(), 1, "the old ring was released, not leaked");
+        assert_eq!(
+            table.tcp_sample_store().rings(),
+            1,
+            "the old ring was released, not leaked"
+        );
     }
 
     #[test]
@@ -3470,10 +3670,17 @@ mod tcp_sample_tests {
         let mut table = table();
         let packet = segment(51000, true, 1, ack_flags(1, 1), b"a");
         table.observe_replay(&packet, &L7Info::None, 0).unwrap();
-        let result = table.observe_replay(&packet, &L7Info::None, 1_900_000).unwrap();
+        let result = table
+            .observe_replay(&packet, &L7Info::None, 1_900_000)
+            .unwrap();
         assert_eq!(result.closed_key, Some(key(51000)));
-        assert_eq!(result.closed_connection_id, Some(key(51000).connection_id()));
-        let open = table.observe_replay(&packet, &L7Info::None, 1_900_001).unwrap();
+        assert_eq!(
+            result.closed_connection_id,
+            Some(key(51000).connection_id())
+        );
+        let open = table
+            .observe_replay(&packet, &L7Info::None, 1_900_001)
+            .unwrap();
         assert_eq!((open.closed_key, open.closed_connection_id), (None, None));
     }
 
@@ -3497,27 +3704,49 @@ mod tcp_sample_tests {
             .observe_reassembled_replay(&first_fragment, &packet, &L7Info::None, 1_900_000)
             .unwrap();
         assert_eq!(result.closed_key, Some(key(51000)));
-        assert_eq!(result.closed_connection_id, Some(key(51000).connection_id()));
+        assert_eq!(
+            result.closed_connection_id,
+            Some(key(51000).connection_id())
+        );
     }
 
     #[test]
     fn reset_clears_every_ring() {
         let mut table = table();
-        table.observe(&segment(51000, true, 1, ack_flags(1, 1), b"a"), &L7Info::None, 1);
-        table.observe(&segment(51001, true, 1, ack_flags(1, 1), b"a"), &L7Info::None, 1);
+        table.observe(
+            &segment(51000, true, 1, ack_flags(1, 1), b"a"),
+            &L7Info::None,
+            1,
+        );
+        table.observe(
+            &segment(51001, true, 1, ack_flags(1, 1), b"a"),
+            &L7Info::None,
+            1,
+        );
         table.reset(vec![LOCAL.to_string()]);
-        assert_eq!((table.tcp_sample_store().rings(), table.tcp_sample_store().reserved_bytes()), (0, 0));
+        assert_eq!(
+            (
+                table.tcp_sample_store().rings(),
+                table.tcp_sample_store().reserved_bytes()
+            ),
+            (0, 0)
+        );
         assert!(view(&table, 51000).is_none());
     }
 
     #[test]
     fn every_flow_table_draws_its_own_random_epoch() {
-        assert_ne!(table().tcp_sample_store().epoch(), table().tcp_sample_store().epoch());
+        assert_ne!(
+            table().tcp_sample_store().epoch(),
+            table().tcp_sample_store().epoch()
+        );
     }
 
     // ---- Task 3: the `get_tcp_samples` handler (`wire::answer_tcp_samples`) ----
 
-    use crate::wire::{self, TcpSamplesRequest, TCP_SAMPLES_MAX_LINE_BYTES, TCP_SAMPLES_MAX_PER_REPLY};
+    use crate::wire::{
+        self, TcpSamplesRequest, TCP_SAMPLES_MAX_LINE_BYTES, TCP_SAMPLES_MAX_PER_REPLY,
+    };
     use serde_json::Value;
     use std::sync::Mutex;
 
@@ -3528,19 +3757,27 @@ mod tcp_sample_tests {
         let mut table = table();
         for i in 0..n {
             let packet = segment(local_port, true, 1000 + i as u32, ack_flags(1, 500), b"x");
-            table.observe(&packet, &L7Info::None, 10 + i as u64).unwrap();
+            table
+                .observe(&packet, &L7Info::None, 10 + i as u64)
+                .unwrap();
         }
         Mutex::new(table)
     }
 
-    fn ask(table: &Mutex<FlowTable>, connection_id: &str, generation: Option<String>, from_index: u64) -> Value {
+    fn ask(
+        table: &Mutex<FlowTable>,
+        connection_id: &str,
+        generation: Option<String>,
+        from_index: u64,
+    ) -> Value {
         let request = TcpSamplesRequest {
             request_id: RID.into(),
             connection_id: connection_id.into(),
             generation,
             from_index,
         };
-        let line = wire::answer_tcp_samples(table, &request, TCP_SAMPLES_MAX_LINE_BYTES).expect("a reply line");
+        let line = wire::answer_tcp_samples(table, &request, TCP_SAMPLES_MAX_LINE_BYTES)
+            .expect("a reply line");
         serde_json::from_str(&line).unwrap()
     }
 
@@ -3565,10 +3802,19 @@ mod tcp_sample_tests {
     #[test]
     fn handler_answers_found_false_for_unknown_or_unparseable_ids() {
         let table = table_with(51000, 3);
-        for unknown in [id(52000), "Udp-192.168.1.10:5353-224.0.0.251:5353".into(), "not a flow \u{1}€".into(), "Tcp-192.168.1.10:51000-93.184.216.34:0443".into()] {
+        for unknown in [
+            id(52000),
+            "Udp-192.168.1.10:5353-224.0.0.251:5353".into(),
+            "not a flow \u{1}€".into(),
+            "Tcp-192.168.1.10:51000-93.184.216.34:0443".into(),
+        ] {
             let reply = ask(&table, &unknown, None, 0);
             assert_eq!(reply["found"], false, "{unknown}");
-            assert_eq!(reply["connectionId"].as_str(), Some(unknown.as_str()), "echoed byte for byte");
+            assert_eq!(
+                reply["connectionId"].as_str(),
+                Some(unknown.as_str()),
+                "echoed byte for byte"
+            );
             assert!(reply.get("samples").is_none());
         }
         assert_eq!(ask(&table, &id(51000), None, 0)["found"], true);
@@ -3587,7 +3833,11 @@ mod tcp_sample_tests {
             "garbage".into(),
         ] {
             let reply = ask(&table, &id(51000), Some(asked.clone()), 0);
-            assert_eq!((reply["found"].as_bool(), reply["stale"].as_bool()), (Some(true), Some(true)), "{asked}");
+            assert_eq!(
+                (reply["found"].as_bool(), reply["stale"].as_bool()),
+                (Some(true), Some(true)),
+                "{asked}"
+            );
             assert_eq!(reply["generation"].as_str(), Some(current.as_str()));
             assert!(reply.get("samples").is_none());
         }
@@ -3598,18 +3848,34 @@ mod tcp_sample_tests {
     fn handler_from_index_at_or_past_the_write_index_returns_nothing() {
         let table = table_with(51000, 5);
         assert_eq!(page(&ask(&table, &id(51000), None, 5)), (0, 5, false, 0, 0));
-        assert_eq!(page(&ask(&table, &id(51000), None, 900)), (0, 5, false, 0, 0), "nextIndex is the write index");
+        assert_eq!(
+            page(&ask(&table, &id(51000), None, 900)),
+            (0, 5, false, 0, 0),
+            "nextIndex is the write index"
+        );
     }
 
     #[test]
     fn handler_pages_at_most_3072_samples() {
         assert_eq!(TCP_SAMPLES_MAX_PER_REPLY, 3072);
         let exact = table_with(51000, 3072);
-        assert_eq!(page(&ask(&exact, &id(51000), None, 0)), (0, 3072, false, 0, 3072));
+        assert_eq!(
+            page(&ask(&exact, &id(51000), None, 0)),
+            (0, 3072, false, 0, 3072)
+        );
         let over = table_with(51000, 3073);
-        assert_eq!(page(&ask(&over, &id(51000), None, 0)), (0, 3072, true, 0, 3072));
-        assert_eq!(page(&ask(&over, &id(51000), None, 3072)), (0, 3073, false, 0, 1));
-        assert_eq!(page(&ask(&over, &id(51000), None, 100)), (0, 3073, false, 0, 2973));
+        assert_eq!(
+            page(&ask(&over, &id(51000), None, 0)),
+            (0, 3072, true, 0, 3072)
+        );
+        assert_eq!(
+            page(&ask(&over, &id(51000), None, 3072)),
+            (0, 3073, false, 0, 1)
+        );
+        assert_eq!(
+            page(&ask(&over, &id(51000), None, 100)),
+            (0, 3073, false, 0, 2973)
+        );
     }
 
     #[test]
@@ -3620,13 +3886,27 @@ mod tcp_sample_tests {
         let one = ask(&table, &id(51000), None, 0);
         assert_eq!(page(&one), (first, first + 3072, true, first, 3072));
         let two = ask(&table, &id(51000), None, one["nextIndex"].as_u64().unwrap());
-        assert_eq!(page(&two), (first, n as u64, false, 0, SAMPLES_PER_RING - 3072));
+        assert_eq!(
+            page(&two),
+            (first, n as u64, false, 0, SAMPLES_PER_RING - 3072)
+        );
 
-        let seq = |r: &Value| -> Vec<u64> { r["samples"]["seq"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect() };
+        let seq = |r: &Value| -> Vec<u64> {
+            r["samples"]["seq"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap())
+                .collect()
+        };
         let joined: Vec<u64> = seq(&one).into_iter().chain(seq(&two)).collect();
         let ring = view(&table.lock().unwrap(), 51000).unwrap();
         let base = ring.seq_base.0;
-        let expected: Vec<u64> = ring.samples.iter().map(|s| u64::from(s.seq.wrapping_sub(base))).collect();
+        let expected: Vec<u64> = ring
+            .samples
+            .iter()
+            .map(|s| u64::from(s.seq.wrapping_sub(base)))
+            .collect();
         assert_eq!(joined, expected, "two pages equal the ring");
     }
 
@@ -3634,9 +3914,18 @@ mod tcp_sample_tests {
     fn capture_stats_cost_reports_live_rings_by_reserved_capacity() {
         use crate::tcp_samples::{MAX_RINGS, RING_RESERVED_BYTES};
         let mut table = table();
-        assert_eq!(wire::TcpSampleCostJson::of(table.tcp_sample_store()), wire::TcpSampleCostJson::default());
+        assert_eq!(
+            wire::TcpSampleCostJson::of(table.tcp_sample_store()),
+            wire::TcpSampleCostJson::default()
+        );
         for port in 0..(MAX_RINGS as u16 + 2) {
-            table.observe(&segment(40000 + port, true, 1, ack_flags(1, 500), b"x"), &L7Info::None, 10 + u64::from(port)).unwrap();
+            table
+                .observe(
+                    &segment(40000 + port, true, 1, ack_flags(1, 500), b"x"),
+                    &L7Info::None,
+                    10 + u64::from(port),
+                )
+                .unwrap();
         }
         let cost = wire::TcpSampleCostJson::of(table.tcp_sample_store());
         assert_eq!(
@@ -3652,10 +3941,21 @@ mod tcp_sample_tests {
     #[test]
     fn handler_writes_nothing_over_a_lower_ceiling() {
         let table = table_with(51000, 10);
-        let request = TcpSamplesRequest { request_id: RID.into(), connection_id: id(51000), generation: None, from_index: 0 };
+        let request = TcpSamplesRequest {
+            request_id: RID.into(),
+            connection_id: id(51000),
+            generation: None,
+            from_index: 0,
+        };
         let line = wire::answer_tcp_samples(&table, &request, TCP_SAMPLES_MAX_LINE_BYTES).unwrap();
-        assert_eq!(wire::answer_tcp_samples(&table, &request, line.len()), Some(line.clone()));
-        assert_eq!(wire::answer_tcp_samples(&table, &request, line.len() - 1), None);
+        assert_eq!(
+            wire::answer_tcp_samples(&table, &request, line.len()),
+            Some(line.clone())
+        );
+        assert_eq!(
+            wire::answer_tcp_samples(&table, &request, line.len() - 1),
+            None
+        );
     }
 }
 
@@ -3678,7 +3978,10 @@ mod from_connection_id_tests {
     #[test]
     fn ipv4_round_trips() {
         let key = tcp("192.168.1.10", 51000, "93.184.216.34", 443);
-        assert_eq!(key.connection_id(), "Tcp-192.168.1.10:51000-93.184.216.34:443");
+        assert_eq!(
+            key.connection_id(),
+            "Tcp-192.168.1.10:51000-93.184.216.34:443"
+        );
         assert_eq!(FlowKey::from_connection_id(&key.connection_id()), Some(key));
     }
 
@@ -3687,7 +3990,10 @@ mod from_connection_id_tests {
         let key = tcp("fe80::1", 0, "2001:db8::ff00:42:8329", 65535);
         assert_eq!(FlowKey::from_connection_id(&key.connection_id()), Some(key));
         let mapped = tcp("::ffff:192.0.2.1", 80, "::", 1);
-        assert_eq!(FlowKey::from_connection_id(&mapped.connection_id()), Some(mapped));
+        assert_eq!(
+            FlowKey::from_connection_id(&mapped.connection_id()),
+            Some(mapped)
+        );
     }
 
     #[test]
@@ -3738,7 +4044,12 @@ mod from_connection_id_tests {
 
     #[test]
     fn a_128_character_id_is_handled() {
-        let key = tcp("2001:db8:aaaa:bbbb:cccc:dddd:eeee:ffff", 65535, "2001:db8:1111:2222:3333:4444:5555:6666", 65535);
+        let key = tcp(
+            "2001:db8:aaaa:bbbb:cccc:dddd:eeee:ffff",
+            65535,
+            "2001:db8:1111:2222:3333:4444:5555:6666",
+            65535,
+        );
         let id = key.connection_id();
         let padded = format!("{id}{}", "0".repeat(128 - id.len()));
         assert_eq!(padded.len(), 128);

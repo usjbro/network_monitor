@@ -61,7 +61,7 @@ Run the checks that apply to what you changed (CI runs them all; `CONTRIBUTING.m
 
 ```sh
 npx vitest run && ./node_modules/.bin/tsc --noEmit && npm run lint     # tests (web)
-(cd capture-agent && cargo test --locked && cargo clippy --all-targets --locked -- -D warnings)  # tests (Rust)
+(cd capture-agent && cargo fmt --check && (cd fuzz && cargo fmt --check) && cargo test --locked && cargo clippy --all-targets --locked -- -D warnings)  # tests (Rust)
 node .github/scripts/check-agent-docs-sync.mjs                           # Standing Rules sync
 deploy/test-mtls-rejection.sh                                            # exposure: after any deploy/ change
 git diff origin/main -- . ':!*.md' | grep -nE '0\.0\.0\.0|\[::\]|-H +0' # exposure: manual bind check; should print nothing

@@ -88,10 +88,16 @@ fn replay_reports_length_proven_truncation_once_and_avoids_snaplen_false_positiv
         ] {
             let file = fixture(format, label, data, original_len);
             let stderr = replay_stderr(&file.0);
-            let warnings = stderr.lines().filter(|line| line.contains("frames are being cut short")).count();
+            let warnings = stderr
+                .lines()
+                .filter(|line| line.contains("frames are being cut short"))
+                .count();
             assert_eq!(warnings, expected_warnings, "{format}/{label}: {stderr}");
             if expected_warnings != 0 {
-                assert!(stderr.contains("incomplete — frames truncated at capture"), "{stderr}");
+                assert!(
+                    stderr.contains("incomplete — frames truncated at capture"),
+                    "{stderr}"
+                );
             }
         }
     }

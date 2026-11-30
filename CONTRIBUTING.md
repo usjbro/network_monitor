@@ -14,6 +14,7 @@ See [docs/architecture.md](docs/architecture.md) for how the pieces fit together
 ```bash
 # Rust
 cd capture-agent
+cargo fmt --check && (cd fuzz && cargo fmt --check)   # CI fails on unformatted code; fix with cargo fmt
 cargo test
 cargo fuzz run parse_packet -- -max_total_time=30      # if touching parse.rs
 cargo fuzz run http2_reassembly -- -max_total_time=30  # if touching http2.rs

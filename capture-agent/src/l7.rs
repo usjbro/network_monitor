@@ -6,7 +6,10 @@ use zeroize::Zeroize;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum L7Info {
-    Http { method: String, path: String },
+    Http {
+        method: String,
+        path: String,
+    },
     /// An HTTP response's status line (e.g. the "200" in `HTTP/1.1 200 OK`).
     /// Kept as its own variant rather than an optional field on `Http`
     /// above — a request has a method and a path but no status, a response
@@ -31,7 +34,11 @@ pub enum L7Info {
     /// first question's type (`0` when the question is truncated before its
     /// type field). Both exist for JAM-15's request/response matching
     /// (`transaction.rs`).
-    Dns { query_name: String, id: u16, qtype: u16 },
+    Dns {
+        query_name: String,
+        id: u16,
+        qtype: u16,
+    },
     /// A DNS response (QR bit set), JAM-15. Kept apart from `Dns` for the
     /// same reason `HttpResponse` is kept apart from `Http`: the two carry
     /// different facts, and before this variant existed a response's echoed
@@ -123,11 +130,19 @@ fn sniff_http_response(payload: &[u8]) -> Option<L7Info> {
     let status = parts.next()?;
     if status.len() == 3 && status.bytes().all(|b| b.is_ascii_digit()) {
         // `first_complete_line` found a newline, so this position exists.
-        let headers = payload.iter().position(|b| *b == b'\n').map_or(&[][..], |n| &payload[n + 1..]);
+        let headers = payload
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(&[][..], |n| &payload[n + 1..]);
         let (content_type, content_length) = parse_response_headers(headers);
         let reason = parse_reason(first_line, status);
         let reason = redact_reason(reason);
-        Some(L7Info::HttpResponse { status: status.to_string(), reason, content_type, content_length })
+        Some(L7Info::HttpResponse {
+            status: status.to_string(),
+            reason,
+            content_type,
+            content_length,
+        })
     } else {
         None
     }
@@ -201,8 +216,13 @@ fn parse_response_headers(after_status_line: &[u8]) -> (Option<String>, Option<u
     let mut content_type = Seen::Unseen;
     let mut content_length = Seen::Unseen;
     let mut last = Last::Other;
-    for line in window.split_inclusive(|b| *b == b'\n').take(MAX_HTTP_HEADER_LINES) {
-        let Some(line) = line.strip_suffix(b"\n") else { break };
+    for line in window
+        .split_inclusive(|b| *b == b'\n')
+        .take(MAX_HTTP_HEADER_LINES)
+    {
+        let Some(line) = line.strip_suffix(b"\n") else {
+            break;
+        };
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         if line.is_empty() {
             break;
@@ -218,7 +238,9 @@ fn parse_response_headers(after_status_line: &[u8]) -> (Option<String>, Option<u
             continue;
         }
         last = Last::Other;
-        let Some(colon) = line.iter().position(|b| *b == b':') else { continue };
+        let Some(colon) = line.iter().position(|b| *b == b':') else {
+            continue;
+        };
         let (name, value) = (&line[..colon], trim_ows(&line[colon + 1..]));
         if name.eq_ignore_ascii_case(b"content-type") {
             last = Last::Type;
@@ -422,8 +444,16 @@ fn dns_txt_text(rdata: &[u8], budget: usize) -> (String, bool) {
     // `key=value` or `key: value` TXT is judged on its key like an HTTP header;
     // only the first separator counts, so a colon in a value changes nothing.
     // No sensitive name is anywhere near 64 bytes, so a longer key is not copied.
-    let key = unescaped.split(['=', ':']).next().unwrap_or_default().trim();
-    let name = if key.len() <= 64 { key.to_string() } else { String::new() };
+    let key = unescaped
+        .split(['=', ':'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let name = if key.len() <= 64 {
+        key.to_string()
+    } else {
+        String::new()
+    };
     let mut pair = [(name, unescaped)];
     redact_headers(&mut pair);
     let [(_, judged)] = pair;
@@ -465,7 +495,9 @@ fn dns_rdata_text(msg: &[u8], rtype: u16, rdata_offset: usize, rdata: &[u8]) -> 
         }
         // CNAME, NS and PTR RDATA is a name, which may itself be compressed,
         // so it is read against the whole message, not the RDATA slice.
-        (5 | 2 | 12, _) => read_dns_name(msg, rdata_offset).map(|(name, _)| name).unwrap_or_default(),
+        (5 | 2 | 12, _) => read_dns_name(msg, rdata_offset)
+            .map(|(name, _)| name)
+            .unwrap_or_default(),
         _ => String::new(),
     }
 }
@@ -494,8 +526,14 @@ fn sniff_dns(payload: &[u8]) -> Option<L7Info> {
     }
     let qtype_bytes = payload.get(after_name..after_name + 2);
     if !is_response {
-        let qtype = qtype_bytes.map(|b| u16::from_be_bytes([b[0], b[1]])).unwrap_or(0);
-        return Some(L7Info::Dns { query_name, id, qtype });
+        let qtype = qtype_bytes
+            .map(|b| u16::from_be_bytes([b[0], b[1]]))
+            .unwrap_or(0);
+        return Some(L7Info::Dns {
+            query_name,
+            id,
+            qtype,
+        });
     }
 
     // A response must carry its whole question (type and class) for its
@@ -523,13 +561,19 @@ fn sniff_dns(payload: &[u8]) -> Option<L7Info> {
     }
     if questions_skipped && qdcount <= 16 {
         for _ in 0..(answer_count as usize).min(MAX_DNS_ANSWERS) {
-            let Some((name, after)) = read_dns_name(payload, pos) else { break };
-            let Some(fixed) = payload.get(after..after + 10) else { break };
+            let Some((name, after)) = read_dns_name(payload, pos) else {
+                break;
+            };
+            let Some(fixed) = payload.get(after..after + 10) else {
+                break;
+            };
             let rtype = u16::from_be_bytes([fixed[0], fixed[1]]);
             let ttl = u32::from_be_bytes([fixed[4], fixed[5], fixed[6], fixed[7]]);
             let rdlength = u16::from_be_bytes([fixed[8], fixed[9]]) as usize;
             let rdata_offset = after + 10;
-            let Some(rdata) = payload.get(rdata_offset..rdata_offset + rdlength) else { break };
+            let Some(rdata) = payload.get(rdata_offset..rdata_offset + rdlength) else {
+                break;
+            };
             let (data, data_truncated) = if rtype == 16 {
                 let (text, truncated) = dns_txt_text(rdata, txt_budget);
                 txt_budget -= text.len();
@@ -537,11 +581,24 @@ fn sniff_dns(payload: &[u8]) -> Option<L7Info> {
             } else {
                 (dns_rdata_text(payload, rtype, rdata_offset, rdata), false)
             };
-            answers.push(DnsAnswer { name, rtype, ttl, data, data_truncated });
+            answers.push(DnsAnswer {
+                name,
+                rtype,
+                ttl,
+                data,
+                data_truncated,
+            });
             pos = rdata_offset + rdlength;
         }
     }
-    Some(L7Info::DnsResponse { query_name, id, qtype, rcode, answer_count, answers })
+    Some(L7Info::DnsResponse {
+        query_name,
+        id,
+        qtype,
+        rcode,
+        answer_count,
+        answers,
+    })
 }
 
 /// The conventional mnemonic for a DNS record type, for display. Unknown
@@ -600,7 +657,13 @@ pub(crate) mod dns_test_support {
 
     /// Each answer is `(rtype, ttl, rdata)` and is named with a compression
     /// pointer to the question name at offset 12, as real resolvers do.
-    pub(crate) fn response(id: u16, name: &str, qtype: u16, rcode: u8, answers: &[(u16, u32, Vec<u8>)]) -> Vec<u8> {
+    pub(crate) fn response(
+        id: u16,
+        name: &str,
+        qtype: u16,
+        rcode: u8,
+        answers: &[(u16, u32, Vec<u8>)],
+    ) -> Vec<u8> {
         let mut buf = id.to_be_bytes().to_vec();
         buf.extend_from_slice(&[0x81, 0x80 | rcode, 0x00, 0x01]);
         buf.extend_from_slice(&(answers.len() as u16).to_be_bytes());
@@ -621,7 +684,12 @@ pub(crate) mod dns_test_support {
 }
 
 fn parse_u16_list(bytes: &[u8]) -> Vec<u16> {
-    bytes.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect()
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_be_bytes(*c))
+        .collect()
 }
 
 fn sniff_tls_client_hello(payload: &[u8]) -> Option<L7Info> {
@@ -642,7 +710,8 @@ fn sniff_tls_client_hello(payload: &[u8]) -> Option<L7Info> {
     let session_id_len = *payload.get(idx)? as usize;
     idx += 1 + session_id_len;
 
-    let cipher_suites_len = u16::from_be_bytes([*payload.get(idx)?, *payload.get(idx + 1)?]) as usize;
+    let cipher_suites_len =
+        u16::from_be_bytes([*payload.get(idx)?, *payload.get(idx + 1)?]) as usize;
     idx += 2;
     let cipher_suites = parse_u16_list(payload.get(idx..idx + cipher_suites_len)?);
     idx += cipher_suites_len;
@@ -700,14 +769,27 @@ fn sniff_tls_client_hello(payload: &[u8]) -> Option<L7Info> {
     }
 
     let sni = sni?; // SNI absence keeps existing behavior: no TlsClientHello at all
-    let fields = ClientHelloFields { tls_version, cipher_suites, extensions, elliptic_curves, ec_point_formats };
+    let fields = ClientHelloFields {
+        tls_version,
+        cipher_suites,
+        extensions,
+        elliptic_curves,
+        ec_point_formats,
+    };
     let ja3 = Some(compute_ja3(&fields));
     let ja3_label = ja3.as_deref().and_then(label_for_ja3);
     // random is the 32 bytes right after the 2-byte client_version, i.e.
     // offset 11..43 of the record (record header(5) + handshake header(4) +
     // client_version(2) = 11).
     let client_random = payload.get(11..43).map(|b| b.to_vec());
-    Some(L7Info::TlsClientHello { sni, ja3, ja3_label, client_random, sni_offset, sni_len })
+    Some(L7Info::TlsClientHello {
+        sni,
+        ja3,
+        ja3_label,
+        client_random,
+        sni_offset,
+        sni_len,
+    })
 }
 
 /// How far past the status line the header scan reads, and how many lines it
@@ -804,7 +886,9 @@ pub fn sniff_dns_tcp(stream: &[u8]) -> L7Sniff {
         return L7Sniff::Undecided;
     }
     let Some(message) = stream.get(2..2 + declared) else {
-        return L7Sniff::NeedMoreBytes { at_least: 2 + declared - stream.len() };
+        return L7Sniff::NeedMoreBytes {
+            at_least: 2 + declared - stream.len(),
+        };
     };
     match sniff_dns(message) {
         Some(info) => L7Sniff::Decided(info),
@@ -815,7 +899,11 @@ pub fn sniff_dns_tcp(stream: &[u8]) -> L7Sniff {
 /// Whether a packet is DNS over TCP: TCP with either port 53. This is a
 /// port test and nothing more, so `sniff_for_transport` does not let it hide
 /// HTTP or TLS from source port 53.
-pub fn is_dns_over_tcp(protocol: TransportProtocol, src_port: Option<u16>, dst_port: Option<u16>) -> bool {
+pub fn is_dns_over_tcp(
+    protocol: TransportProtocol,
+    src_port: Option<u16>,
+    dst_port: Option<u16>,
+) -> bool {
     protocol == TransportProtocol::Tcp && (src_port == Some(53) || dst_port == Some(53))
 }
 
@@ -925,7 +1013,10 @@ fn unterminated_http_start_line(payload: &[u8]) -> bool {
     }
     // Printable ASCII (plus a bare CR, which can legitimately be the last
     // byte of a start line split across a segment boundary).
-    if !payload.iter().all(|b| (0x20..0x7f).contains(b) || *b == b'\r') {
+    if !payload
+        .iter()
+        .all(|b| (0x20..0x7f).contains(b) || *b == b'\r')
+    {
         return false;
     }
     let looks_like_request = HTTP_METHODS.iter().any(|method| {
@@ -964,7 +1055,7 @@ pub(crate) fn build_client_hello(sni: &str) -> Vec<u8> {
     hs.extend_from_slice(&[0x03, 0x03]); // client_version
     hs.extend_from_slice(&[0u8; 32]); // random
     hs.push(0x00); // session_id_len = 0
-    // cipher_suites: 2 suites = 4 bytes
+                   // cipher_suites: 2 suites = 4 bytes
     hs.extend_from_slice(&[0x00, 0x04]);
     hs.extend_from_slice(&[0x13, 0x01, 0xc0, 0x2f]);
     hs.push(0x01); // compression_methods_len = 1
@@ -1049,14 +1140,26 @@ mod tests {
         assert!(matches!(sniff_l7(request, Some(80)), L7Info::Http { .. }));
 
         let response = b"HTTP/1.1 301 Moved Permanently\r\nLocation: /new\r\n\r\n";
-        assert!(matches!(sniff_l7(response, Some(51000)), L7Info::HttpResponse { .. }));
+        assert!(matches!(
+            sniff_l7(response, Some(51000)),
+            L7Info::HttpResponse { .. }
+        ));
     }
 
     #[test]
     fn returns_none_for_a_status_line_with_a_non_numeric_or_wrong_length_code() {
-        assert!(matches!(sniff_l7(b"HTTP/1.1 OK\r\n\r\n", Some(51000)), L7Info::None));
-        assert!(matches!(sniff_l7(b"HTTP/1.1 20 OK\r\n\r\n", Some(51000)), L7Info::None));
-        assert!(matches!(sniff_l7(b"HTTP/1.1 20000 OK\r\n\r\n", Some(51000)), L7Info::None));
+        assert!(matches!(
+            sniff_l7(b"HTTP/1.1 OK\r\n\r\n", Some(51000)),
+            L7Info::None
+        ));
+        assert!(matches!(
+            sniff_l7(b"HTTP/1.1 20 OK\r\n\r\n", Some(51000)),
+            L7Info::None
+        ));
+        assert!(matches!(
+            sniff_l7(b"HTTP/1.1 20000 OK\r\n\r\n", Some(51000)),
+            L7Info::None
+        ));
     }
 
     #[test]
@@ -1077,7 +1180,11 @@ mod tests {
         payload.extend_from_slice(&[0x00, 0x01]); // QCLASS IN
 
         match sniff_l7(&payload, Some(53)) {
-            L7Info::Dns { query_name, id, qtype } => {
+            L7Info::Dns {
+                query_name,
+                id,
+                qtype,
+            } => {
                 assert_eq!(query_name, "a.com");
                 assert_eq!(id, 0x1234);
                 assert_eq!(qtype, 1);
@@ -1097,10 +1204,20 @@ mod tests {
             "example.com",
             1,
             0,
-            &[(1, 300, vec![93, 184, 216, 34]), (1, 60, vec![93, 184, 216, 35])],
+            &[
+                (1, 300, vec![93, 184, 216, 34]),
+                (1, 60, vec![93, 184, 216, 35]),
+            ],
         );
         match sniff_l7(&msg, Some(51000)) {
-            L7Info::DnsResponse { query_name, id, qtype, rcode, answer_count, answers } => {
+            L7Info::DnsResponse {
+                query_name,
+                id,
+                qtype,
+                rcode,
+                answer_count,
+                answers,
+            } => {
                 assert_eq!(query_name, "example.com");
                 assert_eq!(id, 0xbeef);
                 assert_eq!(qtype, 1);
@@ -1109,8 +1226,20 @@ mod tests {
                 assert_eq!(
                     answers,
                     vec![
-                        DnsAnswer { name: "example.com".into(), rtype: 1, ttl: 300, data: "93.184.216.34".into(), data_truncated: false },
-                        DnsAnswer { name: "example.com".into(), rtype: 1, ttl: 60, data: "93.184.216.35".into(), data_truncated: false },
+                        DnsAnswer {
+                            name: "example.com".into(),
+                            rtype: 1,
+                            ttl: 300,
+                            data: "93.184.216.34".into(),
+                            data_truncated: false
+                        },
+                        DnsAnswer {
+                            name: "example.com".into(),
+                            rtype: 1,
+                            ttl: 60,
+                            data: "93.184.216.35".into(),
+                            data_truncated: false
+                        },
                     ]
                 );
             }
@@ -1119,10 +1248,16 @@ mod tests {
     }
 
     fn txt_data(rdatas: &[Vec<u8>]) -> Vec<(String, bool)> {
-        let answers: Vec<(u16, u32, Vec<u8>)> = rdatas.iter().map(|r| (16u16, 60u32, r.clone())).collect();
+        let answers: Vec<(u16, u32, Vec<u8>)> =
+            rdatas.iter().map(|r| (16u16, 60u32, r.clone())).collect();
         let msg = response(1, "t.example.com", 16, 0, &answers);
-        let L7Info::DnsResponse { answers, .. } = sniff_l7(&msg, None) else { panic!("expected DnsResponse") };
-        answers.into_iter().map(|a| (a.data, a.data_truncated)).collect()
+        let L7Info::DnsResponse { answers, .. } = sniff_l7(&msg, None) else {
+            panic!("expected DnsResponse")
+        };
+        answers
+            .into_iter()
+            .map(|a| (a.data, a.data_truncated))
+            .collect()
     }
 
     /// RDATA of character-strings carrying `text`, split at 255 bytes.
@@ -1137,12 +1272,18 @@ mod tests {
 
     #[test]
     fn txt_joins_character_strings() {
-        assert_eq!(txt_data(&[b"\x03v=s\x03pf1".to_vec()]), vec![("v=spf1".to_string(), false)]);
+        assert_eq!(
+            txt_data(&[b"\x03v=s\x03pf1".to_vec()]),
+            vec![("v=spf1".to_string(), false)]
+        );
     }
 
     #[test]
     fn txt_escapes_non_printable_and_backslash() {
-        assert_eq!(txt_data(&[b"\x03a\x00\\".to_vec()]), vec![("a\\000\\\\".to_string(), false)]);
+        assert_eq!(
+            txt_data(&[b"\x03a\x00\\".to_vec()]),
+            vec![("a\\000\\\\".to_string(), false)]
+        );
     }
 
     #[test]
@@ -1171,7 +1312,13 @@ mod tests {
     #[test]
     fn txt_response_budget_is_shared_across_answers() {
         let rdata = txt_rdata(&[b'a'; 512]);
-        let r = txt_data(&[rdata.clone(), rdata.clone(), rdata.clone(), rdata.clone(), rdata]);
+        let r = txt_data(&[
+            rdata.clone(),
+            rdata.clone(),
+            rdata.clone(),
+            rdata.clone(),
+            rdata,
+        ]);
         assert_eq!(r.iter().map(|(d, _)| d.len()).sum::<usize>(), 2048);
         assert!(r[..4].iter().all(|(d, t)| d.len() == 512 && !t));
         assert_eq!(r[4], (String::new(), true));
@@ -1179,7 +1326,10 @@ mod tests {
 
     #[test]
     fn txt_overrunning_character_string_gives_empty_data() {
-        assert_eq!(txt_data(&[b"\x05ab".to_vec()]), vec![(String::new(), false)]);
+        assert_eq!(
+            txt_data(&[b"\x05ab".to_vec()]),
+            vec![(String::new(), false)]
+        );
     }
 
     #[test]
@@ -1201,7 +1351,12 @@ mod tests {
 
     #[test]
     fn txt_bearer_after_escaped_whitespace_is_redacted() {
-        for text in [&b"\tBearer eyJabc"[..], b"\r\n Bearer eyJabc", b"\x0bbearer eyJabc", b"\xa0Bearer eyJabc"] {
+        for text in [
+            &b"\tBearer eyJabc"[..],
+            b"\r\n Bearer eyJabc",
+            b"\x0bbearer eyJabc",
+            b"\xa0Bearer eyJabc",
+        ] {
             let r = txt_data(&[txt_rdata(text)]);
             assert_eq!(r, vec![("[REDACTED]".to_string(), false)], "{text:?}");
         }
@@ -1209,12 +1364,21 @@ mod tests {
 
     #[test]
     fn txt_bearer_across_character_strings_is_redacted() {
-        assert_eq!(txt_data(&[b"\x08\tBearer \x03abc".to_vec()]), vec![("[REDACTED]".to_string(), false)]);
+        assert_eq!(
+            txt_data(&[b"\x08\tBearer \x03abc".to_vec()]),
+            vec![("[REDACTED]".to_string(), false)]
+        );
     }
 
     #[test]
     fn txt_colon_separated_sensitive_key_is_redacted() {
-        for text in [&b"Authorization: abc"[..], b"cookie: a=b", b"x-api-key:abc", b"Set-Cookie : a=b", b"\tcookie=a"] {
+        for text in [
+            &b"Authorization: abc"[..],
+            b"cookie: a=b",
+            b"x-api-key:abc",
+            b"Set-Cookie : a=b",
+            b"\tcookie=a",
+        ] {
             let r = txt_data(&[txt_rdata(text)]);
             assert_eq!(r, vec![("[REDACTED]".to_string(), false)], "{text:?}");
         }
@@ -1222,14 +1386,25 @@ mod tests {
 
     #[test]
     fn txt_with_a_colon_in_its_value_stays_readable() {
-        for text in ["v=spf1 include:example.com ~all", "google-site-verification=a:b", "note: cookie=x", "v=1; cookie=x"] {
-            assert_eq!(txt_data(&[txt_rdata(text.as_bytes())]), vec![(text.to_string(), false)]);
+        for text in [
+            "v=spf1 include:example.com ~all",
+            "google-site-verification=a:b",
+            "note: cookie=x",
+            "v=1; cookie=x",
+        ] {
+            assert_eq!(
+                txt_data(&[txt_rdata(text.as_bytes())]),
+                vec![(text.to_string(), false)]
+            );
         }
     }
 
     #[test]
     fn txt_that_is_literally_the_redaction_marker_is_unchanged() {
-        assert_eq!(txt_data(&[txt_rdata(b"[REDACTED]")]), vec![("[REDACTED]".to_string(), false)]);
+        assert_eq!(
+            txt_data(&[txt_rdata(b"[REDACTED]")]),
+            vec![("[REDACTED]".to_string(), false)]
+        );
     }
 
     #[test]
@@ -1242,7 +1417,13 @@ mod tests {
     #[test]
     fn txt_partly_spent_budget_takes_the_remainder() {
         let big = txt_rdata(&[b'a'; 500]);
-        let r = txt_data(&[big.clone(), big.clone(), big.clone(), big, txt_rdata(&[b'b'; 100])]);
+        let r = txt_data(&[
+            big.clone(),
+            big.clone(),
+            big.clone(),
+            big,
+            txt_rdata(&[b'b'; 100]),
+        ]);
         assert_eq!(r[4], ("b".repeat(48), true));
     }
 
@@ -1252,7 +1433,13 @@ mod tests {
         let with_tail = |tail: &[u8]| {
             let mut text = vec![b'a'; 46];
             text.extend_from_slice(tail);
-            let r = txt_data(&[big.clone(), big.clone(), big.clone(), big.clone(), txt_rdata(&text)]);
+            let r = txt_data(&[
+                big.clone(),
+                big.clone(),
+                big.clone(),
+                big.clone(),
+                txt_rdata(&text),
+            ]);
             r[4].clone()
         };
         // 46 + `\\` is exactly the 48 left: kept whole, rest cut.
@@ -1267,7 +1454,10 @@ mod tests {
     fn txt_long_sensitive_value_is_redacted_not_truncated() {
         let mut text = b"authorization=".to_vec();
         text.extend_from_slice(&[b'a'; 600]);
-        assert_eq!(txt_data(&[txt_rdata(&text)]), vec![("[REDACTED]".to_string(), false)]);
+        assert_eq!(
+            txt_data(&[txt_rdata(&text)]),
+            vec![("[REDACTED]".to_string(), false)]
+        );
     }
 
     #[test]
@@ -1279,7 +1469,14 @@ mod tests {
 
     #[test]
     fn a_dns_query_is_still_a_query() {
-        assert!(matches!(sniff_l7(&query(7, "a.com", 28), Some(53)), L7Info::Dns { id: 7, qtype: 28, .. }));
+        assert!(matches!(
+            sniff_l7(&query(7, "a.com", 28), Some(53)),
+            L7Info::Dns {
+                id: 7,
+                qtype: 28,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -1292,8 +1489,16 @@ mod tests {
         aaaa[15] = 1;
         // CNAME RDATA "www" + pointer to "example.com" at offset 12.
         let cname = vec![3, b'w', b'w', b'w', 0xc0, 0x0c];
-        let msg = response(1, "example.com", 28, 0, &[(5, 10, cname), (28, 20, aaaa.to_vec())]);
-        let L7Info::DnsResponse { answers, .. } = sniff_l7(&msg, None) else { panic!("expected DnsResponse") };
+        let msg = response(
+            1,
+            "example.com",
+            28,
+            0,
+            &[(5, 10, cname), (28, 20, aaaa.to_vec())],
+        );
+        let L7Info::DnsResponse { answers, .. } = sniff_l7(&msg, None) else {
+            panic!("expected DnsResponse")
+        };
         assert_eq!(answers[0].data, "www.example.com");
         assert_eq!(answers[1].data, "2001:db8::1");
     }
@@ -1314,16 +1519,36 @@ mod tests {
         let answer_name_at = 12 + 7 + 4;
         msg[answer_name_at] = 0xc0;
         msg[answer_name_at + 1] = answer_name_at as u8;
-        let L7Info::DnsResponse { answer_count, answers, .. } = sniff_l7(&msg, None) else { panic!("expected DnsResponse") };
+        let L7Info::DnsResponse {
+            answer_count,
+            answers,
+            ..
+        } = sniff_l7(&msg, None)
+        else {
+            panic!("expected DnsResponse")
+        };
         assert_eq!(answer_count, 1);
         assert!(answers.is_empty());
     }
 
     #[test]
     fn a_truncated_answer_section_keeps_the_answers_decoded_before_the_cut() {
-        let msg = response(1, "a.com", 1, 0, &[(1, 1, vec![1, 2, 3, 4]), (1, 1, vec![5, 6, 7, 8])]);
+        let msg = response(
+            1,
+            "a.com",
+            1,
+            0,
+            &[(1, 1, vec![1, 2, 3, 4]), (1, 1, vec![5, 6, 7, 8])],
+        );
         let cut = &msg[..msg.len() - 2];
-        let L7Info::DnsResponse { answer_count, answers, .. } = sniff_l7(cut, None) else { panic!("expected DnsResponse") };
+        let L7Info::DnsResponse {
+            answer_count,
+            answers,
+            ..
+        } = sniff_l7(cut, None)
+        else {
+            panic!("expected DnsResponse")
+        };
         assert_eq!(answer_count, 2);
         assert_eq!(answers.len(), 1);
         assert_eq!(answers[0].data, "1.2.3.4");
@@ -1333,7 +1558,14 @@ mod tests {
     fn answer_decoding_stops_at_the_cap_while_answer_count_reports_the_header() {
         let many: Vec<_> = (0..40u8).map(|i| (1u16, 1u32, vec![10, 0, 0, i])).collect();
         let msg = response(1, "a.com", 1, 0, &many);
-        let L7Info::DnsResponse { answer_count, answers, .. } = sniff_l7(&msg, None) else { panic!("expected DnsResponse") };
+        let L7Info::DnsResponse {
+            answer_count,
+            answers,
+            ..
+        } = sniff_l7(&msg, None)
+        else {
+            panic!("expected DnsResponse")
+        };
         assert_eq!(answer_count, 40);
         assert_eq!(answers.len(), MAX_DNS_ANSWERS);
     }
@@ -1376,7 +1608,12 @@ mod tests {
     fn sni_range_points_to_the_name_bytes_in_the_client_hello() {
         let payload = build_client_hello("example.com");
         match sniff_l7(&payload, Some(443)) {
-            L7Info::TlsClientHello { sni, sni_offset, sni_len, .. } => {
+            L7Info::TlsClientHello {
+                sni,
+                sni_offset,
+                sni_len,
+                ..
+            } => {
                 assert_eq!(sni, "example.com");
                 assert_eq!((sni_offset, sni_len), (63, 11));
                 assert_eq!(&payload[sni_offset..sni_offset + sni_len], b"example.com");
@@ -1545,7 +1782,11 @@ mod tests {
                 L7Sniff::Decided(info) => info,
                 _ => L7Info::None,
             };
-            assert_eq!(sniff_l7(payload, port), collapsed, "payload {payload:?} port {port:?}");
+            assert_eq!(
+                sniff_l7(payload, port),
+                collapsed,
+                "payload {payload:?} port {port:?}"
+            );
         }
     }
 
@@ -1605,14 +1846,20 @@ mod tests {
 
     #[test]
     fn tcp_dns_partial_message_reports_the_shortfall() {
-        assert_eq!(sniff_dns_tcp(&prefix_only(40, 8)), L7Sniff::NeedMoreBytes { at_least: 32 });
+        assert_eq!(
+            sniff_dns_tcp(&prefix_only(40, 8)),
+            L7Sniff::NeedMoreBytes { at_least: 32 }
+        );
     }
 
     #[test]
     fn tcp_dns_at_limit_needs_bytes() {
         let limit = MAX_DNS_TCP_MESSAGE_BYTES as u16;
         assert_eq!(limit, 16_382);
-        assert!(matches!(sniff_dns_tcp(&prefix_only(limit, 0)), L7Sniff::NeedMoreBytes { .. }));
+        assert!(matches!(
+            sniff_dns_tcp(&prefix_only(limit, 0)),
+            L7Sniff::NeedMoreBytes { .. }
+        ));
     }
 
     #[test]
@@ -1625,7 +1872,11 @@ mod tests {
     #[test]
     fn tcp_dns_complete_query_decodes() {
         match sniff_dns_tcp(&framed(&query(7, "a.com", 1))) {
-            L7Sniff::Decided(L7Info::Dns { id: 7, query_name, qtype: 1 }) => assert_eq!(query_name, "a.com"),
+            L7Sniff::Decided(L7Info::Dns {
+                id: 7,
+                query_name,
+                qtype: 1,
+            }) => assert_eq!(query_name, "a.com"),
             other => panic!("expected Decided(Dns), got {other:?}"),
         }
     }
@@ -1634,7 +1885,11 @@ mod tests {
     fn tcp_dns_compression_pointers_are_relative_to_the_message() {
         let msg = response(9, "example.com", 1, 0, &[(1, 30, vec![1, 2, 3, 4])]);
         match sniff_dns_tcp(&framed(&msg)) {
-            L7Sniff::Decided(L7Info::DnsResponse { query_name, answers, .. }) => {
+            L7Sniff::Decided(L7Info::DnsResponse {
+                query_name,
+                answers,
+                ..
+            }) => {
                 assert_eq!(query_name, "example.com");
                 assert_eq!(answers[0].name, "example.com");
                 assert_eq!(answers[0].data, "1.2.3.4");
@@ -1652,11 +1907,19 @@ mod tests {
         msg[name_at] = 0xc0;
         msg[name_at + 1] = msg.len() as u8;
         let mut stream = framed(&msg);
-        stream.extend_from_slice(&[7, b'l', b'e', b'a', b'k', b'e', b'd', b'x', 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        stream.extend_from_slice(&[
+            7, b'l', b'e', b'a', b'k', b'e', b'd', b'x', 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]);
         match sniff_dns_tcp(&stream) {
             L7Sniff::Decided(L7Info::DnsResponse { answers, .. }) => {
-                assert!(answers.iter().all(|a| !a.name.contains("leaked")), "{answers:?}");
-                assert!(answers.is_empty() || answers[0].name.is_empty(), "{answers:?}");
+                assert!(
+                    answers.iter().all(|a| !a.name.contains("leaked")),
+                    "{answers:?}"
+                );
+                assert!(
+                    answers.is_empty() || answers[0].name.is_empty(),
+                    "{answers:?}"
+                );
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -1664,8 +1927,20 @@ mod tests {
 
     #[test]
     fn tcp_dns_second_message_in_a_buffer_is_ignored() {
-        let mut stream = framed(&response(0x1111, "a.com", 1, 0, &[(1, 1, vec![1, 1, 1, 1])]));
-        stream.extend_from_slice(&framed(&response(0x2222, "b.com", 1, 0, &[(1, 1, vec![2, 2, 2, 2])])));
+        let mut stream = framed(&response(
+            0x1111,
+            "a.com",
+            1,
+            0,
+            &[(1, 1, vec![1, 1, 1, 1])],
+        ));
+        stream.extend_from_slice(&framed(&response(
+            0x2222,
+            "b.com",
+            1,
+            0,
+            &[(1, 1, vec![2, 2, 2, 2])],
+        )));
         match sniff_dns_tcp(&stream) {
             L7Sniff::Decided(L7Info::DnsResponse { id, query_name, .. }) => {
                 assert_eq!(id, 0x1111);
@@ -1683,7 +1958,10 @@ mod tests {
         let mut header = vec![0u8; 12];
         header[5] = 1; // QDCOUNT 1, but no question bytes follow
         assert_eq!(sniff_dns_tcp(&framed(&header)), L7Sniff::Undecided);
-        assert_eq!(sniff_dns_tcp(&prefix_only(12, 0)), L7Sniff::NeedMoreBytes { at_least: 12 });
+        assert_eq!(
+            sniff_dns_tcp(&prefix_only(12, 0)),
+            L7Sniff::NeedMoreBytes { at_least: 12 }
+        );
     }
 
     #[test]
@@ -1691,7 +1969,9 @@ mod tests {
         let hello = build_client_hello("example.com");
         for dst in [443, 8443, 51000] {
             match sniff_for_transport(&hello, TransportProtocol::Tcp, Some(53), Some(dst)) {
-                L7Sniff::Decided(L7Info::TlsClientHello { sni, .. }) => assert_eq!(sni, "example.com", "dst {dst}"),
+                L7Sniff::Decided(L7Info::TlsClientHello { sni, .. }) => {
+                    assert_eq!(sni, "example.com", "dst {dst}")
+                }
                 other => panic!("dst {dst}: expected the ClientHello, got {other:?}"),
             }
         }
@@ -1715,12 +1995,26 @@ mod tests {
     #[test]
     fn destination_port_53_is_dns_only_and_the_port_test_has_no_exemptions() {
         let hello = build_client_hello("example.com");
-        assert_eq!(sniff_for_transport(&hello, TransportProtocol::Tcp, Some(51000), Some(53)), sniff_dns_tcp(&hello));
+        assert_eq!(
+            sniff_for_transport(&hello, TransportProtocol::Tcp, Some(51000), Some(53)),
+            sniff_dns_tcp(&hello)
+        );
         for (src, dst) in [(53, 51000), (53, 443), (53, 8443), (51000, 53)] {
-            assert!(is_dns_over_tcp(TransportProtocol::Tcp, Some(src), Some(dst)), "{src}->{dst}");
+            assert!(
+                is_dns_over_tcp(TransportProtocol::Tcp, Some(src), Some(dst)),
+                "{src}->{dst}"
+            );
         }
-        assert!(!is_dns_over_tcp(TransportProtocol::Udp, Some(51000), Some(53)));
-        assert!(!is_dns_over_tcp(TransportProtocol::Tcp, Some(51000), Some(8443)));
+        assert!(!is_dns_over_tcp(
+            TransportProtocol::Udp,
+            Some(51000),
+            Some(53)
+        ));
+        assert!(!is_dns_over_tcp(
+            TransportProtocol::Tcp,
+            Some(51000),
+            Some(8443)
+        ));
     }
 
     #[test]
@@ -1737,8 +2031,14 @@ mod tests {
         let msg = query(7, "a.com", 1);
         let tcp = framed(&msg);
         let tcp_t = TransportProtocol::Tcp;
-        assert!(matches!(sniff_for_transport(&tcp, tcp_t, Some(51000), Some(53)), L7Sniff::Decided(L7Info::Dns { id: 7, .. })));
-        assert!(matches!(sniff_for_transport(&tcp, tcp_t, Some(53), Some(51000)), L7Sniff::Decided(L7Info::Dns { id: 7, .. })));
+        assert!(matches!(
+            sniff_for_transport(&tcp, tcp_t, Some(51000), Some(53)),
+            L7Sniff::Decided(L7Info::Dns { id: 7, .. })
+        ));
+        assert!(matches!(
+            sniff_for_transport(&tcp, tcp_t, Some(53), Some(51000)),
+            L7Sniff::Decided(L7Info::Dns { id: 7, .. })
+        ));
         // UDP/53 is a bare message; the prefix would shift every field.
         assert!(matches!(
             sniff_for_transport(&msg, TransportProtocol::Udp, Some(51000), Some(53)),
@@ -1754,7 +2054,12 @@ mod tests {
 
     fn http_fields(payload: &[u8]) -> (Option<String>, Option<String>, Option<u64>) {
         match sniff_l7(payload, Some(51000)) {
-            L7Info::HttpResponse { reason, content_type, content_length, .. } => (reason, content_type, content_length),
+            L7Info::HttpResponse {
+                reason,
+                content_type,
+                content_length,
+                ..
+            } => (reason, content_type, content_length),
             other => panic!("expected HttpResponse, got {other:?}"),
         }
     }
@@ -1819,14 +2124,22 @@ mod tests {
 
     #[test]
     fn http_bearer_reason_is_redacted() {
-        assert_eq!(http_fields(b"HTTP/1.1 200 Bearer abc\r\n\r\n").0, Some("[REDACTED]".into()));
+        assert_eq!(
+            http_fields(b"HTTP/1.1 200 Bearer abc\r\n\r\n").0,
+            Some("[REDACTED]".into())
+        );
     }
 
     #[test]
     fn http_status_alone_when_headers_arrive_later() {
         let sniff = sniff_l7_desegmenting(b"HTTP/1.1 200 OK\r\n", Some(51000));
         match sniff {
-            L7Sniff::Decided(L7Info::HttpResponse { reason, content_type, content_length, .. }) => {
+            L7Sniff::Decided(L7Info::HttpResponse {
+                reason,
+                content_type,
+                content_length,
+                ..
+            }) => {
                 assert_eq!(reason.as_deref(), Some("OK"));
                 assert_eq!((content_type, content_length), (None, None));
             }
@@ -1842,20 +2155,36 @@ mod tests {
 
     #[test]
     fn http_conflicting_content_lengths_are_absent() {
-        assert_eq!(http_length("Content-Length: 5\r\nContent-Length: 6\r\n"), None);
-        assert_eq!(http_type("Content-Type: a/b\r\nContent-Type: c/d\r\n"), None);
+        assert_eq!(
+            http_length("Content-Length: 5\r\nContent-Length: 6\r\n"),
+            None
+        );
+        assert_eq!(
+            http_type("Content-Type: a/b\r\nContent-Type: c/d\r\n"),
+            None
+        );
     }
 
     #[test]
     fn http_identical_content_lengths_are_kept() {
-        assert_eq!(http_length("Content-Length: 5\r\nContent-Length: 5\r\n"), Some(5));
-        assert_eq!(http_type("Content-Type: a/b\r\ncontent-type: A/B; x=1\r\n"), Some("a/b".into()));
+        assert_eq!(
+            http_length("Content-Length: 5\r\nContent-Length: 5\r\n"),
+            Some(5)
+        );
+        assert_eq!(
+            http_type("Content-Type: a/b\r\ncontent-type: A/B; x=1\r\n"),
+            Some("a/b".into())
+        );
     }
 
     #[test]
     fn http_content_length_rejects_non_digits() {
         for value in ["+5", "-1", "5, 5", "0x10", "", "5 5"] {
-            assert_eq!(http_length(&format!("Content-Length: {value}\r\n")), None, "{value:?}");
+            assert_eq!(
+                http_length(&format!("Content-Length: {value}\r\n")),
+                None,
+                "{value:?}"
+            );
         }
     }
 
@@ -1866,12 +2195,18 @@ mod tests {
 
     #[test]
     fn http_content_length_max_u64() {
-        assert_eq!(http_length(&format!("Content-Length: {}\r\n", u64::MAX)), Some(u64::MAX));
+        assert_eq!(
+            http_length(&format!("Content-Length: {}\r\n", u64::MAX)),
+            Some(u64::MAX)
+        );
     }
 
     #[test]
     fn http_content_length_overflow_is_absent() {
-        assert_eq!(http_length(&format!("Content-Length: {}\r\n", u64::MAX as u128 + 1)), None);
+        assert_eq!(
+            http_length(&format!("Content-Length: {}\r\n", u64::MAX as u128 + 1)),
+            None
+        );
     }
 
     #[test]
@@ -1888,12 +2223,19 @@ mod tests {
     #[test]
     fn http_malformed_content_type_is_absent() {
         for value in ["", " ", "text", "Bearer abc", "/b", "a/", "a/b/c", "a b/c"] {
-            assert_eq!(http_type(&format!("Content-Type: {value}\r\n")), None, "{value:?}");
+            assert_eq!(
+                http_type(&format!("Content-Type: {value}\r\n")),
+                None,
+                "{value:?}"
+            );
         }
         let long = format!("a/{}", "b".repeat(254));
         assert_eq!(http_type(&format!("Content-Type: {long}\r\n")), None);
         let at_limit = format!("a/{}", "b".repeat(253));
-        assert_eq!(http_type(&format!("Content-Type: {at_limit}\r\n")), Some(at_limit));
+        assert_eq!(
+            http_type(&format!("Content-Type: {at_limit}\r\n")),
+            Some(at_limit)
+        );
     }
 
     /// `n - 1` filler header lines, then the target as line `n`.
@@ -1959,7 +2301,8 @@ mod tests {
 
     #[test]
     fn http_binary_body_does_not_matter() {
-        let mut payload = b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\n\r\n".to_vec();
+        let mut payload =
+            b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\n\r\n".to_vec();
         payload.extend_from_slice(&[0xff, 0xfe, 0x00, 0x80]);
         assert_eq!(
             http_fields(&payload),

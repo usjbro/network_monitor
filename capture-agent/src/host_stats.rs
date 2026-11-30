@@ -28,7 +28,10 @@ mod tests {
         // consistently-empty result here would mean the FFI call itself is
         // broken, not just that this particular host has no name set.
         let name = hostname();
-        assert!(!name.is_empty(), "expected gethostname() to succeed in a real environment");
+        assert!(
+            !name.is_empty(),
+            "expected gethostname() to succeed in a real environment"
+        );
         // No embedded NUL bytes should survive into the returned String —
         // proves the null-terminator search actually truncated the buffer
         // rather than returning 256 bytes of zero-padded garbage.

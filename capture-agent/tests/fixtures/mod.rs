@@ -201,7 +201,10 @@ fn build_client_hello(
     ext_types.push(0x0000);
 
     // supported_groups extension (type 0x000a)
-    let curves_bytes: Vec<u8> = elliptic_curves.iter().flat_map(|c| c.to_be_bytes()).collect();
+    let curves_bytes: Vec<u8> = elliptic_curves
+        .iter()
+        .flat_map(|c| c.to_be_bytes())
+        .collect();
     let mut sg_ext = Vec::new();
     sg_ext.extend_from_slice(&(curves_bytes.len() as u16).to_be_bytes());
     sg_ext.extend_from_slice(&curves_bytes);
@@ -257,7 +260,13 @@ fn build_client_hello(
 /// A TLS 1.2 ClientHello: no `supported_versions` extension, the classic
 /// signal (by its absence) that a ClientHello predates TLS 1.3.
 pub fn tls12_client_hello() -> (Vec<u8>, ClientHelloFields) {
-    build_client_hello("example.com", &[0x00, 0x2f, 0xc0, 0x13], false, &[0x001d], &[0x00])
+    build_client_hello(
+        "example.com",
+        &[0x00, 0x2f, 0xc0, 0x13],
+        false,
+        &[0x001d],
+        &[0x00],
+    )
 }
 
 /// A TLS 1.3 ClientHello: carries a `supported_versions` extension
@@ -266,7 +275,13 @@ pub fn tls12_client_hello() -> (Vec<u8>, ClientHelloFields) {
 /// "TLS 1.2 and TLS 1.3 ClientHello" therefore has to (and does) tell them
 /// apart via that extension, not the legacy version field alone.
 pub fn tls13_client_hello() -> (Vec<u8>, ClientHelloFields) {
-    build_client_hello("example.com", &[0x13, 0x01, 0x13, 0x02, 0x13, 0x03], true, &[0x001d, 0x0017], &[0x00])
+    build_client_hello(
+        "example.com",
+        &[0x13, 0x01, 0x13, 0x02, 0x13, 0x03],
+        true,
+        &[0x001d, 0x0017],
+        &[0x00],
+    )
 }
 
 // ---------------------------------------------------------------------

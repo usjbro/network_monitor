@@ -4,9 +4,9 @@
 // replies from a SOCK_DGRAM/IPPROTO_ICMP socket, without root and without
 // any special entitlement beyond what capture-agent/README.md's existing
 // access_bpf setup already grants?
+use std::net::UdpSocket;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::io::FromRawFd;
-use std::net::UdpSocket;
 
 // Standard Internet checksum (RFC 1071 / the same algorithm ICMP, IP, and TCP
 // all use): sum the packet as 16-bit big-endian words with end-around carry,
@@ -46,7 +46,9 @@ fn main() {
         );
         std::process::exit(1);
     }
-    println!("RESULT: socket() succeeded without root — unprivileged ICMP datagram socket is available.");
+    println!(
+        "RESULT: socket() succeeded without root — unprivileged ICMP datagram socket is available."
+    );
 
     // Send one ICMP Echo Request to 127.0.0.1 (loopback — no network
     // dependency for this spike) and confirm a reply is actually received,
@@ -56,18 +58,18 @@ fn main() {
     let mut packet = [0u8; 8];
     packet[0] = 8; // type: echo request
     packet[1] = 0; // code
-    // Controller-directed correction: the original brief left the checksum at
-    // 0, which is not a valid ICMP checksum and gets silently dropped by most
-    // IP stacks (including loopback) before ever reaching a listener — that
-    // would produce the exact "socket()/send_to() succeed, no reply ever
-    // arrives" symptom independent of whether the unprivileged ping-socket
-    // mechanism itself works. Compute a real checksum: 16-bit one's
-    // complement sum of the packet as 16-bit words, then one's complement
-    // the sum, written into bytes[2..4] before sending.
-    // packet[2..4] (checksum field) and packet[4..8] (identifier/sequence)
-    // are 0 at this point, so the initial sum below is just over
-    // type/code/checksum-placeholder/id/seq, all currently zero except
-    // bytes[0]=8.
+                   // Controller-directed correction: the original brief left the checksum at
+                   // 0, which is not a valid ICMP checksum and gets silently dropped by most
+                   // IP stacks (including loopback) before ever reaching a listener — that
+                   // would produce the exact "socket()/send_to() succeed, no reply ever
+                   // arrives" symptom independent of whether the unprivileged ping-socket
+                   // mechanism itself works. Compute a real checksum: 16-bit one's
+                   // complement sum of the packet as 16-bit words, then one's complement
+                   // the sum, written into bytes[2..4] before sending.
+                   // packet[2..4] (checksum field) and packet[4..8] (identifier/sequence)
+                   // are 0 at this point, so the initial sum below is just over
+                   // type/code/checksum-placeholder/id/seq, all currently zero except
+                   // bytes[0]=8.
     let checksum = icmp_checksum(&packet);
     packet[2] = (checksum >> 8) as u8;
     packet[3] = (checksum & 0xff) as u8;

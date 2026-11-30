@@ -170,8 +170,14 @@ pub struct ProtocolStats {
 impl ProtocolStats {
     fn record(&mut self, service_time_us: u64) {
         self.answered += 1;
-        self.min_us = Some(self.min_us.map_or(service_time_us, |m| m.min(service_time_us)));
-        self.max_us = Some(self.max_us.map_or(service_time_us, |m| m.max(service_time_us)));
+        self.min_us = Some(
+            self.min_us
+                .map_or(service_time_us, |m| m.min(service_time_us)),
+        );
+        self.max_us = Some(
+            self.max_us
+                .map_or(service_time_us, |m| m.max(service_time_us)),
+        );
         if self.recent.len() == RECENT_SAMPLES {
             self.recent.pop_front();
         }
@@ -224,7 +230,10 @@ impl ServiceTimeStats {
     /// so a client can show "0 answered" instead of guessing why a protocol
     /// is missing.
     pub fn snapshot(&self) -> Vec<ServiceTimeSummaryJson> {
-        vec![self.dns.summary(TxnProtocol::Dns), self.http.summary(TxnProtocol::Http)]
+        vec![
+            self.dns.summary(TxnProtocol::Dns),
+            self.http.summary(TxnProtocol::Http),
+        ]
     }
 }
 
@@ -299,16 +308,24 @@ impl TransactionTracker {
         if is_tcp_retransmit {
             return TxnEvent::None;
         }
-        let Some((key, is_outbound)) = flow else { return TxnEvent::None };
+        let Some((key, is_outbound)) = flow else {
+            return TxnEvent::None;
+        };
         match l7 {
-            L7Info::Dns { query_name, id, qtype } => {
-                self.dns_query(key, is_outbound, query_name, *id, *qtype, ts_us)
-            }
+            L7Info::Dns {
+                query_name,
+                id,
+                qtype,
+            } => self.dns_query(key, is_outbound, query_name, *id, *qtype, ts_us),
             L7Info::DnsResponse { query_name, id, .. } => {
                 self.dns_response(key, is_outbound, query_name, *id, ts_us)
             }
-            L7Info::Http { method, path } => self.http_request(key, is_outbound, method, path, ts_us),
-            L7Info::HttpResponse { status, .. } => self.http_response(key, is_outbound, status, ts_us),
+            L7Info::Http { method, path } => {
+                self.http_request(key, is_outbound, method, path, ts_us)
+            }
+            L7Info::HttpResponse { status, .. } => {
+                self.http_response(key, is_outbound, status, ts_us)
+            }
             L7Info::TlsClientHello { .. } | L7Info::None => TxnEvent::None,
         }
     }
@@ -369,7 +386,10 @@ impl TransactionTracker {
 
         for (key, queue) in self.http.iter_mut() {
             // A queue is in send order, so its expired requests are a prefix.
-            while queue.front().is_some_and(|pending| timed_out(pending, TxnProtocol::Http)) {
+            while queue
+                .front()
+                .is_some_and(|pending| timed_out(pending, TxnProtocol::Http))
+            {
                 let pending = queue.pop_front().expect("front was just checked");
                 expired.push(Unanswered {
                     protocol: TxnProtocol::Http,
@@ -380,7 +400,8 @@ impl TransactionTracker {
             }
         }
         self.http.retain(|_, queue| !queue.is_empty());
-        self.answered_dns.retain(|_, answered_at| now_us.saturating_sub(*answered_at) < DNS_TIMEOUT_US);
+        self.answered_dns
+            .retain(|_, answered_at| now_us.saturating_sub(*answered_at) < DNS_TIMEOUT_US);
 
         self.pending_total -= expired.len();
         if !expired.is_empty() {
@@ -402,8 +423,16 @@ impl TransactionTracker {
         // A response timestamped before its request (an out-of-order capture
         // file) reports zero rather than wrapping.
         let service_time_us = ts_us.saturating_sub(pending.sent_at_us);
-        self.stats.lock().unwrap().for_protocol(protocol).record(service_time_us);
-        TxnEvent::Answered { protocol, service_time_us, request_frame_id: pending.frame_id }
+        self.stats
+            .lock()
+            .unwrap()
+            .for_protocol(protocol)
+            .record(service_time_us);
+        TxnEvent::Answered {
+            protocol,
+            service_time_us,
+            request_frame_id: pending.frame_id,
+        }
     }
 
     /// Only unicast DNS over UDP to port 53 is matched. mDNS (5353) and
@@ -413,11 +442,23 @@ impl TransactionTracker {
     /// not matched: JAM-15 scoped matching to UDP, and a TCP stream can carry
     /// several messages per frame.
     fn is_dns_service(key: &FlowKey, server_is_remote: bool) -> bool {
-        let server_port = if server_is_remote { key.remote_port } else { key.local_port };
+        let server_port = if server_is_remote {
+            key.remote_port
+        } else {
+            key.local_port
+        };
         key.protocol == TransportProtocol::Udp && server_port == 53
     }
 
-    fn dns_query(&mut self, key: &FlowKey, is_outbound: bool, name: &str, id: u16, qtype: u16, ts_us: u64) -> TxnEvent {
+    fn dns_query(
+        &mut self,
+        key: &FlowKey,
+        is_outbound: bool,
+        name: &str,
+        id: u16,
+        qtype: u16,
+        ts_us: u64,
+    ) -> TxnEvent {
         // An outbound query is addressed to the remote side.
         if !Self::is_dns_service(key, is_outbound) {
             return TxnEvent::None;
@@ -447,7 +488,14 @@ impl TransactionTracker {
         TxnEvent::Request(RequestRef::Dns(key.clone(), id))
     }
 
-    fn dns_response(&mut self, key: &FlowKey, is_outbound: bool, name: &str, id: u16, ts_us: u64) -> TxnEvent {
+    fn dns_response(
+        &mut self,
+        key: &FlowKey,
+        is_outbound: bool,
+        name: &str,
+        id: u16,
+        ts_us: u64,
+    ) -> TxnEvent {
         // An inbound response comes from the remote side.
         if !Self::is_dns_service(key, !is_outbound) {
             return TxnEvent::None;
@@ -461,7 +509,10 @@ impl TransactionTracker {
                 && pending.dns_qname.as_deref() == Some(name.to_ascii_lowercase().as_str())
         });
         if matches {
-            let pending = self.dns.remove(&map_key).expect("presence was just checked");
+            let pending = self
+                .dns
+                .remove(&map_key)
+                .expect("presence was just checked");
             if self.answered_dns.len() < MAX_PENDING {
                 self.answered_dns.insert(map_key, ts_us);
             }
@@ -473,22 +524,35 @@ impl TransactionTracker {
         TxnEvent::Unmatched
     }
 
-    fn http_request(&mut self, key: &FlowKey, is_outbound: bool, method: &str, path: &str, ts_us: u64) -> TxnEvent {
+    fn http_request(
+        &mut self,
+        key: &FlowKey,
+        is_outbound: bool,
+        method: &str,
+        path: &str,
+        ts_us: u64,
+    ) -> TxnEvent {
         if self.pending_total >= MAX_PENDING
-            || self.http.get(key).is_some_and(|queue| queue.len() >= MAX_HTTP_PIPELINE)
+            || self
+                .http
+                .get(key)
+                .is_some_and(|queue| queue.len() >= MAX_HTTP_PIPELINE)
         {
             return self.untracked(TxnProtocol::Http);
         }
         let seq = self.next_http_seq;
         self.next_http_seq += 1;
-        self.http.entry(key.clone()).or_default().push_back(PendingRequest {
-            sent_at_us: ts_us,
-            request_is_outbound: is_outbound,
-            description: display_safe(&format!("{method} {path}")),
-            frame_id: None,
-            dns_qname: None,
-            http_seq: seq,
-        });
+        self.http
+            .entry(key.clone())
+            .or_default()
+            .push_back(PendingRequest {
+                sent_at_us: ts_us,
+                request_is_outbound: is_outbound,
+                description: display_safe(&format!("{method} {path}")),
+                frame_id: None,
+                dns_qname: None,
+                http_seq: seq,
+            });
         self.pending_total += 1;
         TxnEvent::Request(RequestRef::Http(key.clone(), seq))
     }
@@ -497,9 +561,19 @@ impl TransactionTracker {
     /// on a connection (RFC 9112 §9.3.2), so a final response answers the
     /// oldest outstanding request. It must travel the opposite way to it;
     /// if it doesn't, nothing is consumed, rather than guessing.
-    fn http_response(&mut self, key: &FlowKey, is_outbound: bool, status: &str, ts_us: u64) -> TxnEvent {
-        let Some(queue) = self.http.get_mut(key) else { return TxnEvent::Unmatched };
-        let Some(front) = queue.front() else { return TxnEvent::Unmatched };
+    fn http_response(
+        &mut self,
+        key: &FlowKey,
+        is_outbound: bool,
+        status: &str,
+        ts_us: u64,
+    ) -> TxnEvent {
+        let Some(queue) = self.http.get_mut(key) else {
+            return TxnEvent::Unmatched;
+        };
+        let Some(front) = queue.front() else {
+            return TxnEvent::Unmatched;
+        };
         if front.request_is_outbound == is_outbound {
             return TxnEvent::Unmatched;
         }
@@ -559,20 +633,33 @@ mod tests {
     }
 
     fn dns_r(id: u16, name: &str) -> L7Info {
-        sniff_l7(&response(id, name, 1, 0, &[(1, 60, vec![1, 2, 3, 4])]), Some(50_000))
+        sniff_l7(
+            &response(id, name, 1, 0, &[(1, 60, vec![1, 2, 3, 4])]),
+            Some(50_000),
+        )
     }
 
     fn http_req(path: &str) -> L7Info {
-        L7Info::Http { method: "GET".into(), path: path.into() }
+        L7Info::Http {
+            method: "GET".into(),
+            path: path.into(),
+        }
     }
 
     fn http_resp(status: &str) -> L7Info {
-        L7Info::HttpResponse { status: status.into(), reason: None, content_type: None, content_length: None }
+        L7Info::HttpResponse {
+            status: status.into(),
+            reason: None,
+            content_type: None,
+            content_length: None,
+        }
     }
 
     fn answered_time(event: TxnEvent) -> u64 {
         match event {
-            TxnEvent::Answered { service_time_us, .. } => service_time_us,
+            TxnEvent::Answered {
+                service_time_us, ..
+            } => service_time_us,
             other => panic!("expected Answered, got {other:?}"),
         }
     }
@@ -581,13 +668,19 @@ mod tests {
     fn a_dns_response_is_matched_to_its_query_with_the_service_time_and_request_frame() {
         let (mut t, stats) = tracker();
         let flow = udp_flow(50_000, 53);
-        let TxnEvent::Request(request) = t.observe(Some((&flow, true)), &dns_q(7, "example.com"), 1_000_000) else {
+        let TxnEvent::Request(request) =
+            t.observe(Some((&flow, true)), &dns_q(7, "example.com"), 1_000_000)
+        else {
             panic!("expected Request")
         };
         t.attach_frame_id(&request, "pkt-1".into());
         assert_eq!(
             t.observe(Some((&flow, false)), &dns_r(7, "example.com"), 1_012_500),
-            TxnEvent::Answered { protocol: TxnProtocol::Dns, service_time_us: 12_500, request_frame_id: Some("pkt-1".into()) }
+            TxnEvent::Answered {
+                protocol: TxnProtocol::Dns,
+                service_time_us: 12_500,
+                request_frame_id: Some("pkt-1".into())
+            }
         );
         assert_eq!(t.pending_len(), 0);
         assert_eq!(stats.lock().unwrap().snapshot()[0].answered, 1);
@@ -599,8 +692,14 @@ mod tests {
         let flow = udp_flow(50_000, 53);
         t.observe(Some((&flow, true)), &dns_q(1, "a.com"), 0);
         t.observe(Some((&flow, true)), &dns_q(2, "b.com"), 1_000);
-        assert_eq!(answered_time(t.observe(Some((&flow, false)), &dns_r(2, "b.com"), 5_000)), 4_000);
-        assert_eq!(answered_time(t.observe(Some((&flow, false)), &dns_r(1, "a.com"), 9_000)), 9_000);
+        assert_eq!(
+            answered_time(t.observe(Some((&flow, false)), &dns_r(2, "b.com"), 5_000)),
+            4_000
+        );
+        assert_eq!(
+            answered_time(t.observe(Some((&flow, false)), &dns_r(1, "a.com"), 9_000)),
+            9_000
+        );
     }
 
     #[test]
@@ -609,7 +708,10 @@ mod tests {
         let flow = udp_flow(50_000, 53);
         t.observe(Some((&flow, true)), &dns_q(3, "a.com"), 0);
         answered_time(t.observe(Some((&flow, false)), &dns_r(3, "a.com"), 10));
-        assert_eq!(t.observe(Some((&flow, false)), &dns_r(3, "a.com"), 20), TxnEvent::DuplicateResponse);
+        assert_eq!(
+            t.observe(Some((&flow, false)), &dns_r(3, "a.com"), 20),
+            TxnEvent::DuplicateResponse
+        );
         assert_eq!(stats.lock().unwrap().snapshot()[0].answered, 1);
     }
 
@@ -620,7 +722,10 @@ mod tests {
         t.observe(Some((&flow, true)), &dns_q(3, "a.com"), 0);
         answered_time(t.observe(Some((&flow, false)), &dns_r(3, "a.com"), 10));
         t.observe(Some((&flow, true)), &dns_q(3, "a.com"), 100);
-        assert_eq!(answered_time(t.observe(Some((&flow, false)), &dns_r(3, "a.com"), 150)), 50);
+        assert_eq!(
+            answered_time(t.observe(Some((&flow, false)), &dns_r(3, "a.com"), 150)),
+            50
+        );
     }
 
     #[test]
@@ -628,8 +733,14 @@ mod tests {
         let (mut t, _) = tracker();
         let flow = udp_flow(50_000, 53);
         t.observe(Some((&flow, true)), &dns_q(4, "a.com"), 0);
-        assert_eq!(t.observe(Some((&flow, false)), &dns_r(4, "evil.com"), 5), TxnEvent::Unmatched);
-        assert_eq!(answered_time(t.observe(Some((&flow, false)), &dns_r(4, "A.COM"), 9)), 9);
+        assert_eq!(
+            t.observe(Some((&flow, false)), &dns_r(4, "evil.com"), 5),
+            TxnEvent::Unmatched
+        );
+        assert_eq!(
+            answered_time(t.observe(Some((&flow, false)), &dns_r(4, "A.COM"), 9)),
+            9
+        );
     }
 
     #[test]
@@ -640,7 +751,10 @@ mod tests {
         // response to anything, and must not consume the query.
         let flow = udp_flow(53, 50_000);
         t.observe(Some((&flow, false)), &dns_q(5, "a.com"), 0);
-        assert_eq!(t.observe(Some((&flow, false)), &dns_r(5, "a.com"), 5), TxnEvent::None);
+        assert_eq!(
+            t.observe(Some((&flow, false)), &dns_r(5, "a.com"), 5),
+            TxnEvent::None
+        );
         assert_eq!(t.pending_len(), 1);
     }
 
@@ -649,15 +763,24 @@ mod tests {
         let (mut t, _) = tracker();
         let flow = udp_flow(50_000, 53);
         t.observe(Some((&flow, true)), &dns_q(6, "a.com"), 0);
-        assert_eq!(t.observe(Some((&flow, true)), &dns_q(6, "a.com"), 1_000_000), TxnEvent::RetransmittedRequest);
-        assert_eq!(answered_time(t.observe(Some((&flow, false)), &dns_r(6, "a.com"), 1_200_000)), 1_200_000);
+        assert_eq!(
+            t.observe(Some((&flow, true)), &dns_q(6, "a.com"), 1_000_000),
+            TxnEvent::RetransmittedRequest
+        );
+        assert_eq!(
+            answered_time(t.observe(Some((&flow, false)), &dns_r(6, "a.com"), 1_200_000)),
+            1_200_000
+        );
     }
 
     #[test]
     fn multicast_dns_is_not_tracked() {
         let (mut t, _) = tracker();
         let flow = udp_flow(5353, 5353);
-        assert_eq!(t.observe(Some((&flow, true)), &dns_q(0, "printer.local"), 0), TxnEvent::None);
+        assert_eq!(
+            t.observe(Some((&flow, true)), &dns_q(0, "printer.local"), 0),
+            TxnEvent::None
+        );
         assert_eq!(t.pending_len(), 0);
     }
 
@@ -665,14 +788,19 @@ mod tests {
     fn a_response_with_no_query_seen_is_unmatched() {
         let (mut t, _) = tracker();
         let flow = udp_flow(50_000, 53);
-        assert_eq!(t.observe(Some((&flow, false)), &dns_r(9, "a.com"), 0), TxnEvent::Unmatched);
+        assert_eq!(
+            t.observe(Some((&flow, false)), &dns_r(9, "a.com"), 0),
+            TxnEvent::Unmatched
+        );
     }
 
     #[test]
     fn an_unanswered_query_is_reported_once_after_its_timeout_and_then_forgotten() {
         let (mut t, stats) = tracker();
         let flow = udp_flow(50_000, 53);
-        let TxnEvent::Request(request) = t.observe(Some((&flow, true)), &dns_q(8, "slow.example"), 0) else {
+        let TxnEvent::Request(request) =
+            t.observe(Some((&flow, true)), &dns_q(8, "slow.example"), 0)
+        else {
             panic!("expected Request")
         };
         t.attach_frame_id(&request, "pkt-9".into());
@@ -687,12 +815,22 @@ mod tests {
                 description: "\"slow.example\" A".into(),
             }]
         );
-        assert_eq!(expired[0].summary(), "no DNS response to \"slow.example\" A within 5 s");
+        assert_eq!(
+            expired[0].summary(),
+            "no DNS response to \"slow.example\" A within 5 s"
+        );
         assert_eq!(t.pending_len(), 0);
         assert!(t.expire(10 * DNS_TIMEOUT_US).is_empty());
         assert_eq!(stats.lock().unwrap().snapshot()[0].unanswered, 1);
         // A late response after the report is unmatched, not answered.
-        assert_eq!(t.observe(Some((&flow, false)), &dns_r(8, "slow.example"), 10 * DNS_TIMEOUT_US), TxnEvent::Unmatched);
+        assert_eq!(
+            t.observe(
+                Some((&flow, false)),
+                &dns_r(8, "slow.example"),
+                10 * DNS_TIMEOUT_US
+            ),
+            TxnEvent::Unmatched
+        );
     }
 
     #[test]
@@ -711,12 +849,19 @@ mod tests {
         let (mut t, stats) = tracker();
         for i in 0..(MAX_PENDING + 500) {
             let flow = udp_flow(10_000 + (i / 1000) as u16, 53);
-            t.observe(Some((&flow, true)), &dns_q((i % 1000) as u16, "a.com"), i as u64);
+            t.observe(
+                Some((&flow, true)),
+                &dns_q((i % 1000) as u16, "a.com"),
+                i as u64,
+            );
         }
         assert_eq!(t.pending_len(), MAX_PENDING);
         assert_eq!(stats.lock().unwrap().snapshot()[0].untracked, 500);
         // And all of it drains once it times out.
-        assert_eq!(t.expire(DNS_TIMEOUT_US + MAX_PENDING as u64 + 500).len(), MAX_PENDING);
+        assert_eq!(
+            t.expire(DNS_TIMEOUT_US + MAX_PENDING as u64 + 500).len(),
+            MAX_PENDING
+        );
         assert_eq!(t.pending_len(), 0);
     }
 
@@ -726,22 +871,33 @@ mod tests {
         let flow = tcp_flow();
         t.observe(Some((&flow, true)), &http_req("/a"), 0);
         t.observe(Some((&flow, true)), &http_req("/b"), 10);
-        assert_eq!(answered_time(t.observe(Some((&flow, false)), &http_resp("200"), 100)), 100);
-        assert_eq!(answered_time(t.observe(Some((&flow, false)), &http_resp("404"), 150)), 140);
+        assert_eq!(
+            answered_time(t.observe(Some((&flow, false)), &http_resp("200"), 100)),
+            100
+        );
+        assert_eq!(
+            answered_time(t.observe(Some((&flow, false)), &http_resp("404"), 150)),
+            140
+        );
         assert_eq!(t.pending_len(), 0);
     }
 
     #[test]
     fn http_service_time_is_unchanged_by_response_fields() {
         let with_headers = L7Info::HttpResponse {
-            status: "200".into(), reason: Some("OK".into()),
-            content_type: Some("text/html".into()), content_length: Some(12),
+            status: "200".into(),
+            reason: Some("OK".into()),
+            content_type: Some("text/html".into()),
+            content_length: Some(12),
         };
         for response in [http_resp("200"), with_headers] {
             let (mut t, _) = tracker();
             let flow = tcp_flow();
             t.observe(Some((&flow, true)), &http_req("/a"), 0);
-            assert_eq!(answered_time(t.observe(Some((&flow, false)), &response, 100)), 100);
+            assert_eq!(
+                answered_time(t.observe(Some((&flow, false)), &response, 100)),
+                100
+            );
             assert_eq!(t.pending_len(), 0);
         }
     }
@@ -751,7 +907,10 @@ mod tests {
         let (mut t, _) = tracker();
         let flow = tcp_flow();
         t.observe(Some((&flow, true)), &http_req("/a"), 0);
-        assert_eq!(t.observe_frame(Some((&flow, true)), &http_req("/a"), 200_000, true), TxnEvent::None);
+        assert_eq!(
+            t.observe_frame(Some((&flow, true)), &http_req("/a"), 200_000, true),
+            TxnEvent::None
+        );
         answered_time(t.observe(Some((&flow, false)), &http_resp("200"), 300_000));
         assert_eq!(t.pending_len(), 0);
         assert!(t.expire(10 * HTTP_TIMEOUT_US).is_empty());
@@ -762,8 +921,14 @@ mod tests {
         let (mut t, _) = tracker();
         let flow = tcp_flow();
         t.observe(Some((&flow, true)), &http_req("/upload"), 0);
-        assert_eq!(t.observe(Some((&flow, false)), &http_resp("100"), 5), TxnEvent::Informational);
-        assert_eq!(answered_time(t.observe(Some((&flow, false)), &http_resp("201"), 50)), 50);
+        assert_eq!(
+            t.observe(Some((&flow, false)), &http_resp("100"), 5),
+            TxnEvent::Informational
+        );
+        assert_eq!(
+            answered_time(t.observe(Some((&flow, false)), &http_resp("201"), 50)),
+            50
+        );
     }
 
     #[test]
@@ -771,7 +936,10 @@ mod tests {
         let (mut t, _) = tracker();
         let flow = tcp_flow();
         t.observe(Some((&flow, true)), &http_req("/ws"), 0);
-        assert_eq!(answered_time(t.observe(Some((&flow, false)), &http_resp("101"), 7)), 7);
+        assert_eq!(
+            answered_time(t.observe(Some((&flow, false)), &http_resp("101"), 7)),
+            7
+        );
     }
 
     #[test]
@@ -779,14 +947,20 @@ mod tests {
         let (mut t, _) = tracker();
         let flow = tcp_flow();
         t.observe(Some((&flow, true)), &http_req("/a"), 0);
-        assert_eq!(t.observe(Some((&flow, true)), &http_resp("200"), 5), TxnEvent::Unmatched);
+        assert_eq!(
+            t.observe(Some((&flow, true)), &http_resp("200"), 5),
+            TxnEvent::Unmatched
+        );
         assert_eq!(t.pending_len(), 1);
     }
 
     #[test]
     fn an_http_response_with_no_request_seen_is_unmatched() {
         let (mut t, _) = tracker();
-        assert_eq!(t.observe(Some((&tcp_flow(), false)), &http_resp("200"), 0), TxnEvent::Unmatched);
+        assert_eq!(
+            t.observe(Some((&tcp_flow(), false)), &http_resp("200"), 0),
+            TxnEvent::Unmatched
+        );
     }
 
     #[test]
@@ -797,7 +971,10 @@ mod tests {
         let expired = t.expire(HTTP_TIMEOUT_US);
         assert_eq!(expired.len(), 1);
         assert_eq!(expired[0].description, "GET /a\\u{1b}[31mred\\u{202e}");
-        assert_eq!(expired[0].summary(), "no HTTP response to GET /a\\u{1b}[31mred\\u{202e} within 30 s");
+        assert_eq!(
+            expired[0].summary(),
+            "no HTTP response to GET /a\\u{1b}[31mred\\u{202e} within 30 s"
+        );
     }
 
     #[test]
@@ -834,7 +1011,10 @@ mod tests {
     fn frames_with_no_flow_or_no_l7_are_ignored() {
         let (mut t, _) = tracker();
         assert_eq!(t.observe(None, &dns_q(1, "a.com"), 0), TxnEvent::None);
-        assert_eq!(t.observe(Some((&tcp_flow(), true)), &L7Info::None, 0), TxnEvent::None);
+        assert_eq!(
+            t.observe(Some((&tcp_flow(), true)), &L7Info::None, 0),
+            TxnEvent::None
+        );
     }
 
     #[test]
@@ -842,7 +1022,10 @@ mod tests {
         let (mut t, _) = tracker();
         let flow = udp_flow(50_000, 53);
         t.observe(Some((&flow, true)), &dns_q(1, "a.com"), 1_000);
-        assert_eq!(answered_time(t.observe(Some((&flow, false)), &dns_r(1, "a.com"), 500)), 0);
+        assert_eq!(
+            answered_time(t.observe(Some((&flow, false)), &dns_r(1, "a.com"), 500)),
+            0
+        );
     }
 
     #[test]
@@ -877,16 +1060,33 @@ mod tests {
     #[test]
     fn an_empty_protocol_summarizes_with_no_timing_values() {
         let summary = ProtocolStats::default().summary(TxnProtocol::Dns);
-        assert_eq!((summary.min_us, summary.median_us, summary.p95_us, summary.max_us), (None, None, None, None));
+        assert_eq!(
+            (
+                summary.min_us,
+                summary.median_us,
+                summary.p95_us,
+                summary.max_us
+            ),
+            (None, None, None, None)
+        );
         assert_eq!(nearest_rank(&[7], 95), Some(7));
     }
 
     #[test]
     fn dns_over_tcp_is_decoded_but_never_tracked() {
         let (mut t, stats) = tracker();
-        let flow = FlowKey { remote_port: 53, ..tcp_flow() };
-        assert_eq!(t.observe(Some((&flow, true)), &dns_q(7, "example.com"), 0), TxnEvent::None);
-        assert_eq!(t.observe(Some((&flow, false)), &dns_r(7, "example.com"), 1_000), TxnEvent::None);
+        let flow = FlowKey {
+            remote_port: 53,
+            ..tcp_flow()
+        };
+        assert_eq!(
+            t.observe(Some((&flow, true)), &dns_q(7, "example.com"), 0),
+            TxnEvent::None
+        );
+        assert_eq!(
+            t.observe(Some((&flow, false)), &dns_r(7, "example.com"), 1_000),
+            TxnEvent::None
+        );
         assert_eq!(t.pending_len(), 0);
         assert_eq!(stats.lock().unwrap().snapshot()[0].answered, 0);
     }

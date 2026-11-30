@@ -328,7 +328,9 @@ fn arp_address_lengths_must_match_known_address_types() {
 #[test]
 #[ignore = "requires exclusive 127.0.0.1:9990; run with --ignored --test-threads=1"]
 fn non_ip_replay_counts_only_malformed_frames_and_emits_only_their_findings() {
-    let _serial = REPLAY_AGENT_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _serial = REPLAY_AGENT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     // Refuse to connect to an operator's agent if the port is occupied.
     drop(TcpListener::bind("127.0.0.1:9990").expect("exclusive test port required"));
     let auth = agent_auth::AuthFixture::new();
@@ -455,7 +457,13 @@ fn non_ip_replay_counts_only_malformed_frames_and_emits_only_their_findings() {
     assert!(summaries[0].starts_with("4-byte frame"));
 }
 
-fn ethernet_udp(src: [u8; 4], dst: [u8; 4], src_port: u16, dst_port: u16, payload: &[u8]) -> Vec<u8> {
+fn ethernet_udp(
+    src: [u8; 4],
+    dst: [u8; 4],
+    src_port: u16,
+    dst_port: u16,
+    payload: &[u8],
+) -> Vec<u8> {
     let mut frame = Vec::new();
     etherparse::PacketBuilder::ethernet2([0, 1, 2, 3, 4, 5], [6, 7, 8, 9, 10, 11])
         .ipv4(src, dst, 64)
@@ -469,11 +477,20 @@ fn ethernet_udp(src: [u8; 4], dst: [u8; 4], src_port: u16, dst_port: u16, payloa
 /// carrying one A record.
 fn dns_message(id: u16, answer: Option<[u8; 4]>) -> Vec<u8> {
     let mut bytes = Vec::from(id.to_be_bytes());
-    bytes.extend((if answer.is_some() { 0x8180u16 } else { 0x0100u16 }).to_be_bytes());
+    bytes.extend(
+        (if answer.is_some() {
+            0x8180u16
+        } else {
+            0x0100u16
+        })
+        .to_be_bytes(),
+    );
     bytes.extend(1u16.to_be_bytes()); // questions
     bytes.extend(u16::from(answer.is_some()).to_be_bytes());
     bytes.extend(0u32.to_be_bytes()); // authority and additional
-    bytes.extend([4, b't', b'e', b's', b't', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0]);
+    bytes.extend([
+        4, b't', b'e', b's', b't', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0,
+    ]);
     bytes.extend(1u16.to_be_bytes()); // A
     bytes.extend(1u16.to_be_bytes()); // IN
     if let Some(addr) = answer {
@@ -493,7 +510,9 @@ fn dns_message(id: u16, answer: Option<[u8; 4]>) -> Vec<u8> {
 #[test]
 #[ignore = "requires exclusive 127.0.0.1:9990; run with --ignored --test-threads=1"]
 fn a_matched_dns_exchange_names_the_endpoint_and_an_unmatched_response_does_not() {
-    let _serial = REPLAY_AGENT_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _serial = REPLAY_AGENT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     // Refuse to connect to an operator's agent if the port is occupied.
     drop(TcpListener::bind("127.0.0.1:9990").expect("exclusive test port required"));
     let auth = agent_auth::AuthFixture::new();
@@ -505,7 +524,13 @@ fn a_matched_dns_exchange_names_the_endpoint_and_an_unmatched_response_does_not(
         ethernet_udp(local, server, 53000, 53, &dns_message(0x1234, None)),
         ethernet_udp(server, local, 53, 53000, &dns_message(0x1234, Some(named))),
         // No query went out for this one, so it teaches nothing.
-        ethernet_udp(server, local, 53, 53001, &dns_message(0x4321, Some(unnamed))),
+        ethernet_udp(
+            server,
+            local,
+            53,
+            53001,
+            &dns_message(0x4321, Some(unnamed)),
+        ),
         ethernet_udp(local, named, 40000, 443, b"traffic to the named host"),
         ethernet_udp(local, unnamed, 40001, 443, b"traffic to the other host"),
     ];
@@ -546,20 +571,26 @@ fn a_matched_dns_exchange_names_the_endpoint_and_an_unmatched_response_does_not(
         }
     };
     let mut reader = auth.authenticate(stream);
-    reader.get_mut().set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    reader
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
 
     // Each host's latest observed name, read until both hosts are listed and
     // the named one has its name, or the deadline passes.
     let mut names = serde_json::Map::new();
     let mut line = String::new();
     while Instant::now() < deadline
-        && !(names.contains_key("203.0.113.8") && names.get("203.0.113.7").is_some_and(|name| !name.is_null()))
+        && !(names.contains_key("203.0.113.8")
+            && names.get("203.0.113.7").is_some_and(|name| !name.is_null()))
     {
         line.clear();
         match reader.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) => {
-                let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+                let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    continue;
+                };
                 if event["type"] != "endpoint_rollup" {
                     continue;
                 }
@@ -569,11 +600,23 @@ fn a_matched_dns_exchange_names_the_endpoint_and_an_unmatched_response_does_not(
                     }
                 }
             }
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
             Err(error) => panic!("wire read failed: {error}"),
         }
     }
 
-    assert_eq!(names.get("203.0.113.7"), Some(&serde_json::json!("test.example")), "{names:?}");
-    assert_eq!(names.get("203.0.113.8"), Some(&serde_json::Value::Null), "{names:?}");
+    assert_eq!(
+        names.get("203.0.113.7"),
+        Some(&serde_json::json!("test.example")),
+        "{names:?}"
+    );
+    assert_eq!(
+        names.get("203.0.113.8"),
+        Some(&serde_json::Value::Null),
+        "{names:?}"
+    );
 }

@@ -35,7 +35,8 @@ pub use pcap::classic_pcap;
 pub fn write_temp(prefix: &str, label: &str, bytes: &[u8]) -> TempFile {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("{prefix}-{label}-{}-{n}.pcap", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("{prefix}-{label}-{}-{n}.pcap", std::process::id()));
     std::fs::write(&path, bytes).unwrap();
     TempFile(path)
 }
@@ -43,7 +44,13 @@ pub fn write_temp(prefix: &str, label: &str, bytes: &[u8]) -> TempFile {
 /// Spawns `command` with stdout piped and returns once the agent reports
 /// that the replay finished.
 pub fn run_until_replayed(command: &mut Command, timeout: Duration) -> Agent {
-    let mut agent = Agent(command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+    let mut agent = Agent(
+        command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
     let (finished_tx, finished_rx) = mpsc::channel();
     let stdout = agent.0.stdout.take().unwrap();
     std::thread::spawn(move || {

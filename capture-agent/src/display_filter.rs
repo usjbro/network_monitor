@@ -32,7 +32,11 @@ pub struct Error {
 }
 
 fn error(message: &str, token: &str, position: usize) -> Error {
-    Error { message: message.to_string(), token: token.to_string(), position }
+    Error {
+        message: message.to_string(),
+        token: token.to_string(),
+        position,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +62,13 @@ struct Token {
 
 impl Token {
     fn new(kind: Kind, text: String, position: usize) -> Self {
-        Token { kind, text, position, value: String::new(), message: String::new() }
+        Token {
+            kind,
+            text,
+            position,
+            value: String::new(),
+            message: String::new(),
+        }
     }
 }
 
@@ -67,8 +77,14 @@ impl Token {
 fn is_js_whitespace(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
-            | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
     )
 }
 
@@ -110,17 +126,27 @@ fn tokenize(source: &str) -> Vec<Token> {
         let start = i;
         if c.is_ascii_alphabetic() || c == '_' {
             i += 1;
-            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '.') {
+            while i < chars.len()
+                && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '.')
+            {
                 i += 1;
             }
-            tokens.push(Token::new(Kind::Word, chars[start..i].iter().collect(), pos[start]));
+            tokens.push(Token::new(
+                Kind::Word,
+                chars[start..i].iter().collect(),
+                pos[start],
+            ));
             continue;
         }
         if c.is_ascii_digit() {
             while i < chars.len() && chars[i].is_ascii_digit() {
                 i += 1;
             }
-            tokens.push(Token::new(Kind::Number, chars[start..i].iter().collect(), pos[start]));
+            tokens.push(Token::new(
+                Kind::Number,
+                chars[start..i].iter().collect(),
+                pos[start],
+            ));
             continue;
         }
         if c == '"' {
@@ -133,7 +159,12 @@ fn tokenize(source: &str) -> Vec<Token> {
                         return fail(tokens, "Invalid string escape", "<end>", pos[i]);
                     }
                     if chars[i] != '\\' && chars[i] != '"' {
-                        return fail(tokens, "Invalid string escape", &chars[i].to_string(), pos[i]);
+                        return fail(
+                            tokens,
+                            "Invalid string escape",
+                            &chars[i].to_string(),
+                            pos[i],
+                        );
                     }
                 }
                 value.push(chars[i]);
@@ -149,10 +180,17 @@ fn tokenize(source: &str) -> Vec<Token> {
             continue;
         }
         let next = chars.get(i + 1).copied();
-        let two = matches!((c, next), ('=', Some('=')) | ('!', Some('=')) | ('>', Some('=')) | ('<', Some('=')));
+        let two = matches!(
+            (c, next),
+            ('=', Some('=')) | ('!', Some('=')) | ('>', Some('=')) | ('<', Some('='))
+        );
         if two {
             i += 2;
-            tokens.push(Token::new(Kind::Symbol, chars[start..i].iter().collect(), pos[start]));
+            tokens.push(Token::new(
+                Kind::Symbol,
+                chars[start..i].iter().collect(),
+                pos[start],
+            ));
             continue;
         }
         if matches!(c, '>' | '<' | '(' | ')' | ',' | '{' | '}') {
@@ -193,10 +231,24 @@ enum Node {
     Or(Vec<Node>),
     And(Vec<Node>),
     Not(Box<Node>),
-    Compare { path: String, op: Op, literal: Literal },
-    Contains { path: String, literal: Literal },
-    In { path: String, numbers: Vec<u128>, booleans: Vec<bool>, strings: Vec<String> },
-    Present { path: String },
+    Compare {
+        path: String,
+        op: Op,
+        literal: Literal,
+    },
+    Contains {
+        path: String,
+        literal: Literal,
+    },
+    In {
+        path: String,
+        numbers: Vec<u128>,
+        booleans: Vec<bool>,
+        strings: Vec<String>,
+    },
+    Present {
+        path: String,
+    },
 }
 
 /// A compiled filter.
@@ -292,12 +344,23 @@ impl Node {
             Node::Or(children) => children.iter().any(|c| c.eval(fields, frame_len)),
             Node::And(children) => children.iter().all(|c| c.eval(fields, frame_len)),
             Node::Not(child) => !child.eval(fields, frame_len),
-            Node::Compare { path, op, literal } => compare(value_at(fields, frame_len, path), *op, literal),
-            Node::Contains { path, literal } => match (value_at(fields, frame_len, path), literal) {
-                (Some(Value::Str(s) | Value::Addr(s)), Literal::Str(needle)) => s.to_lowercase().contains(needle.as_str()),
-                _ => false,
-            },
-            Node::In { path, numbers, booleans, strings } => match value_at(fields, frame_len, path) {
+            Node::Compare { path, op, literal } => {
+                compare(value_at(fields, frame_len, path), *op, literal)
+            }
+            Node::Contains { path, literal } => {
+                match (value_at(fields, frame_len, path), literal) {
+                    (Some(Value::Str(s) | Value::Addr(s)), Literal::Str(needle)) => {
+                        s.to_lowercase().contains(needle.as_str())
+                    }
+                    _ => false,
+                }
+            }
+            Node::In {
+                path,
+                numbers,
+                booleans,
+                strings,
+            } => match value_at(fields, frame_len, path) {
                 Some(Value::Number(n)) => numbers.contains(&u128::from(n)),
                 Some(Value::Bool(b)) => booleans.contains(&b),
                 Some(Value::Str(s) | Value::Addr(s)) => {
@@ -320,11 +383,15 @@ impl Compiled {
 }
 
 fn is_reserved(word: &str) -> bool {
-    ["and", "or", "not", "in", "contains", "true", "false"].iter().any(|r| word.eq_ignore_ascii_case(r))
+    ["and", "or", "not", "in", "contains", "true", "false"]
+        .iter()
+        .any(|r| word.eq_ignore_ascii_case(r))
 }
 
 fn parse_number(text: &str) -> u128 {
-    text.bytes().fold(0u128, |acc, d| acc.saturating_mul(10).saturating_add(u128::from(d - b'0')))
+    text.bytes().fold(0u128, |acc, d| {
+        acc.saturating_mul(10).saturating_add(u128::from(d - b'0'))
+    })
 }
 
 struct Parser {
@@ -382,7 +449,10 @@ impl Parser {
         if self.peek()?.kind != Kind::End {
             return self.fail_here();
         }
-        Ok(Compiled { root, paths: self.paths })
+        Ok(Compiled {
+            root,
+            paths: self.paths,
+        })
     }
     fn or(&mut self, depth: usize) -> Result<Node, Error> {
         let mut children = vec![self.and(depth)?];
@@ -390,7 +460,11 @@ impl Parser {
             self.take()?;
             children.push(self.and(depth)?);
         }
-        Ok(if children.len() == 1 { children.pop().unwrap() } else { Node::Or(children) })
+        Ok(if children.len() == 1 {
+            children.pop().unwrap()
+        } else {
+            Node::Or(children)
+        })
     }
     fn and(&mut self, depth: usize) -> Result<Node, Error> {
         let mut children = vec![self.not(depth)?];
@@ -398,11 +472,19 @@ impl Parser {
             self.take()?;
             children.push(self.not(depth)?);
         }
-        Ok(if children.len() == 1 { children.pop().unwrap() } else { Node::And(children) })
+        Ok(if children.len() == 1 {
+            children.pop().unwrap()
+        } else {
+            Node::And(children)
+        })
     }
     fn nesting_check(&self, depth: usize) -> Result<(), Error> {
         if depth == MAX_NESTING {
-            return Err(error("Nesting limit exceeded", "<nesting-limit>", self.peek()?.position));
+            return Err(error(
+                "Nesting limit exceeded",
+                "<nesting-limit>",
+                self.peek()?.position,
+            ));
         }
         Ok(())
     }
@@ -459,7 +541,11 @@ impl Parser {
             while self.symbol(",")? {
                 self.take()?;
                 if literals.len() == MAX_SET_SIZE {
-                    return Err(error("Set size limit exceeded", "<set-limit>", self.peek()?.position));
+                    return Err(error(
+                        "Set size limit exceeded",
+                        "<set-limit>",
+                        self.peek()?.position,
+                    ));
                 }
                 literals.push(self.literal()?);
             }
@@ -472,7 +558,12 @@ impl Parser {
                     Literal::Str(s) => strings.push(s),
                 }
             }
-            return Ok(Node::In { path, numbers, booleans, strings });
+            return Ok(Node::In {
+                path,
+                numbers,
+                booleans,
+                strings,
+            });
         }
         Ok(Node::Present { path })
     }
@@ -481,9 +572,18 @@ impl Parser {
 /// Compiles a display filter with the browser's semantics.
 pub fn compile(source: &str) -> Result<Compiled, Error> {
     if utf16_len(source) > MAX_SOURCE_LENGTH {
-        return Err(error("Source length limit exceeded", "<source-limit>", MAX_SOURCE_LENGTH));
+        return Err(error(
+            "Source length limit exceeded",
+            "<source-limit>",
+            MAX_SOURCE_LENGTH,
+        ));
     }
-    Parser { tokens: tokenize(source), index: 0, paths: Vec::new() }.parse()
+    Parser {
+        tokens: tokenize(source),
+        index: 0,
+        paths: Vec::new(),
+    }
+    .parse()
 }
 
 /// Compiles a filter for an IO-graph series (spec D2). On top of `compile`,
@@ -497,12 +597,19 @@ pub fn compile(source: &str) -> Result<Compiled, Error> {
 /// treats an empty display filter as "no filter", which is the same thing.
 pub fn compile_for_series(source: &str) -> Result<Compiled, Error> {
     if utf16_len(source) <= MAX_SOURCE_LENGTH && source.chars().all(is_js_whitespace) {
-        return Ok(Compiled { root: Node::All, paths: Vec::new() });
+        return Ok(Compiled {
+            root: Node::All,
+            paths: Vec::new(),
+        });
     }
     let compiled = compile(source)?;
     for (path, position) in &compiled.paths {
         if path.starts_with("connection.") {
-            return Err(error("connection fields are not available in IO graph series", path, *position));
+            return Err(error(
+                "connection fields are not available in IO graph series",
+                path,
+                *position,
+            ));
         }
         if path.ends_with(".response_to") {
             return Err(error(
@@ -536,8 +643,14 @@ mod tests {
     #[test]
     fn series_rejects_connection_fields_with_their_position() {
         let e = compile_for_series("tcp and connection.remote_port == 443").unwrap_err();
-        assert_eq!(e.message, "connection fields are not available in IO graph series");
-        assert_eq!((e.token.as_str(), e.position), ("connection.remote_port", 8));
+        assert_eq!(
+            e.message,
+            "connection fields are not available in IO graph series"
+        );
+        assert_eq!(
+            (e.token.as_str(), e.position),
+            ("connection.remote_port", 8)
+        );
         // The browser filter accepts it (it is valid for connection records).
         assert!(compile("tcp and connection.remote_port == 443").is_ok());
     }
@@ -571,7 +684,10 @@ mod tests {
     #[test]
     fn whitespace_follows_javascript_not_rust() {
         assert!(compile("tcp\u{FEFF}").is_ok());
-        assert_eq!(compile("\u{85}tcp").unwrap_err().message, "Unexpected token");
+        assert_eq!(
+            compile("\u{85}tcp").unwrap_err().message,
+            "Unexpected token"
+        );
     }
 
     #[test]

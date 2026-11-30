@@ -2,8 +2,9 @@
 use capture_agent::flow::FlowKey;
 use capture_agent::parse::{parse_packet, LinkType, TransportProtocol};
 use capture_agent::reassembly::{
-    IpFragmentReassembler, StreamReassembler, TcpReassembler, TcpStreamKey, MAX_FRAGMENT_BYTES_TOTAL,
-    MAX_FRAGMENT_GROUPS, MAX_TCP_BYTES_TOTAL, MAX_TCP_STREAMS, MAX_TCP_STREAM_BYTES,
+    IpFragmentReassembler, StreamReassembler, TcpReassembler, TcpStreamKey,
+    MAX_FRAGMENT_BYTES_TOTAL, MAX_FRAGMENT_GROUPS, MAX_TCP_BYTES_TOTAL, MAX_TCP_STREAMS,
+    MAX_TCP_STREAM_BYTES,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -24,14 +25,31 @@ fn flow() -> FlowKey {
 /// `from_server`, from port 53 to an ephemeral port. `syn` sets the SYN flag.
 fn tcp53_packet(payload: &[u8], seq: u32, from_server: bool, syn: bool) -> Vec<u8> {
     let total = (40 + payload.len()) as u16;
-    let (src_port, dst_port) = if from_server { (53u16, 51000u16) } else { (51000, 53) };
+    let (src_port, dst_port) = if from_server {
+        (53u16, 51000u16)
+    } else {
+        (51000, 53)
+    };
     let mut p = vec![0x45, 0];
     p.extend_from_slice(&total.to_be_bytes());
     p.extend_from_slice(&[0, 0, 0, 0, 64, 6, 0, 0, 10, 0, 0, 2, 10, 0, 0, 1]);
     p.extend_from_slice(&src_port.to_be_bytes());
     p.extend_from_slice(&dst_port.to_be_bytes());
     p.extend_from_slice(&seq.to_be_bytes());
-    p.extend_from_slice(&[0, 0, 0, 0, 0x50, if syn { 0x12 } else { 0x10 }, 0xff, 0xff, 0, 0, 0, 0]);
+    p.extend_from_slice(&[
+        0,
+        0,
+        0,
+        0,
+        0x50,
+        if syn { 0x12 } else { 0x10 },
+        0xff,
+        0xff,
+        0,
+        0,
+        0,
+        0,
+    ]);
     p.extend_from_slice(payload);
     p
 }
@@ -99,7 +117,10 @@ fuzz_target!(|data: &[u8]| {
     // wrapping offsets densely. Every one of those is a bounds-arithmetic
     // path, which is exactly what needs fuzzing.
     let mut segments = TcpReassembler::new();
-    let key = TcpStreamKey { flow: flow(), from_local: true };
+    let key = TcpStreamKey {
+        flow: flow(),
+        from_local: true,
+    };
     let mut now_ms = 0u64;
     for chunk in data.chunks(16).take(256) {
         // Derive a sequence number from the bytes so the fuzzer can steer
@@ -137,7 +158,10 @@ fuzz_target!(|data: &[u8]| {
     let mut many = TcpReassembler::new();
     for (i, chunk) in data.chunks(8).enumerate().take(512) {
         let key = TcpStreamKey {
-            flow: FlowKey { remote_port: i as u16, ..flow() },
+            flow: FlowKey {
+                remote_port: i as u16,
+                ..flow()
+            },
             from_local: i % 2 == 0,
         };
         let _ = many.feed(&key, i as u32, chunk, chunk.len() as u32, i as u64);
@@ -171,7 +195,10 @@ fuzz_target!(|data: &[u8]| {
     // leave gaps, and the clock steps past the 2 s decision window and, over a
     // long input, the idle timeout.
     let mut dns = StreamReassembler::new();
-    let dns_key = FlowKey { remote_port: 53, ..flow() };
+    let dns_key = FlowKey {
+        remote_port: 53,
+        ..flow()
+    };
     let base = u32::MAX - u32::from(data.first().copied().unwrap_or(0));
     let mut cursor = 0u32;
     let mut dns_now_ms = 0u64;
@@ -185,18 +212,28 @@ fuzz_target!(|data: &[u8]| {
         }
         payload.extend_from_slice(chunk);
         let step = i32::from(control >> 2 & 0x1f) - 16;
-        let seq = base.wrapping_add(cursor).wrapping_add_signed(if control & 0x03 == 0 { step } else { 0 });
+        let seq = base
+            .wrapping_add(cursor)
+            .wrapping_add_signed(if control & 0x03 == 0 { step } else { 0 });
         cursor = cursor.wrapping_add(payload.len() as u32);
-        dns_now_ms = dns_now_ms.saturating_add(u64::from(control & 0x03) * 1_000 + u64::from(control >> 5) * 400);
+        dns_now_ms = dns_now_ms
+            .saturating_add(u64::from(control & 0x03) * 1_000 + u64::from(control >> 5) * 400);
         // Two more control bits: the direction (a response from source port
         // 53, which tries HTTP and TLS first) and SYN, which forgets a boundary.
         let from_server = control & 0x40 != 0;
         let syn = control & 0x01 != 0 && control & 0x20 != 0;
-        if let Some(parsed) = parse_packet(&tcp53_packet(&payload, seq, from_server, syn), LinkType::Raw) {
+        if let Some(parsed) = parse_packet(
+            &tcp53_packet(&payload, seq, from_server, syn),
+            LinkType::Raw,
+        ) {
             let _ = dns.sniff(&parsed, Some((&dns_key, !from_server)), dns_now_ms);
         }
         dns.maybe_evict(dns_now_ms);
-        assert!(dns.dns_framing_len() <= MAX_TCP_STREAMS, "DNS framing table breached its bound: {}", dns.dns_framing_len());
+        assert!(
+            dns.dns_framing_len() <= MAX_TCP_STREAMS,
+            "DNS framing table breached its bound: {}",
+            dns.dns_framing_len()
+        );
         assert!(dns.bytes_held() <= MAX_FRAGMENT_BYTES_TOTAL + MAX_TCP_BYTES_TOTAL);
     }
     dns.reset();

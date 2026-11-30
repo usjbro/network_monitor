@@ -185,13 +185,22 @@ fn write_enhanced_packet_block(
     let padding = pad4(data.len()) - data.len();
     body.extend_from_slice(&vec![0u8; padding]);
 
-    write_option(&mut body, EPB_FLAGS, &direction.epb_flags_bits().to_le_bytes())?;
+    write_option(
+        &mut body,
+        EPB_FLAGS,
+        &direction.epb_flags_bits().to_le_bytes(),
+    )?;
     write_end_of_opt(&mut body)?;
 
     write_block(w, BT_ENHANCED_PACKET, &body)
 }
 
-fn write_interface_statistics_block(w: &mut impl Write, timestamp: SystemTime, received: u64, dropped: u64) -> io::Result<()> {
+fn write_interface_statistics_block(
+    w: &mut impl Write,
+    timestamp: SystemTime,
+    received: u64,
+    dropped: u64,
+) -> io::Result<()> {
     let (ts_high, ts_low) = epb_timestamp_halves(timestamp);
 
     let mut body = Vec::new();
@@ -227,8 +236,17 @@ impl Writer {
     /// Opens `path` fresh (`0600`, refusing to silently overwrite an
     /// existing file at that path) and writes the Section Header and
     /// Interface Description blocks.
-    pub fn create(path: &Path, idb: &InterfaceDescriptionBlock, hostname: &str, agent_version: &str) -> io::Result<Self> {
-        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    pub fn create(
+        path: &Path,
+        idb: &InterfaceDescriptionBlock,
+        hostname: &str,
+        agent_version: &str,
+    ) -> io::Result<Self> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
         SectionHeaderBlock {
             hostname: hostname.to_string(),
             agent_version: agent_version.to_string(),
@@ -236,10 +254,18 @@ impl Writer {
         .write_to(&mut file)?;
         idb.write_to(&mut file)?;
         file.flush()?;
-        Ok(Self { file, bytes_written: 0 })
+        Ok(Self {
+            file,
+            bytes_written: 0,
+        })
     }
 
-    pub fn write_packet(&mut self, timestamp: SystemTime, direction: Direction, data: &[u8]) -> io::Result<()> {
+    pub fn write_packet(
+        &mut self,
+        timestamp: SystemTime,
+        direction: Direction,
+        data: &[u8],
+    ) -> io::Result<()> {
         let before = self.bytes_written;
         write_enhanced_packet_block(&mut self.file, timestamp, direction, data)?;
         // Recomputed from the block's own known layout rather than tracked
@@ -298,7 +324,12 @@ fn read_exact_or_eof(r: &mut impl Read, buf: &mut [u8]) -> io::Result<bool> {
     while total < buf.len() {
         match r.read(&mut buf[total..])? {
             0 if total == 0 => return Ok(false),
-            0 => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated pcapng block header")),
+            0 => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated pcapng block header",
+                ))
+            }
             n => total += n,
         }
     }
@@ -834,7 +865,11 @@ mod tests {
         let mut sorted = values.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), values.len(), "each LinkType must map to a distinct pcapng LINKTYPE_*");
+        assert_eq!(
+            sorted.len(),
+            values.len(),
+            "each LinkType must map to a distinct pcapng LINKTYPE_*"
+        );
     }
 
     #[test]
@@ -858,7 +893,10 @@ mod writer_tests {
     use std::time::SystemTime;
 
     fn temp_path(label: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("pcapng-writer-test-{label}-{}.pcapng", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "pcapng-writer-test-{label}-{}.pcapng",
+            std::process::id()
+        ))
     }
 
     fn test_idb() -> InterfaceDescriptionBlock {
@@ -897,7 +935,9 @@ mod writer_tests {
         let header_size = std::fs::metadata(&path).unwrap().len();
 
         for _ in 0..5 {
-            writer.write_packet(SystemTime::now(), Direction::Inbound, &[0u8; 64]).unwrap();
+            writer
+                .write_packet(SystemTime::now(), Direction::Inbound, &[0u8; 64])
+                .unwrap();
         }
         let bytes_after = writer.bytes_written();
         writer.finish().unwrap();
@@ -911,10 +951,16 @@ mod writer_tests {
     fn bytes_written_is_unaffected_by_writing_interface_stats() {
         let path = temp_path("stats-not-counted");
         let mut writer = Writer::create(&path, &test_idb(), "test-host", "0.1.0").unwrap();
-        writer.write_packet(SystemTime::now(), Direction::Outbound, &[1, 2, 3]).unwrap();
+        writer
+            .write_packet(SystemTime::now(), Direction::Outbound, &[1, 2, 3])
+            .unwrap();
         let before = writer.bytes_written();
         writer.write_interface_stats(100, 2).unwrap();
-        assert_eq!(writer.bytes_written(), before, "an ISB write must not change the packet-volume counter");
+        assert_eq!(
+            writer.bytes_written(),
+            before,
+            "an ISB write must not change the packet-volume counter"
+        );
         writer.finish().unwrap();
         std::fs::remove_file(&path).ok();
     }
@@ -922,7 +968,8 @@ mod writer_tests {
     #[test]
     fn odd_length_payload_still_produces_a_four_byte_aligned_block() {
         let mut buf = Vec::new();
-        write_enhanced_packet_block(&mut buf, SystemTime::now(), Direction::Inbound, &[1, 2, 3]).unwrap();
+        write_enhanced_packet_block(&mut buf, SystemTime::now(), Direction::Inbound, &[1, 2, 3])
+            .unwrap();
         assert_eq!(buf.len() % 4, 0);
         let total_len = u32::from_le_bytes(buf[4..8].try_into().unwrap());
         assert_eq!(buf.len(), total_len as usize);
@@ -1045,7 +1092,10 @@ mod reader_tests {
 
     #[test]
     fn reader_round_trips_packets_written_by_writer_in_order_with_direction_and_data_intact() {
-        let path = std::env::temp_dir().join(format!("pcapng-reader-test-round-trip-{}.pcapng", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "pcapng-reader-test-round-trip-{}.pcapng",
+            std::process::id()
+        ));
         let mut writer = Writer::create(&path, &test_idb(), "test-host", "0.1.0").unwrap();
         let packets: Vec<(Direction, Vec<u8>)> = vec![
             (Direction::Inbound, vec![1, 2, 3]),
@@ -1053,7 +1103,9 @@ mod reader_tests {
             (Direction::Unknown, vec![9]),
         ];
         for (direction, data) in &packets {
-            writer.write_packet(SystemTime::now(), *direction, data).unwrap();
+            writer
+                .write_packet(SystemTime::now(), *direction, data)
+                .unwrap();
         }
         writer.write_interface_stats(100, 3).unwrap(); // interleaved ISB must be skipped transparently
         writer.finish().unwrap();
@@ -1067,7 +1119,10 @@ mod reader_tests {
             assert_eq!(parsed.direction, *direction);
             assert_eq!(&parsed.data, data);
         }
-        assert!(reader.next_packet().unwrap().is_none(), "no packets should remain after the last one written");
+        assert!(
+            reader.next_packet().unwrap().is_none(),
+            "no packets should remain after the last one written"
+        );
 
         std::fs::remove_file(&path).ok();
     }
@@ -1098,16 +1153,35 @@ mod reader_tests {
     fn epb_timestamps_are_decoded_in_the_idbs_declared_unit() {
         // JAM-182: the same instant, as written by tools using each unit.
         let one_and_a_half_s = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_500);
-        assert_eq!(epb_timestamp(1_500_000_000, 9).unwrap(), one_and_a_half_s, "nanoseconds");
-        assert_eq!(epb_timestamp(1_500_000, 6).unwrap(), one_and_a_half_s, "microseconds, the default");
-        assert_eq!(epb_timestamp(1_500, 3).unwrap(), one_and_a_half_s, "milliseconds");
-        assert_eq!(epb_timestamp(3 << 19, 0x80 | 20).unwrap(), one_and_a_half_s, "binary: 2^-20 s units");
+        assert_eq!(
+            epb_timestamp(1_500_000_000, 9).unwrap(),
+            one_and_a_half_s,
+            "nanoseconds"
+        );
+        assert_eq!(
+            epb_timestamp(1_500_000, 6).unwrap(),
+            one_and_a_half_s,
+            "microseconds, the default"
+        );
+        assert_eq!(
+            epb_timestamp(1_500, 3).unwrap(),
+            one_and_a_half_s,
+            "milliseconds"
+        );
+        assert_eq!(
+            epb_timestamp(3 << 19, 0x80 | 20).unwrap(),
+            one_and_a_half_s,
+            "binary: 2^-20 s units"
+        );
     }
 
     #[test]
     fn epb_timestamp_rejects_an_unrepresentable_unit_instead_of_overflowing() {
         assert!(epb_timestamp(1, 0x7f).is_err(), "10^-127 s overflows");
-        assert!(epb_timestamp(u64::MAX, 3).is_err(), "u64::MAX milliseconds is past SystemTime's nanosecond range");
+        assert!(
+            epb_timestamp(u64::MAX, 3).is_err(),
+            "u64::MAX milliseconds is past SystemTime's nanosecond range"
+        );
     }
 
     /// An IDB body (linktype Raw, snaplen 65535) with the given options.
@@ -1128,8 +1202,18 @@ mod reader_tests {
 
     #[test]
     fn an_idb_without_if_tsresol_defaults_to_microseconds() {
-        assert_eq!(parse_interface_description(&idb_body(&[])).unwrap().timestamp_resolution, 6);
-        assert_eq!(parse_interface_description(&idb_body(&[(IF_TSRESOL, &[9])])).unwrap().timestamp_resolution, 9);
+        assert_eq!(
+            parse_interface_description(&idb_body(&[]))
+                .unwrap()
+                .timestamp_resolution,
+            6
+        );
+        assert_eq!(
+            parse_interface_description(&idb_body(&[(IF_TSRESOL, &[9])]))
+                .unwrap()
+                .timestamp_resolution,
+            9
+        );
     }
     fn foreign_block(out: &mut Vec<u8>, be: bool, kind: u32, body: &[u8]) {
         let len = (body.len() + 12) as u32;
@@ -1194,9 +1278,21 @@ mod reader_tests {
             body.extend_from_slice(&if be { n.to_be_bytes() } else { n.to_le_bytes() });
         }
         body.extend_from_slice(&[1, 2, 3, 0xff]);
-        body.extend_from_slice(&if be { EPB_FLAGS.to_be_bytes() } else { EPB_FLAGS.to_le_bytes() });
-        body.extend_from_slice(&if be { 4u16.to_be_bytes() } else { 4u16.to_le_bytes() });
-        body.extend_from_slice(&if be { 2u32.to_be_bytes() } else { 2u32.to_le_bytes() });
+        body.extend_from_slice(&if be {
+            EPB_FLAGS.to_be_bytes()
+        } else {
+            EPB_FLAGS.to_le_bytes()
+        });
+        body.extend_from_slice(&if be {
+            4u16.to_be_bytes()
+        } else {
+            4u16.to_le_bytes()
+        });
+        body.extend_from_slice(&if be {
+            2u32.to_be_bytes()
+        } else {
+            2u32.to_le_bytes()
+        });
         foreign_block(out, be, BT_ENHANCED_PACKET, &body);
     }
 
