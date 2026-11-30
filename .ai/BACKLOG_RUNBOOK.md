@@ -32,9 +32,9 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 
 | # | Issue | Status | Notes |
 |---|---|---|---|
-| 1 | KAN-177 cargo fmt + CI check | 🔄 #365 | Formats all of capture-agent; touch nothing else in the same commit. CodeQL re-fingerprints moved test-only alerts; James decides on dismissal. |
-| 2 | KAN-182 Dependabot alerts (minimatch, postcss-selector-parser) | ⏳ | Ask first if a fix means adding or bumping a dependency beyond a patch. |
-| 3 | KAN-290 eight unchecked fetches in `app/page.tsx` | | Added before KAN-58 (James, 2026-11-30). |
+| 1 | KAN-177 cargo fmt + CI check | ✅ #365 | Merged as `05f0299`, now in `.git-blame-ignore-revs`. James dismissed the re-fingerprinted test-only CodeQL alerts #33–#36. |
+| 2 | KAN-182 Dependabot alerts (minimatch, postcss-selector-parser) | 🔄 | Ask first if a fix means adding or bumping a dependency beyond a patch. |
+| 3 | KAN-290 eight unchecked fetches in `app/page.tsx` | ⏳ | Added before KAN-58 (James, 2026-11-30). |
 | 4 | KAN-58 last S9383 finding (`bin/osi-inspect.js` `main()`) | ⛔ by KAN-290 | Then confirm S9383 is 0. |
 | 5 | KAN-281 shared page EventSource test helper | | Test-only. |
 | 6 | KAN-45 SonarCloud cleanup | | |
@@ -73,4 +73,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 
 ## Log
 
-- 2026-11-30: KAN-110 merged (#363) and closed out (#364, merged); KAN-110 Done. KAN-177 PR #365 opened. KAN-357 Done. Backlog links reviewed; parents set for 14 issues; KAN-284 closed as a duplicate; KAN-315 back to To Do. KAN-310/311/312 (Project-Mercury, not this project) deleted by James. James removed the KAN-221 → KAN-265 Blocks link; a Relates link replaces it.
+- 2026-11-30: KAN-110 merged (#363) and closed out (#364, merged); KAN-110 Done. KAN-177 merged (#365); KAN-177 Done. KAN-358 (CodeQL advanced setup) dropped by James; test-only CodeQL alerts are dismissed in the GitHub UI instead. KAN-357 Done. Backlog links reviewed; parents set for 14 issues; KAN-284 closed as a duplicate; KAN-315 back to To Do. KAN-310/311/312 (Project-Mercury, not this project) deleted by James. James removed the KAN-221 → KAN-265 Blocks link; a Relates link replaces it.
