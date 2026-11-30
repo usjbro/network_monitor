@@ -1,3 +1,13 @@
+# PR #363 current-main reconciliation — 2026-11-30
+
+Merged origin/main c6e799a (PR #362, enrichment test teardown) into the existing Follow Stream branch. The only conflicts were CURRENT_TASK, HANDOFF and TEST_STATUS; both branches' added records and the identical historical tails were preserved. Imported source/test files exactly match main; Follow Stream source remains byte-identical to bd1d6d4. Validation: 120 enrichment tests, TypeScript, Standing Rules sync and diff checks passed.
+
+At bd1d6d4, remote Rust/Web/fuzz/CodeQL/Snyk passed; Codex code review had no findings. E2E failed at the Linux nondefault-port live step: no capture_config event before timeout, before positive-control payload checks. Capture config is queued to the capture thread, which processes it between blocking pcap reads. Linux libpcap can keep polling for packets despite its buffer timeout; quiet filtered capture is the leading hypothesis, not a reproduced root cause. The fixture discards agent stderr and does not identify which filter wait failed. No failure was suppressed and Linux acceptance remains out of scope locally.
+
+Sonar reported B security rating on new code (requires A). The requested web link could not be read and installed sonar CLI reports Not authenticated. The sonar-list-issues skill requires integration setup consent before alternatives; that question is pending. No specific Sonar issue or fix is claimed yet.
+
+---
+
 # KAN-110 publication authorized — 2026-11-30
 
 James explicitly instructed “commit, push, and open the PR” in live chat. Publish the full reviewed Tasks 4–7 implementation plus the macOS loopback and five-minute replay-expiry fixes from KAN-110-follow-stream-current. Remote main was verified at the existing base 2c119404f9c5e40e1b62a71be0b4eaa63fbb2a6f; no remote task branch or existing PR was found. This authorization supersedes earlier publication restrictions only; James retains merge control and Slack writes remain paused. Remote CI/security results are pending publication, not a local pass claim.
@@ -103,6 +113,13 @@ Concrete remaining limits:
 4. No Aikido scan tool or Claude runtime is available, and this uncommitted snapshot has no remote CI/scanner result. Independent source/security reviews are recorded without relabeling them those services.
 
 Feature stays `FOLLOW_STREAM=1` opt-in; loopback/mTLS boundaries and the no-LAN-before-KAN-105 policy are preserved. Current-main `.ai` histories below are retained. Read-only Slack/Jira/GitHub refresh through 2026-11-27 14:44Z found no new authorized development or changed Follow feedback; its checkpoint preserves prior alerts without notifying again.
+
+---
+
+# KAN-173 flaky enrichment-client tests (2026-11-27)
+
+- Worktree `.worktrees/enrichment-client-flake`, branch `KAN-173-enrichment-client-flake`.
+- Not done: the four enrichment test files each carry the same drain-then-remove afterEach (could move into the helper); two older tests still sleep 50 ms to show nothing starts; geoip.test.ts leaks temp files (KAN-356). The issue's planning note credits KAN-286 for the ENOTEMPTY fix; it was the test-cleanup race fixed in #361 and here.
 
 ---
 

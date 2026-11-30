@@ -1,3 +1,13 @@
+# PR #363 current-main reconciliation — 2026-11-30
+
+Merged origin/main c6e799a (PR #362, enrichment test teardown) into the existing Follow Stream branch. The only conflicts were CURRENT_TASK, HANDOFF and TEST_STATUS; both branches' added records and the identical historical tails were preserved. Imported source/test files exactly match main; Follow Stream source remains byte-identical to bd1d6d4. Validation: 120 enrichment tests, TypeScript, Standing Rules sync and diff checks passed.
+
+At bd1d6d4, remote Rust/Web/fuzz/CodeQL/Snyk passed; Codex code review had no findings. E2E failed at the Linux nondefault-port live step: no capture_config event before timeout, before positive-control payload checks. Capture config is queued to the capture thread, which processes it between blocking pcap reads. Linux libpcap can keep polling for packets despite its buffer timeout; quiet filtered capture is the leading hypothesis, not a reproduced root cause. The fixture discards agent stderr and does not identify which filter wait failed. No failure was suppressed and Linux acceptance remains out of scope locally.
+
+Sonar reported B security rating on new code (requires A). The requested web link could not be read and installed sonar CLI reports Not authenticated. The sonar-list-issues skill requires integration setup consent before alternatives; that question is pending. No specific Sonar issue or fix is claimed yet.
+
+---
+
 # KAN-110 loopback and replay-expiry fixes — 2026-11-30
 
 James explicitly requested fixing the split loopback conversation and choosing a reasonable wall-time replay-EOF expiry. Implemented in the existing isolated follow-stream-current checkout; no commit, push, publication, merge or Slack mutation. This supersedes the earlier unresolved split-flow and indefinite replay-EOF retention entries below.
@@ -84,6 +94,13 @@ Response output audit: four real observations at both replay speeds, after a ver
 Review/TDD: independent per-unit, whole-change, scoped correction and current-main integration reviews are retained in the plan workspace. Final correction regressions were observed failing against the frozen pre-wave implementation (6 table-selection, 9 HTTP serializer and 1 process-lifetime test); current suites pass. Original red/green and review manifests are preserved. Current integration preserves latest rollup/enrichment regressions and all protected decrypted gate/export source/tests. Final production declaration paths retain Next's compatibility reference after the real dev test.
 
 Not run/accepted: privileged live default/nondefault/IPv4/IPv6/fragment/interface-switch matrix; complete live/macOS/clean operator command walkthrough; Aikido/Claude services or remote CI/scanners. Capture blocker: UID1000, CapPrm/CapEff zero, sudo absent, raw sockets EPERM (`kan110-capture-capabilities.log`). No capability grants or alternate privilege mechanism were attempted. Replay retention freezes at EOF and needs explicit James acceptance per plan line47; not a universal retention pass. Feature remains off, no publication or Jira Done transition.
+
+---
+
+# KAN-173 flaky enrichment-client tests — verification (2026-11-27)
+
+- Before: 1 of 20 full-suite runs on `2c11940` plus the spacing fix failed with ENOTEMPTY (cidr0 test). With cache-hit log writes slowed by 50 ms, the enrichment tests left 6 data folders behind; after, none. The two new idle() tests fail without the fix; 2 of 3 deliberate breaks fail a test, the third hangs the run.
+- After both review rounds: 20 of 20 full-suite runs pass (1,912 tests), no ENOTEMPTY or timeouts; the only leftover temp files are geoip.test.ts's (KAN-356). tsc, lint, production build, docs sync and Playwright 7/7 pass. Rust not run (no Rust change).
 
 ---
 

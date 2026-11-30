@@ -1,3 +1,13 @@
+# PR #363 current-main reconciliation — 2026-11-30
+
+Merged origin/main c6e799a (PR #362, enrichment test teardown) into the existing Follow Stream branch. The only conflicts were CURRENT_TASK, HANDOFF and TEST_STATUS; both branches' added records and the identical historical tails were preserved. Imported source/test files exactly match main; Follow Stream source remains byte-identical to bd1d6d4. Validation: 120 enrichment tests, TypeScript, Standing Rules sync and diff checks passed.
+
+At bd1d6d4, remote Rust/Web/fuzz/CodeQL/Snyk passed; Codex code review had no findings. E2E failed at the Linux nondefault-port live step: no capture_config event before timeout, before positive-control payload checks. Capture config is queued to the capture thread, which processes it between blocking pcap reads. Linux libpcap can keep polling for packets despite its buffer timeout; quiet filtered capture is the leading hypothesis, not a reproduced root cause. The fixture discards agent stderr and does not identify which filter wait failed. No failure was suppressed and Linux acceptance remains out of scope locally.
+
+Sonar reported B security rating on new code (requires A). The requested web link could not be read and installed sonar CLI reports Not authenticated. The sonar-list-issues skill requires integration setup consent before alternatives; that question is pending. No specific Sonar issue or fix is claimed yet.
+
+---
+
 # KAN-110 publication authorized — 2026-11-30
 
 James explicitly instructed “commit, push, and open the PR” in live chat. Publish the full reviewed Tasks 4–7 implementation plus the macOS loopback and five-minute replay-expiry fixes from KAN-110-follow-stream-current. Remote main was verified at the existing base 2c119404f9c5e40e1b62a71be0b4eaa63fbb2a6f; no remote task branch or existing PR was found. This authorization supersedes earlier publication restrictions only; James retains merge control and Slack writes remain paused. Remote CI/security results are pending publication, not a local pass claim.
@@ -71,6 +81,12 @@ Relay/API, safe text/hex rendering, bounded selected-flow UI/Save, reply zeroiza
 Remaining acceptance: privileged live recapture/default/nondefault/dual-stack/fragment/interface-switch matrix (host has no capture grants or sudo); full live operator walkthrough; explicit acceptance of the approved plan's replay-EOF retention limitation. No Aikido scanner is callable. Feature remains off by default; LAN enablement remains excluded pending KAN-105. Do not mark KAN-110 Done or release claims from these local results.
 
 Next: review the local diff and HANDOFF.md; run the documented live acceptance on a suitably provisioned host and record explicit retention acceptance. Publication still requires James's applicable authorization.
+
+---
+
+# KAN-173 flaky enrichment-client tests (2026-11-27)
+
+Approved under James's standing backlog instruction (KAN-319 merged as `2c11940`). Gate `kan-173__enrichment-client-flake`. Two causes, both in tests: the two /32-fallback tests waited up to 10 s of their 15 s limit for the production 3-10 s queue spacing, and test cleanup removed the data folder while a lookup or write was still running (a cached result goes out before its log entry, KAN-319), which recreated the folder or failed with ENOTEMPTY. `EnrichmentClient.idle()` now waits for running lookups and both write queues; a shared test helper drains every client before the folder is removed.
 
 ---
 
