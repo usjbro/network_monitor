@@ -3,6 +3,18 @@
 const local = Buffer.from([192, 0, 2, 1]);
 const remote = Buffer.from([198, 51, 100, 80]);
 export const connectionId = (port: number) => `Tcp-192.0.2.1:${port}-198.51.100.80:80`;
+const endpointsId = (a: string, b: string) => `Tcp-${a}-${b}`;
+// When both endpoints are local, the agent's canonical local side is the
+// smaller (IP string, port) pair (docs/wire-protocol.md "Local conversations").
+// `swapped` makes 198.51.100.80 the client, so the client sorts after the server.
+export function bothLocalIds(port: number, swapped: boolean) {
+  const client = `${swapped ? '198.51.100.80' : '192.0.2.1'}:${port}`;
+  const server = `${swapped ? '192.0.2.1' : '198.51.100.80'}:80`;
+  const clientFirst = !swapped;
+  const [first, second] = clientFirst ? [client, server] : [server, client];
+  return { id: endpointsId(first, second), reversed: endpointsId(second, first), clientIsLocal: clientFirst };
+}
+export const fixturePorts = [51000, 51001, 51002, 51003, 51004, 51005, 51006, 51007];
 export const hostileText = '<b id="fixture-markup">capture text</b>';
 const credential = 'fixture-only';
 const requestText = `GET /demo HTTP/1.1\r\nAuthorization: ${credential}\r\n\r\n`;
@@ -20,7 +32,8 @@ function checksum(bytes: Buffer) {
   return (~sum) & 0xffff;
 }
 
-export function browserPcap(auditPayload: string): Buffer {
+export function browserPcap(auditPayload: string, swapEndpoints = false): Buffer {
+  const [clientAddr, serverAddr] = swapEndpoints ? [remote, local] : [local, remote];
   const global = Buffer.alloc(24);
   global.writeUInt32LE(0xa1b2c3d4);
   global.writeUInt16LE(2, 4);
@@ -34,8 +47,8 @@ export function browserPcap(auditPayload: string): Buffer {
     const seq = [1000, 50000];
     function send(server: boolean, flags: number, payload = Buffer.alloc(0), cutBy = 0) {
       const i = Number(server);
-      const src = server ? remote : local;
-      const dst = server ? local : remote;
+      const src = server ? serverAddr : clientAddr;
+      const dst = server ? clientAddr : serverAddr;
       const tcp = Buffer.alloc(20);
       tcp.writeUInt16BE(server ? 80 : port);
       tcp.writeUInt16BE(server ? port : 80, 2);

@@ -53,6 +53,7 @@ Component map and data flow: `docs/architecture.md` (its "Connection flow and tr
 | Environment variable names | `.env.example` (names only, no values) | exists |
 | PR checklist | `.github/pull_request_template.md` | exists |
 | Project state, task, handoff | `.ai/` | exists |
+| Backlog queue order and per-issue cycle | `.ai/BACKLOG_RUNBOOK.md` | exists |
 
 ## 4. Before You Finish
 

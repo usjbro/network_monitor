@@ -1,3 +1,9 @@
+# KAN-110 closeout — 2026-11-30
+
+PR #364: details in `.ai/CURRENT_TASK.md`. Checks for this change: the full real-agent replay suite (`playwright.follow-real.config.ts`) on macOS, tsc, lint, Standing Rules sync. Not rerun locally, because no agent or web source changed: Vitest, cargo test and live recapture (live recapture last passed in CI at `3e0aef2`). Next: KAN-110 to Done after merge, then the queue in `.ai/BACKLOG_RUNBOOK.md`.
+
+---
+
 # PR #363 current-main reconciliation — 2026-11-30
 
 Merged origin/main c6e799a (PR #362, enrichment test teardown) into the existing Follow Stream branch. The only conflicts were CURRENT_TASK, HANDOFF and TEST_STATUS; both branches' added records and the identical historical tails were preserved. Imported source/test files exactly match main; Follow Stream source remains byte-identical to bd1d6d4. Validation: 120 enrichment tests, TypeScript, Standing Rules sync and diff checks passed.
