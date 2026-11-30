@@ -239,6 +239,7 @@ export default function TerminalApp() {
   // Per-connectionId lookup timers, keyed outside React state since they're
   // an implementation detail (not rendered) and need synchronous
   // set/clear access from both requestLookup and the SSE handler below.
+  const controlSeq = useRef(new Map<string, number>());
   const lookupTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   // Traceroute state (on-demand only — see handleTraceRoute below, the sole
@@ -583,9 +584,17 @@ export default function TerminalApp() {
     }
   };
 
+  // KAN-290: a new request clears only its own earlier failure, so opening
+  // the interface picker or starting a trace doesn't wipe an unrelated
+  // error before it has been read.
+  const clearControlErrorStartingWith = (prefix: string) => {
+    setControlError((prev) => (prev?.startsWith(prefix) ? null : prev));
+  };
+  const clearOwnControlError = (label: string) => clearControlErrorStartingWith(`${label} request failed`);
+
   // Sends a pause/resume control message to the capture agent via the relay.
   const sendControl = async (type: 'pause' | 'resume') => {
-    setControlError(null);
+    clearOwnControlError('Capture control');
     try {
       const res = await fetch('/api/control', {
         method: 'POST',
@@ -610,13 +619,6 @@ export default function TerminalApp() {
   // cache+log clear — a stale "Looking up…" or "Unavailable" badge left over
   // from before the clear would be misleading once enrichment is off and the
   // cache is gone.
-  // KAN-290: a new request clears only its own earlier failure, so opening
-  // the interface picker or starting a trace doesn't wipe an unrelated
-  // error before it has been read.
-  const clearOwnControlError = (label: string) => {
-    setControlError((prev) => (prev?.startsWith(`${label} request failed`) ? null : prev));
-  };
-
   const resetAfterClear = () => {
     setEnrichmentMode('off');
     for (const timer of lookupTimers.current.values()) clearTimeout(timer);
@@ -626,7 +628,9 @@ export default function TerminalApp() {
   };
 
   const enrichmentControl = async (action: string) => {
-    setControlError(null);
+    // Every enrichment message, including the "waiting for the disk" one,
+    // starts with "Enrichment ".
+    clearControlErrorStartingWith('Enrichment ');
     try {
       const res = await fetch('/api/enrichment/control', {
         method: 'POST',
@@ -731,10 +735,13 @@ export default function TerminalApp() {
   // anywhere in the app (see the design spec's Explicitly out of scope
   // section and the implementation plan's Global Constraints).
   const handleTraceRoute = (connectionId: string, remoteAddr: string) => {
-    const previousHops = traceroute[connectionId];
+    let previousHops: TracerouteHop[] | undefined;
     const previousOwner = targetIpToConnectionId.current.get(remoteAddr);
     targetIpToConnectionId.current.set(remoteAddr, connectionId);
-    setTraceroute((prev) => ({ ...prev, [connectionId]: [] }));
+    setTraceroute((prev) => {
+      previousHops = prev[connectionId];
+      return { ...prev, [connectionId]: [] };
+    });
     setTraceInFlight((prev) => ({ ...prev, [connectionId]: true }));
     clearOwnControlError('Traceroute');
     // KAN-290: a trace that never started sends no hops and no completion,
@@ -772,7 +779,7 @@ export default function TerminalApp() {
   // GeoIP mode is opt-in and runtime-only (never persisted) — see
   // lib/geoip.ts and docs/geoip-protocol.md.
   const sendGeoIpControl = async (action: 'enable' | 'disable' | 'clear') => {
-    setControlError(null);
+    clearOwnControlError('GeoIP control');
     try {
       const res = await fetch('/api/geoip/control', {
         method: 'POST',
@@ -792,15 +799,20 @@ export default function TerminalApp() {
   // as events (`capture_file_error`, ...); this covers only the request.
   const postControl = async (label: string, message: Record<string, unknown>) => {
     clearOwnControlError(label);
+    // A slower earlier request of the same control must not report over a
+    // later one.
+    const seq = (controlSeq.current.get(label) ?? 0) + 1;
+    controlSeq.current.set(label, seq);
+    const isLatest = () => controlSeq.current.get(label) === seq;
     try {
       const res = await fetch('/api/control', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(message),
       });
-      if (!res.ok) setControlError(`${label} request failed (HTTP ${res.status}).`);
+      if (!res.ok && isLatest()) setControlError(`${label} request failed (HTTP ${res.status}).`);
     } catch {
-      setControlError(`${label} request failed.`);
+      if (isLatest()) setControlError(`${label} request failed.`);
     }
   };
 

@@ -313,6 +313,28 @@ it.each([
   expect(screen.getByText('Capture filter request failed (HTTP 400).')).toBeInTheDocument();
 });
 
+it.each(['pause', 'geoip enable', 'enrich on'])('keeps an unrelated failure on screen across %s', async (command) => {
+  render(<TerminalApp />);
+  showConnection();
+  vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 400 } as Response);
+  await runCommand('filter port 53');
+  vi.mocked(fetch).mockResolvedValue(success() as Response);
+  await runCommand(command);
+  expect(screen.getByText('Capture filter request failed (HTTP 400).')).toBeInTheDocument();
+});
+
+it('does not let a slow earlier failure overwrite a later request of the same control', async () => {
+  render(<TerminalApp />);
+  let failFirst!: (r: Response) => void;
+  vi.mocked(fetch)
+    .mockImplementationOnce(() => new Promise<Response>((resolve) => { failFirst = resolve; }))
+    .mockResolvedValueOnce(success() as Response);
+  await runCommand('filter port 53');
+  await runCommand('filter port 80');
+  await act(async () => { failFirst({ ok: false, status: 503 } as Response); });
+  expect(screen.queryByText(/Capture filter request failed/)).not.toBeInTheDocument();
+});
+
 it('keeps the last trace when a retry fails to start', async () => {
   render(<TerminalApp />);
   showConnection();
