@@ -44,6 +44,13 @@ const commands = [
   ['geoip enable', '/api/geoip/control', { action: 'enable' }, 'GeoIP control request failed.'],
   ['geoip disable', '/api/geoip/control', { action: 'disable' }, 'GeoIP control request failed.'],
   ['geoip clear', '/api/geoip/control', { action: 'clear' }, 'GeoIP control request failed.'],
+  // KAN-290: these six used to fire and forget.
+  ['filter port 53', '/api/control', { type: 'set_capture_filter', filter: 'port 53' }, 'Capture filter request failed.'],
+  ['snaplen 128', '/api/control', { type: 'set_snaplen', bytes: 128 }, 'Snaplen request failed.'],
+  ['capture /tmp/run.pcapng', '/api/control', { type: 'start_capture_file', path: '/tmp/run.pcapng' }, 'Capture file start request failed.'],
+  ['capture stop', '/api/control', { type: 'stop_capture_file' }, 'Capture file stop request failed.'],
+  ['iface list', '/api/control', { type: 'list_interfaces' }, 'Interface list request failed.'],
+  ['iface en0', '/api/control', { type: 'set_interface', name: 'en0' }, 'Interface switch request failed.'],
 ] as const;
 
 beforeEach(() => {
@@ -239,6 +246,62 @@ it('handles an enrichment response JSON rejection without changing mode', async 
   expect(screen.getByText('Enrichment control request failed.')).toBeInTheDocument();
   expect(screen.getByText(/Enrichment disabled/)).toBeInTheDocument();
   expect(document.body).not.toHaveTextContent('PRIVATE_JSON_DETAIL');
+});
+
+// KAN-290: a trace that never started must not leave the button disabled.
+it.each(['rejected', 'non-OK'] as const)('re-enables Trace Route and reports a %s traceroute start', async (failure) => {
+  if (failure === 'rejected') vi.mocked(fetch).mockRejectedValueOnce(new Error('PRIVATE_EXCEPTION_DETAIL'));
+  else vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 503 } as Response);
+  render(<TerminalApp />);
+  showConnection();
+  fireEvent.click(screen.getByTestId('tab-connections'));
+  const trace = screen.getByRole('button', { name: /Trace Route/ });
+  await act(async () => { fireEvent.click(trace); });
+  expect(fetch).toHaveBeenCalledWith('/api/traceroute/start', expect.objectContaining({
+    body: JSON.stringify({ connectionId: 'conn-1', remoteAddr: '93.184.216.34' }),
+  }));
+  expect(screen.getByText(failure === 'non-OK' ? 'Traceroute request failed (HTTP 503).' : 'Traceroute request failed.')).toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent('PRIVATE_EXCEPTION_DETAIL');
+  expect(trace).not.toBeDisabled();
+});
+
+it('keeps Trace Route disabled while a started trace runs', async () => {
+  render(<TerminalApp />);
+  showConnection();
+  fireEvent.click(screen.getByTestId('tab-connections'));
+  const trace = screen.getByRole('button', { name: /Trace Route/ });
+  await act(async () => { fireEvent.click(trace); });
+  expect(trace).toBeDisabled();
+  expect(screen.queryByRole('button', { name: 'Dismiss control error' })).not.toBeInTheDocument();
+});
+
+// KAN-290: a lookup the server never accepted is unavailable now, not after
+// the 25 s timeout.
+it.each(['rejected', 'non-OK'] as const)('marks a %s ownership lookup unavailable at once', async (failure) => {
+  vi.useFakeTimers();
+  render(<TerminalApp />);
+  showConnection();
+  await runCommand('conn');
+  await runCommand('enrich on');
+  if (failure === 'rejected') vi.mocked(fetch).mockRejectedValueOnce(new Error('PRIVATE_EXCEPTION_DETAIL'));
+  else vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 503 } as Response);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Not yet looked up/ })); });
+  expect(fetch).toHaveBeenLastCalledWith('/api/enrichment/lookup', expect.anything());
+  expect(screen.getByText(/Unavailable — no ownership data/)).toBeInTheDocument();
+  expect(screen.queryByText('Looking up…')).not.toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent('PRIVATE_EXCEPTION_DETAIL');
+});
+
+it('keeps an accepted ownership lookup pending until its result or timeout', async () => {
+  vi.useFakeTimers();
+  render(<TerminalApp />);
+  showConnection();
+  await runCommand('conn');
+  await runCommand('enrich on');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Not yet looked up/ })); });
+  expect(screen.getByText('Looking up…')).toBeInTheDocument();
+  await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
+  expect(screen.getByText(/Unavailable — no ownership data/)).toBeInTheDocument();
 });
 
 it.each(['enrich on', 'enrich background on'])('reshows disclosure on every successful %s', async (command) => {
