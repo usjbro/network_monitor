@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, type Page, type Request, type Response } from '@playwright/test';
 import { FOLLOW_LIMITS, type FollowRequest, type FollowResponse } from '../lib/types';
 import { openRealReplay, type ReplayServer } from './real-replay-server';
-import { connectionId, credentialMask, hostileText, maskedRequest, pagingTail, pagingText, responseText, tlsUpgradePrefix } from './follow-replay-fixture';
+import { bothLocalIds, connectionId, credentialMask, fixturePorts, hostileText, maskedRequest, pagingTail, pagingText, responseText, tlsUpgradePrefix } from './follow-replay-fixture';
 
 function isFollowRequest(request: Request) {
   return new URL(request.url()).pathname === '/api/follow-stream' && request.method() === 'POST';
@@ -12,23 +12,60 @@ function isFollowResponse(response: Response) {
   return isFollowRequest(response.request());
 }
 
-async function selectConnection(page: Page, port: number) {
+async function selectConnection(page: Page, port: number, id = connectionId(port)) {
   await page.getByTestId('tab-connections').click();
-  await page.locator(`[data-connection-row="${connectionId(port)}"]`).click();
+  await page.locator(`[data-connection-row="${id}"]`).click();
 }
 
-async function followBody(reply: Response, port: number): Promise<FollowResponse> {
+async function followBody(reply: Response, port: number, id = connectionId(port)): Promise<FollowResponse> {
   expect(reply.status()).toBe(200);
   const body: FollowResponse = await reply.json();
-  expect(body).toMatchObject({ enabled: true, found: true, stale: false, connectionId: connectionId(port) });
+  expect(body).toMatchObject({ enabled: true, found: true, stale: false, connectionId: id });
   return body;
 }
 
-async function view(page: Page, port: number): Promise<FollowResponse> {
-  await selectConnection(page, port);
+async function view(page: Page, port: number, id = connectionId(port)): Promise<FollowResponse> {
+  await selectConnection(page, port, id);
   const response = page.waitForResponse(isFollowResponse);
   await page.getByRole('button', { name: /^follow stream$/i }).click();
-  return followBody(await response, port);
+  return followBody(await response, port, id);
+}
+
+// The fixture's HTTP conversation (port 51000), as Follow Stream must show it.
+function expectHttpExchange(reply: FollowResponse) {
+  expect(Buffer.from(reply.directions.clientToServer.dataBase64, 'base64').toString()).toBe(maskedRequest);
+  expect(reply.directions.clientToServer.redactedRanges).toEqual([credentialMask]);
+  expect(Buffer.from(reply.directions.serverToClient.dataBase64, 'base64').toString()).toBe(responseText);
+}
+
+// Both endpoints on this host, as on loopback: one conversation, not one row
+// per direction (docs/superpowers/specs/2026-11-29-follow-stream-local-flow-and-expiry-design.md).
+// Swapped, the client sorts after the server, so client/server roles must come
+// from the handshake, not from the canonical endpoint order.
+for (const { speed, swapped } of [{ speed: 'fast', swapped: false }, { speed: 'realtime', swapped: true }] as const) {
+  test.describe(`real TCP capture replay with both endpoints local (${speed}, client sorts ${swapped ? 'after' : 'before'} server)`, () => {
+    let server: ReplayServer;
+    test.beforeAll(async () => {
+      test.setTimeout(75000);
+      server = await openRealReplay(speed, { localAddrs: '192.0.2.1,198.51.100.80', swapEndpoints: swapped });
+    });
+    test.afterAll(async () => { await server?.close(); });
+
+    test('shows one row per conversation and follows both directions by handshake role', async ({ page }) => {
+      await page.goto(server.url);
+      await page.getByTestId('tab-connections').click();
+      const expected = fixturePorts.map(port => bothLocalIds(port, swapped));
+      for (const { id } of expected) await expect(page.locator(`[data-connection-row="${id}"]`)).toHaveCount(1);
+      const rows = await page.locator('[data-connection-row]').evaluateAll(els => els.map(el => el.getAttribute('data-connection-row')));
+      expect(rows.sort()).toEqual(expected.map(({ id }) => id).sort());
+      const http = bothLocalIds(51000, swapped);
+      const reply = await view(page, 51000, http.id);
+      expect(reply).toMatchObject({ closed: true, flowStartCaptured: true, clientIsLocal: http.clientIsLocal });
+      expectHttpExchange(reply);
+      const panel = page.getByRole('region', { name: 'Follow Stream' });
+      await expect(panel.getByText(hostileText, { exact: false }).first()).toBeVisible();
+    });
+  });
 }
 
 for (const speed of ['fast', 'realtime'] as const) {
@@ -59,9 +96,7 @@ for (const speed of ['fast', 'realtime'] as const) {
         await page.goto(server.url);
         const reply = await view(page, 51000);
         expect(reply).toMatchObject({ closed: true, flowStartCaptured: true, clientIsLocal: true });
-        expect(Buffer.from(reply.directions.clientToServer.dataBase64, 'base64').toString()).toBe(maskedRequest);
-        expect(reply.directions.clientToServer.redactedRanges).toEqual([credentialMask]);
-        expect(Buffer.from(reply.directions.serverToClient.dataBase64, 'base64').toString()).toBe(responseText);
+        expectHttpExchange(reply);
         const panel = page.getByRole('region', { name: 'Follow Stream' });
         const literalMarkup = panel.getByText(hostileText, { exact: false }).first();
         await expect(panel.getByText(/complete so far/i).first()).toBeVisible();

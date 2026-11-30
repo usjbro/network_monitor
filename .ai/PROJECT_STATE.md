@@ -1,5 +1,9 @@
 # Network Monitor Project State
 
+## Follow Stream shipped (2026-11-30)
+
+KAN-110 merged in #363 (`3e0aef2`) and closed out after a both-local browser test and record fixes. `FOLLOW_STREAM` stays off by default; LAN enablement waits for KAN-105. The sections below are history.
+
 ## Follow Stream publication preparation (2026-11-30)
 
 James authorized commit/push/PR publication. The local implementation now includes unified both-local conversations and a five-minute monotonic replay-EOF/read-failure payload deadline. macOS live IPv4/IPv6 checks passed on ports 3126 and 3000, including interface reset; Linux acceptance is excluded by James. Independent review is clear. See CURRENT_TASK and TEST_STATUS for exact local results and scope. Prior cloud-era acceptance limitations below are historical; CI/security checks at the published head remain to be verified. No merge is authorized.
