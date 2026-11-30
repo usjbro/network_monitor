@@ -69,8 +69,8 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | KAN-336 unlogged enrichment queries | Which queries are logged, and pre-send vs post-send. |
 | KAN-295 and children | Scope (frozen 2026-11-30). |
 
-Out of scope for this queue: feature epics whose issues still need specs (KAN-5, 8, 9, 10, 28–36, the KAN-6 feature issues, KAN-325, KAN-338) and Codex's KAN-186. Not this project: KAN-310, KAN-311 and KAN-312 (Aikido findings for Project-Mercury, labelled `not-network-monitor`; James, 2026-11-30). Never work them here.
+Out of scope for this queue: feature epics whose issues still need specs (KAN-5, 8, 9, 10, 28–36, the KAN-6 feature issues, KAN-325, KAN-338) and Codex's KAN-186.
 
 ## Log
 
-- 2026-11-30: KAN-110 merged (#363); closeout PR #364 open and clean (CI, SonarCloud, Snyk, CodeQL), awaiting merge, then KAN-110 to Done. KAN-357 Done. Backlog links reviewed; parents set for 14 issues; KAN-284 closed as a duplicate; KAN-315 back to To Do. KAN-310/311/312 labelled `not-network-monitor` (Project-Mercury; James). James removed the KAN-221 → KAN-265 Blocks link; a Relates link replaces it.
+- 2026-11-30: KAN-110 merged (#363); closeout PR #364 open and clean (CI, SonarCloud, Snyk, CodeQL), awaiting merge, then KAN-110 to Done. KAN-357 Done. Backlog links reviewed; parents set for 14 issues; KAN-284 closed as a duplicate; KAN-315 back to To Do. KAN-310/311/312 (Project-Mercury, not this project) deleted by James. James removed the KAN-221 → KAN-265 Blocks link; a Relates link replaces it.
