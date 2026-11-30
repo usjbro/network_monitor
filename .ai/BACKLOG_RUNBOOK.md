@@ -33,7 +33,7 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | # | Issue | Status | Notes |
 |---|---|---|---|
 | 1 | KAN-177 cargo fmt + CI check | ✅ #365 | Merged as `05f0299`, now in `.git-blame-ignore-revs`. James dismissed the re-fingerprinted test-only CodeQL alerts #33–#36. |
-| 2 | KAN-182 Dependabot alerts (minimatch, postcss-selector-parser) | 🔄 | Ask first if a fix means adding or bumping a dependency beyond a patch. |
+| 2 | KAN-182 Dependabot alerts (minimatch, postcss-selector-parser) | ✅ #366 | Removed the unused `@tailwindcss/typography`: it pins `postcss-selector-parser` 6.0.10 exactly (alert #31). Re-adding it brings the alert back; use an `overrides` entry then. | Ask first if a fix means adding or bumping a dependency beyond a patch. |
 | 3 | KAN-290 eight unchecked fetches in `app/page.tsx` | ⏳ | Added before KAN-58 (James, 2026-11-30). |
 | 4 | KAN-58 last S9383 finding (`bin/osi-inspect.js` `main()`) | ⛔ by KAN-290 | Then confirm S9383 is 0. |
 | 5 | KAN-281 shared page EventSource test helper | | Test-only. |
