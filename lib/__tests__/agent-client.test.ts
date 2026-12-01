@@ -257,7 +257,7 @@ describe('AgentClient', () => {
   it('destroys the underlying socket on stop()', async () => {
     const serverSawClose = new Promise<void>((resolve) => {
       server = auth.createServer((socket) => {
-        socket.on('close', resolve);
+        socket.on('close', () => resolve());
       });
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -272,7 +272,7 @@ describe('AgentClient', () => {
     });
 
     client.stop();
-    await serverSawClose;
+    await expect(serverSawClose).resolves.toBeUndefined();
   });
 
   it('reconnects automatically once the agent becomes reachable again', async () => {

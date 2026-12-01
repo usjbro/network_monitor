@@ -38,5 +38,5 @@ export function mostSpecificFieldAtOffset(fields: WireField[], index: number): W
   if (covering.length === 0) return null;
   const leaves = covering.filter((f) => f.type !== 'group');
   const candidates = leaves.length > 0 ? leaves : covering;
-  return candidates.reduce((best, f) => (f.len < best.len ? f : best));
+  return candidates.reduce((best, f) => (f.len < best.len ? f : best), candidates[0]);
 }
