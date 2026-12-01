@@ -4,7 +4,6 @@ import React, { useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Copy } from 'lucide-react';
 import { buildFieldTree, type FieldTreeNode } from '@/lib/field-tree';
 import type { ThemeConfig, WireField } from '@/lib/types';
-import { onActivateKey } from '@/lib/keyboard-activate';
 
 interface FieldTreeProps {
   fields: WireField[];
@@ -75,18 +74,7 @@ function Row({ node, theme, selectedPath, highlightedPaths, onSelectField, onHov
   return (
     <div>
       <div
-        data-field-path={path}
-        data-highlighted={highlighted ? 'true' : undefined}
-        // KAN-38: a treeitem (not a button) because the row holds its own
-        // expand and copy buttons; Enter or Space on the row selects it.
-        role="treeitem"
-        tabIndex={0}
-        aria-selected={isSelected}
-        onClick={() => onSelectField(isSelected ? null : path)}
-        onKeyDown={onActivateKey(() => onSelectField(isSelected ? null : path))}
-        onMouseEnter={() => onHoverField(path)}
-        onMouseLeave={() => onHoverField(null)}
-        className={`flex items-center space-x-1.5 py-0.5 px-1 rounded cursor-pointer text-[11px] ${highlighted ? theme.highlight : 'hover:bg-slate-800/60'}`}
+        className={`flex items-center space-x-1.5 py-0.5 px-1 rounded text-[11px] ${highlighted ? theme.highlight : 'hover:bg-slate-800/60'}`}
       >
         {hasChildren ? (
           <button
@@ -99,10 +87,23 @@ function Row({ node, theme, selectedPath, highlightedPaths, onSelectField, onHov
             {collapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
           </button>
         ) : <span className="w-3" />}
-        <span className="text-slate-300">{node.field.label}</span>
-        {value !== null && <span className="text-emerald-400 font-mono">{value}</span>}
-        {annotations?.get(path) && <span className="text-sky-300">({annotations.get(path)})</span>}
-        <span className="flex-1" />
+        {/* KAN-38: selecting is a native button beside the row's expand
+            and copy buttons (a button can't hold buttons), so Tab reaches
+            it and Enter or Space toggles it, as a click does. */}
+        <button
+          type="button"
+          data-field-path={path}
+          data-highlighted={highlighted ? 'true' : undefined}
+          aria-pressed={isSelected}
+          onClick={() => onSelectField(isSelected ? null : path)}
+          onMouseEnter={() => onHoverField(path)}
+          onMouseLeave={() => onHoverField(null)}
+          className="flex-1 min-w-0 flex items-center space-x-1.5 text-left cursor-pointer"
+        >
+          <span className="text-slate-300">{node.field.label}</span>
+          {value !== null && <span className="text-emerald-400 font-mono">{value}</span>}
+          {annotations?.get(path) && <span className="text-sky-300">({annotations.get(path)})</span>}
+        </button>
         <CopyButton label={`Copy abbreviation for ${node.field.label}`} text={path} />
         {value !== null && <CopyButton label={`Copy value for ${node.field.label}`} text={value} />}
       </div>
@@ -113,7 +114,7 @@ function Row({ node, theme, selectedPath, highlightedPaths, onSelectField, onHov
         // be silently dropped by the browser, flattening the tree's nesting.
         // Indentation instead compounds through this wrapper's own DOM
         // nesting, one level per recursive call.
-        <div role="group" className="pl-3.5">
+        <div className="pl-3.5">
           {node.children.map((child) => (
             <Row key={child.field.path} node={child} theme={theme}
             selectedPath={selectedPath} highlightedPaths={highlightedPaths}
@@ -129,7 +130,7 @@ export const FieldTree: React.FC<FieldTreeProps> = ({ fields, theme, selectedPat
   const roots = buildFieldTree(fields);
   if (roots.length === 0) return null;
   return (
-    <div role="tree" aria-label="Packet fields" className="space-y-0.5">
+    <div className="space-y-0.5">
       {roots.map((node) => (
         <Row key={node.field.path} node={node} theme={theme}
           selectedPath={selectedPath} highlightedPaths={highlightedPaths}

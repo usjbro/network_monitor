@@ -34,47 +34,95 @@ const packet: PacketFrame = {
 };
 const nextPacket: PacketFrame = { ...packet, id: 'pkt-2', timestamp: '2000', summary: 'Second packet' };
 
-function expectFocusable(el: Element) {
-  expect(el).toHaveAttribute('tabindex', '0');
-  (el as HTMLElement).focus();
-  expect(el).toHaveFocus();
-}
+const rows = () => Array.from(document.querySelectorAll<HTMLElement>('[data-packet-row]'));
+const stops = (root: ParentNode) => root.querySelectorAll('[tabindex="0"]');
 
-describe.each(['Enter', ' '])('keyboard activation with %j', (key) => {
-  it('selects a packet row', () => {
+describe('packet list', () => {
+  it('is a single-select listbox with one Tab stop', () => {
     render(<PacketStreamView packets={[packet, nextPacket]} theme={THEMES.matrix} onClearPackets={() => {}} />);
-    const row = Array.from(document.querySelectorAll('[data-packet-row]')).find((r) => r.getAttribute('data-selected') !== 'true')!;
-    expect(row).toHaveAttribute('role', 'button');
-    expectFocusable(row);
-    fireEvent.keyDown(row, { key });
-    expect(row).toHaveAttribute('data-selected', 'true');
+    const list = screen.getByRole('listbox', { name: 'Captured packets' });
+    expect(screen.getAllByRole('option')).toHaveLength(2);
+    expect(stops(list)).toHaveLength(1);
+    expect(rows().find((r) => r.getAttribute('aria-selected') === 'true')).toHaveAttribute('tabindex', '0');
   });
 
-  it('selects a field-tree row, and a second press clears it, like a click', () => {
-    render(<PacketStreamView packets={[packet]} theme={THEMES.matrix} onClearPackets={() => {}} />);
-    const row = document.querySelector('[data-field-path="eth.src"]')!;
-    expect(row).toHaveAttribute('role', 'treeitem');
-    expectFocusable(row);
-    fireEvent.keyDown(row, { key });
-    expect(row).toHaveAttribute('data-highlighted', 'true');
-    expect(row).toHaveAttribute('aria-selected', 'true');
-    fireEvent.keyDown(row, { key });
-    expect(row).not.toHaveAttribute('data-highlighted', 'true');
+  it.each(['Enter', ' '])('selects the focused row with %j, and arrows move between rows', (key) => {
+    render(<PacketStreamView packets={[packet, nextPacket]} theme={THEMES.matrix} onClearPackets={() => {}} />);
+    const [first, second] = rows();
+    act(() => first.focus());
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
+    expect(second).toHaveFocus();
+    expect(second).toHaveAttribute('tabindex', '0');
+    expect(first).toHaveAttribute('tabindex', '-1');
+    fireEvent.keyDown(second, { key });
+    expect(second).toHaveAttribute('aria-selected', 'true');
+    expect(second).toHaveAttribute('data-selected', 'true');
+    fireEvent.keyDown(second, { key: 'Home' });
+    expect(first).toHaveFocus();
   });
 
-  it("ignores the key when it was pressed on the row's own expand button", () => {
-    render(<PacketStreamView packets={[packet]} theme={THEMES.matrix} onClearPackets={() => {}} />);
-    const toggle = screen.getByRole('button', { name: 'Collapse Ethernet II' });
-    fireEvent.keyDown(toggle, { key });
-    expect(document.querySelector('[data-field-path="eth"]')).not.toHaveAttribute('data-highlighted', 'true');
+  it('ignores auto-repeat and keys with a modifier held', () => {
+    render(<PacketStreamView packets={[packet, nextPacket]} theme={THEMES.matrix} onClearPackets={() => {}} />);
+    const second = rows().find((r) => r.getAttribute('aria-selected') !== 'true')!;
+    fireEvent.keyDown(second, { key: 'Enter', repeat: true });
+    fireEvent.keyDown(second, { key: 'Enter', metaKey: true });
+    fireEvent.keyDown(second, { key: ' ', shiftKey: true });
+    expect(second).toHaveAttribute('aria-selected', 'false');
+    act(() => second.focus());
+    fireEvent.keyDown(second, { key: 'ArrowUp', altKey: true });
+    expect(second).toHaveFocus();
   });
+});
 
-  it("selects a hex byte's field", () => {
+describe('hex dump', () => {
+  it.each(['Enter', ' '])("has one Tab stop, arrows move, and %j selects the byte's field", (key) => {
     render(<PacketStreamView packets={[packet]} theme={THEMES.matrix} onClearPackets={() => {}} />);
-    const byte = screen.getByTestId('header-hex-dump').querySelector('[data-byte-index="7"]')!;
-    expect(byte).toHaveAttribute('role', 'button');
-    fireEvent.keyDown(byte, { key });
+    const pane = screen.getByTestId('header-hex-dump');
+    expect(stops(pane)).toHaveLength(1);
+    const first = pane.querySelector<HTMLElement>('[tabindex="0"]')!;
+    expect(first).toHaveAttribute('role', 'button');
+    act(() => first.focus());
+    fireEvent.keyDown(first, { key: 'End' });
+    const last = pane.querySelector<HTMLElement>('[data-byte-index="13"]')!;
+    expect(last).toHaveFocus();
+    for (let i = 0; i < 6; i++) fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+    const byte7 = pane.querySelector('[data-byte-index="7"]')!;
+    expect(byte7).toHaveFocus();
+    expect(byte7).toHaveAttribute('tabindex', '0');
+    fireEvent.keyDown(byte7, { key });
     expect(document.querySelector('[data-field-path="eth.src"]')).toHaveAttribute('data-highlighted', 'true');
+  });
+
+  it("puts the Tab stop on the selected field's first byte, not on a hovered one", () => {
+    render(<PacketStreamView packets={[packet]} theme={THEMES.matrix} onClearPackets={() => {}} />);
+    const pane = screen.getByTestId('header-hex-dump');
+    fireEvent.click(screen.getByText('Source MAC'));
+    expect(pane.querySelector('[tabindex="0"]')).toHaveAttribute('data-byte-index', '6');
+    fireEvent.mouseEnter(document.querySelector('[data-field-path="eth.dst"]')!);
+    expect(pane.querySelector('[tabindex="0"]')).toHaveAttribute('data-byte-index', '6');
+  });
+
+  it('ignores auto-repeat', () => {
+    render(<PacketStreamView packets={[packet]} theme={THEMES.matrix} onClearPackets={() => {}} />);
+    const byte7 = screen.getByTestId('header-hex-dump').querySelector('[data-byte-index="7"]')!;
+    fireEvent.keyDown(byte7, { key: 'Enter', repeat: true });
+    expect(document.querySelector('[data-field-path="eth.src"]')).not.toHaveAttribute('data-highlighted', 'true');
+  });
+});
+
+// Native buttons get Tab, Enter and Space from the browser; these check the
+// element really is one and still does what the click did.
+describe('native buttons', () => {
+  it('selects a field from its own button in the field tree, and clears it on a second press', () => {
+    render(<PacketStreamView packets={[packet]} theme={THEMES.matrix} onClearPackets={() => {}} />);
+    const select = document.querySelector<HTMLElement>('[data-field-path="eth.src"]')!;
+    expect(select.tagName).toBe('BUTTON');
+    expect(select).toHaveAttribute('type', 'button');
+    fireEvent.click(select);
+    expect(select).toHaveAttribute('aria-pressed', 'true');
+    expect(select).toHaveAttribute('data-highlighted', 'true');
+    fireEvent.click(select);
+    expect(select).toHaveAttribute('aria-pressed', 'false');
   });
 
   it.each([
@@ -82,39 +130,12 @@ describe.each(['Enter', ' '])('keyboard activation with %j', (key) => {
       <ProtocolMatrixView layers={mergeLayerStats({} as never)} theme={THEMES.matrix} onSelectLayer={onSelectLayer} />],
     ['DashboardView', (onSelectLayer: (layer: number) => void) =>
       <DashboardView layers={mergeLayerStats({} as never)} theme={THEMES.matrix} onSelectLayer={onSelectLayer} stats={null} historyRx={[]} historyTx={[]} />],
-  ] as const)('selects a %s layer card', (_name, view) => {
+  ] as const)('makes each %s layer card a button', (_name, view) => {
     const onSelectLayer = vi.fn();
     render(view(onSelectLayer));
-    const card = screen.getByText(/^Layer 4: /).closest('[role="button"]')!;
-    expect(card).not.toBeNull();
-    expectFocusable(card);
-    fireEvent.keyDown(card, { key });
+    const card = screen.getByText(/^Layer 4: /).closest('button')!;
+    expect(card).toHaveAttribute('type', 'button');
+    fireEvent.click(card);
     expect(onSelectLayer).toHaveBeenCalledWith(4);
   });
-});
-
-describe('hex byte focus', () => {
-  it('has one Tab stop per pane, and the arrow keys move between bytes', () => {
-    render(<PacketStreamView packets={[packet]} theme={THEMES.matrix} onClearPackets={() => {}} />);
-    const pane = screen.getByTestId('header-hex-dump');
-    const stops = pane.querySelectorAll('[data-byte-index][tabindex="0"]');
-    expect(stops).toHaveLength(1);
-    const first = stops[0] as HTMLElement;
-    act(() => first.focus());
-    fireEvent.keyDown(first, { key: 'ArrowRight' });
-    expect(pane.querySelector(`[data-byte-index="${Number(first.dataset.byteIndex) + 1}"]`)).toHaveFocus();
-    fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
-    expect(first).toHaveFocus();
-  });
-
-  it("puts the Tab stop on the selected field's first byte", () => {
-    render(<PacketStreamView packets={[packet]} theme={THEMES.matrix} onClearPackets={() => {}} />);
-    fireEvent.click(screen.getByText('Source MAC'));
-    expect(screen.getByTestId('header-hex-dump').querySelector('[tabindex="0"]')).toHaveAttribute('data-byte-index', '6');
-  });
-});
-
-it('marks the field tree as a tree', () => {
-  render(<PacketStreamView packets={[packet]} theme={THEMES.matrix} onClearPackets={() => {}} />);
-  expect(screen.getAllByRole('tree').length).toBeGreaterThan(0);
 });

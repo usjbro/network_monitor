@@ -13,7 +13,7 @@ import type { DecryptedPayloadSegment, Finding, PacketFrame, ThemeConfig, WireFi
 import { SEVERITY_CLASS } from '@/components/FindingsPanel';
 import { FieldTree } from '@/components/FieldTree';
 import { mostSpecificFieldAtOffset } from '@/lib/field-tree';
-import { onActivateKey } from '@/lib/keyboard-activate';
+import { isActivationKey, itemData, moveRovingFocus } from '@/lib/keyboard-activate';
 import { lookupMacVendor } from '@/lib/mac-vendor';
 // Only packetsToJson is imported here. decryptedSegments is deliberately
 // never passed to it — see lib/export.ts's header and
@@ -108,18 +108,24 @@ function HexPane({ hexDump, fields, activePath, selectedPath, hoveredByte, onHov
     if (!field) return;
     onSelectField(field.path === selectedPath ? null : field.path);
   };
-  // KAN-38: one Tab stop per pane (the selected field's first byte, else the
-  // first byte); the arrow keys move between bytes, Enter or Space selects.
-  const tabStop = selected && selected.offset < bytes.length ? selected.offset : 0;
-  const onByteKeyDown = (index: number) => (event: React.KeyboardEvent<HTMLSpanElement>) => {
-    const sibling = event.key === 'ArrowRight' ? event.currentTarget.nextElementSibling
-      : event.key === 'ArrowLeft' ? event.currentTarget.previousElementSibling : null;
-    if (sibling instanceof HTMLElement) {
+  // KAN-38: one Tab stop per pane. It is the byte last focused, else the
+  // selected field's first byte (never the hovered one), else the first
+  // byte. Left/Right/Home/End move between bytes; Enter or Space selects.
+  const [focusedByte, setFocusedByte] = useState<number | null>(null);
+  const selectedField = fields.find((field) => field.path === selectedPath);
+  const tabStop = focusedByte !== null && focusedByte < bytes.length ? focusedByte
+    : selectedField && selectedField.offset < bytes.length ? selectedField.offset : 0;
+  const byteOf = (event: React.KeyboardEvent | React.FocusEvent) => {
+    const index = itemData(event, '[data-byte-index]', 'byteIndex');
+    return index === undefined ? null : Number(index);
+  };
+  const onKeyDown = (event: React.KeyboardEvent<HTMLPreElement>) => {
+    if (moveRovingFocus(event, '[data-byte-index]', { prev: 'ArrowLeft', next: 'ArrowRight' })) return;
+    const index = byteOf(event);
+    if (index !== null && isActivationKey(event)) {
       event.preventDefault();
-      sibling.focus();
-      return;
+      selectByte(index);
     }
-    onActivateKey(() => selectByte(index))(event);
   };
   return (
     // No `select-all` here (JAM-11): now that individual bytes are
@@ -128,7 +134,7 @@ function HexPane({ hexDump, fields, activePath, selectedPath, hoveredByte, onHov
     // per-field highlight under a selection overlay. Whole-dump copying
     // has its own explicit "COPY HEX" button; per-field copying has its
     // own button in the field tree.
-    <pre data-testid={testId} className="p-2 bg-black text-emerald-400 text-[10px] rounded border border-slate-800 leading-tight overflow-x-auto">
+    <pre data-testid={testId} onKeyDown={onKeyDown} onFocus={(event) => setFocusedByte(byteOf(event))} className="p-2 bg-black text-emerald-400 text-[10px] rounded border border-slate-800 leading-tight overflow-x-auto">
       {bytes.map((byte, index) => {
         const inSelectedRange = selected && index >= selected.offset && index < selected.offset + selected.len;
         const highlighted = inSelectedRange || hoveredByte === index;
@@ -141,7 +147,6 @@ function HexPane({ hexDump, fields, activePath, selectedPath, hoveredByte, onHov
             // event itself.
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => selectByte(index)}
-            onKeyDown={onByteKeyDown(index)}
             className={`cursor-pointer ${highlighted ? 'bg-emerald-500/40 text-emerald-200 rounded-sm' : ''}`}
           >{byte}{index < bytes.length - 1 ? ' ' : ''}</span>
         );
@@ -212,6 +217,7 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
   const [hexCopyState, setHexCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [selectedHeaderFieldPath, setSelectedHeaderFieldPath] = useState<string | null>(null);
   const [selectedPayloadFieldPath, setSelectedPayloadFieldPath] = useState<string | null>(null);
+  const [focusedPacketId, setFocusedPacketId] = useState<string | null>(null);
   const [hoveredHeaderFieldPath, setHoveredHeaderFieldPath] = useState<string | null>(null);
   const [hoveredPayloadFieldPath, setHoveredPayloadFieldPath] = useState<string | null>(null);
   const [hoveredHeaderByte, setHoveredHeaderByte] = useState<number | null>(null);
@@ -299,6 +305,17 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
       setHoveredPayloadByte(null);
     }
     setSelectedPacket(pkt);
+  };
+  const packetTabStop = [focusedPacketId, visibleSelectedPacket?.id]
+    .find((id) => id && displayedPackets.some((p) => p.id === id)) ?? displayedPackets[0]?.id;
+  const onPacketListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (moveRovingFocus(event, '[data-packet-row]', { prev: 'ArrowUp', next: 'ArrowDown' })) return;
+    const id = itemData(event, '[data-packet-row]', 'packetId');
+    const pkt = id === undefined ? undefined : displayedPackets.find((p) => p.id === id);
+    if (pkt && isActivationKey(event)) {
+      event.preventDefault();
+      selectPacket(pkt);
+    }
   };
   // A linked packet can be buffered yet filtered out of the list, and
   // selecting a hidden packet would silently fall back to the first shown.
@@ -440,7 +457,13 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
             </div>
           )}
 
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-800/80">
+          {/* KAN-38: a single-select listbox with one Tab stop (the row last
+              focused, else the selected row, else the first); Up/Down/Home/
+              End move between rows and Enter or Space selects. */}
+          <div className="flex-1 overflow-y-auto divide-y divide-slate-800/80"
+            role="listbox" aria-label="Captured packets"
+            onKeyDown={onPacketListKeyDown}
+            onFocus={(event) => setFocusedPacketId(itemData(event, '[data-packet-row]', 'packetId') ?? null)}>
             {displayedPackets.map((pkt) => {
               const isSelected = visibleSelectedPacket?.id === pkt.id;
               const finding = findingByFrameId.get(pkt.id);
@@ -452,11 +475,10 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
                   data-packet-row
                   data-packet-id={pkt.id}
                   data-selected={isSelected}
-                  role="button"
-                  tabIndex={0}
-                  aria-pressed={isSelected}
+                  role="option"
+                  tabIndex={pkt.id === packetTabStop ? 0 : -1}
+                  aria-selected={isSelected}
                   onClick={() => selectPacket(pkt)}
-                  onKeyDown={onActivateKey(() => selectPacket(pkt))}
                   className={`p-2 hover:bg-slate-900/90 transition cursor-pointer flex items-start space-x-2 text-[11px] ${
                     isSelected ? 'bg-slate-900 border-l-2 border-emerald-400 font-semibold' : ''
                   }`}

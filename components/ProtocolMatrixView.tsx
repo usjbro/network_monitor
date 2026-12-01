@@ -8,7 +8,6 @@ import {
 } from 'lucide-react';
 import { OSILayerInfo, ThemeConfig, OSILayerNumber, ProtocolNode } from '@/lib/types';
 import { formatSpeed } from '@/lib/osi-engine';
-import { onActivateKey } from '@/lib/keyboard-activate';
 
 interface ProtocolMatrixViewProps {
   layers: OSILayerInfo[];
@@ -158,14 +157,12 @@ export const ProtocolMatrixView: React.FC<ProtocolMatrixViewProps> = ({
       <div className="space-y-3">
         {orderedLayers.map((layer, index) => {
           return (
-            <div
+            <button
+              type="button"
               key={layer.layer}
               data-layer-card
-              role="button"
-              tabIndex={0}
               onClick={() => onSelectLayer(layer.layer)}
-              onKeyDown={onActivateKey(() => onSelectLayer(layer.layer))}
-              className={`p-3 rounded border ${theme.border} bg-slate-950/80 hover:bg-slate-900 transition cursor-pointer relative group space-y-2`}
+              className={`block w-full text-left p-3 rounded border ${theme.border} bg-slate-950/80 hover:bg-slate-900 transition cursor-pointer relative group space-y-2`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center space-x-3">
@@ -214,7 +211,7 @@ export const ProtocolMatrixView: React.FC<ProtocolMatrixViewProps> = ({
                   )}
                 </div>
               )}
-            </div>
+            </button>
           );
         })}
       </div>
