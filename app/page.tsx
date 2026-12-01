@@ -239,6 +239,7 @@ export default function TerminalApp() {
   // Per-connectionId lookup timers, keyed outside React state since they're
   // an implementation detail (not rendered) and need synchronous
   // set/clear access from both requestLookup and the SSE handler below.
+  const controlSeq = useRef(new Map<string, number>());
   const lookupTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   // Traceroute state (on-demand only — see handleTraceRoute below, the sole
@@ -583,9 +584,17 @@ export default function TerminalApp() {
     }
   };
 
+  // KAN-290: a new request clears only its own earlier failure, so opening
+  // the interface picker or starting a trace doesn't wipe an unrelated
+  // error before it has been read.
+  const clearControlErrorStartingWith = (prefix: string) => {
+    setControlError((prev) => (prev?.startsWith(prefix) ? null : prev));
+  };
+  const clearOwnControlError = (label: string) => clearControlErrorStartingWith(`${label} request failed`);
+
   // Sends a pause/resume control message to the capture agent via the relay.
   const sendControl = async (type: 'pause' | 'resume') => {
-    setControlError(null);
+    clearOwnControlError('Capture control');
     try {
       const res = await fetch('/api/control', {
         method: 'POST',
@@ -619,7 +628,9 @@ export default function TerminalApp() {
   };
 
   const enrichmentControl = async (action: string) => {
-    setControlError(null);
+    // Every enrichment message, including the "waiting for the disk" one,
+    // starts with "Enrichment ".
+    clearControlErrorStartingWith('Enrichment ');
     try {
       const res = await fetch('/api/enrichment/control', {
         method: 'POST',
@@ -672,7 +683,12 @@ export default function TerminalApp() {
 
     const existing = lookupTimers.current.get(connectionId);
     if (existing) clearTimeout(existing);
-    const timer = setTimeout(() => {
+    // Ends this lookup as "Unavailable", unless a newer lookup for the same
+    // connection has replaced it.
+    const isCurrent = () => lookupTimers.current.get(connectionId) === timer;
+    const markUnavailable = () => {
+      if (!isCurrent()) return;
+      clearTimeout(timer);
       lookupTimers.current.delete(connectionId);
       setLookingUpIds((prev) => {
         if (!prev.has(connectionId)) return prev;
@@ -681,14 +697,29 @@ export default function TerminalApp() {
         return next;
       });
       setUnavailableIds((prev) => new Set(prev).add(connectionId));
-    }, LOOKUP_TIMEOUT_MS);
+    };
+    const timer = setTimeout(markUnavailable, LOOKUP_TIMEOUT_MS);
     lookupTimers.current.set(connectionId, timer);
 
-    fetch('/api/enrichment/lookup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ connectionId, remoteAddr }),
-    });
+    // KAN-290: a lookup the server never accepted can't produce a result,
+    // so it's unavailable now rather than after LOOKUP_TIMEOUT_MS, and the
+    // banner says the request failed rather than that no data exists.
+    clearOwnControlError('Ownership lookup');
+    void (async () => {
+      try {
+        const res = await fetch('/api/enrichment/lookup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ connectionId, remoteAddr }),
+        });
+        if (res.ok || !isCurrent()) return;
+        setControlError(`Ownership lookup request failed (HTTP ${res.status}).`);
+      } catch {
+        if (!isCurrent()) return;
+        setControlError('Ownership lookup request failed.');
+      }
+      markUnavailable();
+    })();
   };
 
   // JAM-14: ownership lookup for an Endpoints-table row. Reuses
@@ -704,20 +735,51 @@ export default function TerminalApp() {
   // anywhere in the app (see the design spec's Explicitly out of scope
   // section and the implementation plan's Global Constraints).
   const handleTraceRoute = (connectionId: string, remoteAddr: string) => {
+    let previousHops: TracerouteHop[] | undefined;
+    const previousOwner = targetIpToConnectionId.current.get(remoteAddr);
     targetIpToConnectionId.current.set(remoteAddr, connectionId);
-    setTraceroute((prev) => ({ ...prev, [connectionId]: [] }));
-    setTraceInFlight((prev) => ({ ...prev, [connectionId]: true }));
-    fetch('/api/traceroute/start', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ connectionId, remoteAddr }),
+    setTraceroute((prev) => {
+      previousHops = prev[connectionId];
+      return { ...prev, [connectionId]: [] };
     });
+    setTraceInFlight((prev) => ({ ...prev, [connectionId]: true }));
+    clearOwnControlError('Traceroute');
+    // KAN-290: a trace that never started sends no hops and no completion,
+    // so the button is re-enabled, the last trace is put back and the
+    // failure shown here.
+    void (async () => {
+      try {
+        const res = await fetch('/api/traceroute/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ connectionId, remoteAddr }),
+        });
+        if (res.ok) return;
+        setControlError(`Traceroute request failed (HTTP ${res.status}).`);
+      } catch {
+        setControlError('Traceroute request failed.');
+      }
+      // Hand late hops for this target back to whichever trace owned it.
+      if (targetIpToConnectionId.current.get(remoteAddr) === connectionId) {
+        if (previousOwner) targetIpToConnectionId.current.set(remoteAddr, previousOwner);
+        else targetIpToConnectionId.current.delete(remoteAddr);
+      }
+      setTraceroute((prev) => {
+        // Restore only while nothing has been merged since the reset.
+        if (prev[connectionId]?.length) return prev;
+        const next = { ...prev };
+        if (previousHops) next[connectionId] = previousHops;
+        else delete next[connectionId];
+        return next;
+      });
+      setTraceInFlight((prev) => ({ ...prev, [connectionId]: false }));
+    })();
   };
 
   // GeoIP mode is opt-in and runtime-only (never persisted) — see
   // lib/geoip.ts and docs/geoip-protocol.md.
   const sendGeoIpControl = async (action: 'enable' | 'disable' | 'clear') => {
-    setControlError(null);
+    clearOwnControlError('GeoIP control');
     try {
       const res = await fetch('/api/geoip/control', {
         method: 'POST',
@@ -730,22 +792,38 @@ export default function TerminalApp() {
     }
   };
 
+  // KAN-290: posts one agent control message and shows a request that failed
+  // or was refused in the control-error banner, naming the control (and
+  // clearing only that control's earlier failure). The
+  // agent still validates the message itself and reports its own rejections
+  // as events (`capture_file_error`, ...); this covers only the request.
+  const postControl = async (label: string, message: Record<string, unknown>) => {
+    clearOwnControlError(label);
+    // A slower earlier request of the same control must not report over a
+    // later one.
+    const seq = (controlSeq.current.get(label) ?? 0) + 1;
+    controlSeq.current.set(label, seq);
+    const isLatest = () => controlSeq.current.get(label) === seq;
+    try {
+      const res = await fetch('/api/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(message),
+      });
+      if (!res.ok && isLatest()) setControlError(`${label} request failed (HTTP ${res.status}).`);
+    } catch {
+      if (isLatest()) setControlError(`${label} request failed.`);
+    }
+  };
+
   // Capture-time controls (issue #68) — routed through the same
   // /api/control endpoint as pause/resume, since both are just control
   // messages forwarded to the agent's existing control channel.
   const sendCaptureFilter = (filter: string) => {
-    fetch('/api/control', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'set_capture_filter', filter }),
-    });
+    void postControl('Capture filter', { type: 'set_capture_filter', filter });
   };
   const sendSnaplen = (bytes: number) => {
-    fetch('/api/control', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'set_snaplen', bytes }),
-    });
+    void postControl('Snaplen', { type: 'set_snaplen', bytes });
   };
 
   // Capture-to-file (epic #55/JAM-132/GitHub #70, ring rotation JAM-5/
@@ -761,18 +839,10 @@ export default function TerminalApp() {
     // A new explicit attempt supersedes the previous rejection. If this
     // attempt is also rejected, the agent will send a fresh error event.
     setCaptureFileError(null);
-    fetch('/api/control', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'start_capture_file', path, ring, autostop }),
-    });
+    void postControl('Capture file start', { type: 'start_capture_file', path, ring, autostop });
   };
   const sendStopCaptureFile = () => {
-    fetch('/api/control', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'stop_capture_file' }),
-    });
+    void postControl('Capture file stop', { type: 'stop_capture_file' });
   };
 
   // Parses the `ring`/`autostop` option pairs out of a `capture <path> ...`
@@ -799,18 +869,10 @@ export default function TerminalApp() {
   // command bar) — never fetched automatically, matching this app's
   // existing opt-in-trigger pattern for enrichment/geoip.
   const sendListInterfaces = () => {
-    fetch('/api/control', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'list_interfaces' }),
-    });
+    void postControl('Interface list', { type: 'list_interfaces' });
   };
   const sendSetInterface = (name: string) => {
-    fetch('/api/control', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'set_interface', name }),
-    });
+    void postControl('Interface switch', { type: 'set_interface', name });
   };
 
   // These async control handlers report their own failures in the banner.
