@@ -1,6 +1,16 @@
 // lib/__tests__/geoip.test.ts
-import { describe, expect, it, vi } from 'vitest';
+import { rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GeoIpClient } from '../geoip';
+
+// KAN-356: every cache file a test asks for is removed after it, pass or fail.
+const cachePaths: string[] = [];
+
+afterEach(() => {
+  for (const path of cachePaths.splice(0)) rmSync(path, { force: true });
+});
 
 function fakeFetch(body: unknown, status = 200) {
   return vi.fn(async () => new Response(JSON.stringify(body), { status }));
@@ -74,5 +84,7 @@ describe('GeoIpClient', () => {
 });
 
 function tmpCachePath(): string {
-  return require('node:path').join(require('node:os').tmpdir(), `geoip-test-${Math.random().toString(36).slice(2)}.json`);
+  const path = join(tmpdir(), `geoip-test-${Math.random().toString(36).slice(2)}.json`);
+  cachePaths.push(path);
+  return path;
 }
