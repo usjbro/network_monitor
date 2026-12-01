@@ -2117,6 +2117,29 @@ const WRITER_QUEUE_CAPACITY: usize = 4096;
 /// component anywhere, per the design spec's Components §1. Pure and
 /// unit-testable: takes `cwd` as a parameter rather than calling
 /// `std::env::current_dir()` itself.
+/// KAN-287: the writer thread's only way to set `writer_active`. It never
+/// leaves the flag true while a Stop is pending, so the capture thread
+/// can't refill the queue ahead of that Stop. Storing first and then
+/// re-checking (both SeqCst, as in [`request_writer_stop`]) means a Stop
+/// that lands between the two still wins.
+fn set_writer_active(writer_active: &AtomicBool, stop_pending: &AtomicBool, value: bool) {
+    writer_active.store(value, Ordering::SeqCst);
+    if value && stop_pending.load(Ordering::SeqCst) {
+        writer_active.store(false, Ordering::SeqCst);
+    }
+}
+
+/// KAN-287: marks a Stop pending and the writer inactive. Returns true
+/// only for the request that must send the Stop; a repeat while one is
+/// pending returns false, so at most one Stop waits for queue room.
+fn request_writer_stop(writer_active: &AtomicBool, stop_pending: &AtomicBool) -> bool {
+    let first = stop_pending
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok();
+    writer_active.store(false, Ordering::SeqCst);
+    first
+}
+
 fn validate_capture_file_path(path: &str, cwd: &Path) -> Result<PathBuf, String> {
     if path.trim().is_empty() {
         return Err("capture file path must not be empty".to_string());
@@ -2858,6 +2881,7 @@ async fn main() -> std::io::Result<()> {
     // process ever opens) lives only inside the dedicated writer thread
     // below — nothing else ever touches an open file handle.
     let writer_active = Arc::new(AtomicBool::new(false));
+    let writer_stop_pending = Arc::new(AtomicBool::new(false));
     let writer_bytes_written = Arc::new(AtomicU64::new(0));
     let writer_backpressure_drops = Arc::new(AtomicU64::new(0));
     let writer_path: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -2875,6 +2899,7 @@ async fn main() -> std::io::Result<()> {
     {
         let tx = tx.clone();
         let writer_active = writer_active.clone();
+        let writer_stop_pending = writer_stop_pending.clone();
         let writer_bytes_written = writer_bytes_written.clone();
         let writer_path = writer_path.clone();
         let writer_ring_file = writer_ring_file.clone();
@@ -2888,7 +2913,7 @@ async fn main() -> std::io::Result<()> {
                  writer_bytes_written: &AtomicU64,
                  writer_ring_file: &Mutex<Option<u32>>,
                  writer_autostop_reason: &Mutex<Option<String>>| {
-                    writer_active.store(status.writing, Ordering::Relaxed);
+                    set_writer_active(writer_active, &writer_stop_pending, status.writing);
                     *writer_path.lock().unwrap() = status.path.clone();
                     writer_bytes_written.store(status.bytes_written, Ordering::Relaxed);
                     *writer_ring_file.lock().unwrap() = status.ring_file;
@@ -2919,7 +2944,7 @@ async fn main() -> std::io::Result<()> {
                                 *writer_ring_file.lock().unwrap() = None;
                                 *writer_path.lock().unwrap() = Some(path.display().to_string());
                                 writer_bytes_written.store(0, Ordering::Relaxed);
-                                writer_active.store(true, Ordering::Relaxed);
+                                set_writer_active(&writer_active, &writer_stop_pending, true);
                             }
                             Err(message) => {
                                 let _ = tx.send(wire::encode_event(
@@ -2932,6 +2957,7 @@ async fn main() -> std::io::Result<()> {
                         writer_active.store(false, Ordering::Relaxed);
                         *writer_autostop_reason.lock().unwrap() = None; // operator-requested, not an *auto*-stop
                         ring::stop(&mut current);
+                        writer_stop_pending.store(false, Ordering::SeqCst);
                     }
                     WriterCommand::Packet {
                         timestamp,
@@ -4192,6 +4218,7 @@ async fn main() -> std::io::Result<()> {
         let capture_config_tx = capture_config_tx.clone();
         let writer_tx = writer_tx.clone();
         let writer_active = writer_active.clone();
+        let writer_stop_pending = writer_stop_pending.clone();
         let capture_config_state = capture_config_state.clone();
         let current_interface = current_interface.clone();
         let current_link_type = current_link_type.clone();
@@ -4225,6 +4252,7 @@ async fn main() -> std::io::Result<()> {
                 capture_config_tx,
                 writer_tx,
                 writer_active,
+                writer_stop_pending,
                 capture_config_state,
                 current_interface,
                 current_link_type,
@@ -4251,6 +4279,8 @@ struct ConnectionShared {
     capture_config_tx: mpsc::Sender<CaptureConfigRequest>,
     writer_tx: mpsc::SyncSender<WriterCommand>,
     writer_active: Arc<AtomicBool>,
+    /// KAN-287: a Stop has been requested and the writer hasn't processed it yet.
+    writer_stop_pending: Arc<AtomicBool>,
     capture_config_state: Arc<Mutex<wire::CaptureConfigJson>>,
     current_interface: Arc<Mutex<(String, String)>>,
     current_link_type: Arc<Mutex<parse::LinkType>>,
@@ -4305,6 +4335,7 @@ where
         capture_config_tx,
         writer_tx,
         writer_active,
+        writer_stop_pending,
         capture_config_state,
         current_interface,
         current_link_type,
@@ -4458,6 +4489,12 @@ where
                                     let _ = trace_tx.send(wire::encode_event(&wire::AgentEvent::CaptureFileError {
                                         message: "a capture file is already active — stop it first".to_string(),
                                     }));
+                                } else if writer_stop_pending.load(Ordering::SeqCst) {
+                                    // KAN-287: a Start can't overtake a Stop still
+                                    // waiting for room in the writer's queue.
+                                    let _ = trace_tx.send(wire::encode_event(&wire::AgentEvent::CaptureFileError {
+                                        message: "the previous capture file is still closing; try again".to_string(),
+                                    }));
                                 } else {
                                     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
                                     match validate_capture_file_path(&path, &cwd) {
@@ -4467,7 +4504,9 @@ where
                                                 link_type: *current_link_type.lock().unwrap(),
                                                 snaplen: capture_config_state.lock().unwrap().snaplen,
                                             };
-                                            let _ = writer_tx.send(WriterCommand::Start {
+                                            // KAN-287: never a blocking send on this
+                                            // tokio worker; a full queue is answered.
+                                            let start = writer_tx.try_send(WriterCommand::Start {
                                                 path: resolved,
                                                 ring,
                                                 autostop,
@@ -4475,6 +4514,16 @@ where
                                                 hostname: hostname.clone(),
                                                 agent_version: env!("CARGO_PKG_VERSION").to_string(),
                                             });
+                                            let refused = match start {
+                                                Ok(()) => None,
+                                                Err(mpsc::TrySendError::Full(_)) => Some("the capture-file writer is busy; try again"),
+                                                Err(mpsc::TrySendError::Disconnected(_)) => Some("the capture-file writer has stopped"),
+                                            };
+                                            if let Some(message) = refused {
+                                                let _ = trace_tx.send(wire::encode_event(&wire::AgentEvent::CaptureFileError {
+                                                    message: message.to_string(),
+                                                }));
+                                            }
                                         }
                                         Err(message) => {
                                             let _ = trace_tx.send(wire::encode_event(&wire::AgentEvent::CaptureFileError { message }));
@@ -4488,7 +4537,25 @@ where
                                 // call — the writer thread's Stop
                                 // handler already no-ops when there's
                                 // no writer open.
-                                let _ = writer_tx.send(WriterCommand::Stop);
+                                //
+                                // KAN-287: the capture thread stops queueing
+                                // packets at once, so it can't starve the
+                                // Stop of queue room; the Stop itself waits
+                                // for room on a blocking-pool thread, never on
+                                // this tokio worker, and is never dropped.
+                                // Packets queued before it are still written.
+                                // Until the writer has processed it, a Start
+                                // is refused (above), so ordering holds. A
+                                // repeat while one is in flight sends nothing.
+                                if request_writer_stop(writer_active, writer_stop_pending) {
+                                    let stop_tx = writer_tx.clone();
+                                    let stop_pending = writer_stop_pending.clone();
+                                    tokio::task::spawn_blocking(move || {
+                                        if stop_tx.send(WriterCommand::Stop).is_err() {
+                                            stop_pending.store(false, Ordering::SeqCst);
+                                        }
+                                    });
+                                }
                             }
                             Some(wire::ControlMessage::GetTcpSamples(request)) => {
                                 // KAN-129 plan A2/A5: answered inline on this task and
@@ -4578,6 +4645,40 @@ mod tests {
         validate_snaplen, with_flow_observation, ReplayClock, ReplaySpeed, MAX_CAPTURE_FILTER_LEN,
         MAX_INTERFACE_NAME_LEN,
     };
+
+    // KAN-287: the writer-side half of the pending-Stop rule.
+    mod writer_stop_flags {
+        use super::super::{request_writer_stop, set_writer_active};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        #[test]
+        fn the_writer_cannot_set_active_while_a_stop_is_pending() {
+            let (active, pending) = (AtomicBool::new(false), AtomicBool::new(true));
+            set_writer_active(&active, &pending, true);
+            assert!(!active.load(Ordering::SeqCst));
+        }
+
+        #[test]
+        fn the_writer_sets_active_when_no_stop_is_pending() {
+            let (active, pending) = (AtomicBool::new(false), AtomicBool::new(false));
+            set_writer_active(&active, &pending, true);
+            assert!(active.load(Ordering::SeqCst));
+            set_writer_active(&active, &pending, false);
+            assert!(!active.load(Ordering::SeqCst));
+        }
+
+        #[test]
+        fn only_the_first_stop_request_sends_until_the_writer_clears_it() {
+            let (active, pending) = (AtomicBool::new(true), AtomicBool::new(false));
+            assert!(request_writer_stop(&active, &pending));
+            assert!(!active.load(Ordering::SeqCst));
+            assert!(!request_writer_stop(&active, &pending));
+            // The writer processes the Stop and clears the flag.
+            pending.store(false, Ordering::SeqCst);
+            assert!(request_writer_stop(&active, &pending));
+        }
+    }
+
     use capture_agent::flow::FlowTable;
     use capture_agent::l7::{DnsAnswer, L7Info};
     use capture_agent::parse::{parse_packet, LinkType, TransportProtocol};
@@ -6785,6 +6886,7 @@ mod tcp_samples_reply_path_tests {
             capture_config_tx,
             writer_tx,
             writer_active: Arc::new(AtomicBool::new(false)),
+            writer_stop_pending: Arc::new(AtomicBool::new(false)),
             capture_config_state: Arc::new(Mutex::new(wire::CaptureConfigJson {
                 filter: None,
                 snaplen: 65535,
@@ -7377,6 +7479,201 @@ mod tcp_samples_reply_path_tests {
                 serde_json::from_str(line).expect("a whole JSON line, not interleaved");
             assert_eq!(reply["requestId"], format!("{n:032x}"));
         }
+    }
+
+    // KAN-287: a capture-file control must never block a tokio worker on
+    // the writer's bounded std channel. Each test runs serve_connection on
+    // its own single-threaded runtime in a separate thread, so a blocking
+    // send stalls only that runtime: the test thread waits with a timeout,
+    // then drains the queue so a stalled runtime can still finish.
+
+    /// The writer's queue, filled to its one slot with a Stats command.
+    fn full_writer_queue() -> (
+        mpsc::SyncSender<WriterCommand>,
+        mpsc::Receiver<WriterCommand>,
+    ) {
+        let (writer_tx, writer_rx) = mpsc::sync_channel::<WriterCommand>(1);
+        writer_tx
+            .try_send(WriterCommand::Stats {
+                received: 0,
+                dropped: 0,
+            })
+            .unwrap();
+        (writer_tx, writer_rx)
+    }
+
+    /// Starts `serve_connection` against `shared`; returns the peer's lines
+    /// (past the bootstrap event) and its write half.
+    async fn open(
+        shared: &Arc<ConnectionShared>,
+    ) -> (
+        tokio::io::Lines<BufReader<tokio::io::ReadHalf<DuplexStream>>>,
+        tokio::io::WriteHalf<DuplexStream>,
+    ) {
+        let (agent_end, peer) = tokio::io::duplex(64 * 1024);
+        let task_shared = shared.clone();
+        tokio::spawn(async move {
+            let (read_half, write_half) = tokio::io::split(agent_end);
+            serve_connection(BufReader::new(read_half), write_half, &task_shared).await;
+        });
+        let (read, write) = tokio::io::split(peer);
+        let mut lines = BufReader::new(read).lines();
+        assert_eq!(next_line(&mut lines).await["type"], "io_series_status");
+        (lines, write)
+    }
+
+    /// Runs `body` on a fresh current-thread runtime in its own thread and
+    /// waits up to 5s for the value it reports. Afterwards it drains
+    /// `writer_rx` (unblocking a runtime stuck in a blocking send) and
+    /// returns what was queued, in order, with the reported value.
+    fn run_isolated<F, Fut>(
+        writer_rx: mpsc::Receiver<WriterCommand>,
+        body: F,
+    ) -> (Option<serde_json::Value>, Vec<WriterCommand>)
+    where
+        F: FnOnce(mpsc::Sender<serde_json::Value>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let (report_tx, report_rx) = mpsc::channel();
+        let runtime = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(body(report_tx));
+        });
+        let reported = report_rx.recv_timeout(Duration::from_secs(5)).ok();
+        let mut queued = Vec::new();
+        while let Ok(command) = writer_rx.recv_timeout(Duration::from_millis(500)) {
+            queued.push(command);
+        }
+        // A stalled body may give up waiting and panic on its own thread;
+        // what the test asserts is `reported` and `queued`.
+        let _ = runtime.join();
+        (reported, queued)
+    }
+
+    fn capture_file_path() -> String {
+        std::env::temp_dir()
+            .join("kan-287-test.pcapng")
+            .display()
+            .to_string()
+    }
+
+    #[test]
+    fn a_stop_waiting_on_a_full_writer_queue_does_not_stall_other_connections() {
+        let (trace_tx, _keep) = broadcast::channel::<String>(16);
+        let flow_table = flow_table_with_samples(1);
+        let (writer_tx, writer_rx) = full_writer_queue();
+        let mut state = shared(&trace_tx, &flow_table);
+        state.writer_tx = writer_tx;
+        state.writer_active.store(true, Ordering::Relaxed);
+        let shared = Arc::new(state);
+        let observed = shared.clone();
+        let events = trace_tx.clone();
+        let (reported, queued) = run_isolated(writer_rx, move |report| async move {
+            let (_a_lines, mut a) = open(&shared).await;
+            let (mut b_lines, _b) = open(&shared).await;
+            a.write_all(b"{\"type\":\"stop_capture_file\"}\n")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            events.send("{\"type\":\"probe\"}\n".to_string()).unwrap();
+            let _ = report.send(next_line(&mut b_lines).await);
+        });
+        assert_eq!(
+            reported.expect("connection B got no event while A's Stop waited")["type"],
+            "probe"
+        );
+        // The Stop still reaches the writer, after what was queued before it.
+        assert!(matches!(
+            queued.as_slice(),
+            [WriterCommand::Stats { .. }, WriterCommand::Stop]
+        ));
+        // And the capture thread stops feeding the queue at once.
+        assert!(!observed.writer_active.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_repeated_stop_while_one_is_pending_queues_only_one() {
+        let (trace_tx, _keep) = broadcast::channel::<String>(16);
+        let flow_table = flow_table_with_samples(1);
+        let (writer_tx, writer_rx) = full_writer_queue();
+        let mut state = shared(&trace_tx, &flow_table);
+        state.writer_tx = writer_tx;
+        let shared = Arc::new(state);
+        let events = trace_tx.clone();
+        let (reported, queued) = run_isolated(writer_rx, move |report| async move {
+            let (mut lines, mut write) = open(&shared).await;
+            for _ in 0..3 {
+                write
+                    .write_all(b"{\"type\":\"stop_capture_file\"}\n")
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            events.send("{\"type\":\"probe\"}\n".to_string()).unwrap();
+            let _ = report.send(next_line(&mut lines).await);
+        });
+        assert_eq!(reported.expect("no event")["type"], "probe");
+        // One Stop waits for room; the repeats add no thread and no Stop.
+        assert!(matches!(
+            queued.as_slice(),
+            [WriterCommand::Stats { .. }, WriterCommand::Stop]
+        ));
+    }
+
+    #[test]
+    fn a_start_on_a_full_writer_queue_answers_busy_instead_of_blocking() {
+        let (trace_tx, _keep) = broadcast::channel::<String>(16);
+        let flow_table = flow_table_with_samples(1);
+        let (writer_tx, writer_rx) = full_writer_queue();
+        let mut state = shared(&trace_tx, &flow_table);
+        state.writer_tx = writer_tx;
+        let shared = Arc::new(state);
+        let start = format!(
+            "{{\"type\":\"start_capture_file\",\"path\":{}}}\n",
+            serde_json::json!(capture_file_path())
+        );
+        let (reported, queued) = run_isolated(writer_rx, move |report| async move {
+            let (mut lines, mut write) = open(&shared).await;
+            write.write_all(start.as_bytes()).await.unwrap();
+            let _ = report.send(next_line(&mut lines).await);
+        });
+        let event = reported.expect("no answer: the Start blocked");
+        assert_eq!(event["type"], "capture_file_error");
+        assert!(
+            event["message"].as_str().unwrap().contains("busy"),
+            "{event}"
+        );
+        assert!(matches!(queued.as_slice(), [WriterCommand::Stats { .. }]));
+    }
+
+    #[test]
+    fn a_start_while_a_stop_is_pending_is_refused() {
+        let (trace_tx, _keep) = broadcast::channel::<String>(16);
+        let flow_table = flow_table_with_samples(1);
+        let (writer_tx, writer_rx) = mpsc::sync_channel::<WriterCommand>(4);
+        let mut state = shared(&trace_tx, &flow_table);
+        state.writer_tx = writer_tx;
+        state.writer_stop_pending.store(true, Ordering::SeqCst);
+        let shared = Arc::new(state);
+        let start = format!(
+            "{{\"type\":\"start_capture_file\",\"path\":{}}}\n",
+            serde_json::json!(capture_file_path())
+        );
+        let (reported, queued) = run_isolated(writer_rx, move |report| async move {
+            let (mut lines, mut write) = open(&shared).await;
+            write.write_all(start.as_bytes()).await.unwrap();
+            let _ = report.send(next_line(&mut lines).await);
+        });
+        let event = reported.expect("no answer");
+        assert_eq!(event["type"], "capture_file_error");
+        assert!(
+            event["message"].as_str().unwrap().contains("still closing"),
+            "{event}"
+        );
+        assert!(queued.is_empty());
     }
 }
 
