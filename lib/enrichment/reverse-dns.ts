@@ -15,10 +15,16 @@ export async function reverseDnsLookup(
   const resolveFn = opts.resolveFn ?? dns.reverse;
   const timeoutMs = opts.timeoutMs ?? 10_000;
 
+  // KAN-337: the timer is cleared once the race settles and never holds
+  // the process open while a lookup is pending.
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const hostnames = await Promise.race([
       resolveFn(ip),
-      new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('reverse-dns timeout')), timeoutMs)),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('reverse-dns timeout')), timeoutMs);
+        timer.unref?.(); // Node-only; harmless where timers are plain numbers
+      }),
     ]);
     return hostnames[0] ?? null;
   } catch {
@@ -26,5 +32,7 @@ export async function reverseDnsLookup(
     // expected outcome, not an error to surface — spec's Error handling
     // section: "remoteHostname stays unpopulated ... not surfaced as an error".
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }

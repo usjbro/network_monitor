@@ -47,4 +47,45 @@ describe('reverseDnsLookup', () => {
       vi.useRealTimers();
     }
   });
+
+  // KAN-337: the timeout timer must not outlive the lookup or hold the process.
+  it.each([
+    ['resolves', async () => ['example.com']],
+    ['rejects', async () => { throw Object.assign(new Error('not found'), { code: 'ENOTFOUND' }); }],
+  ])('leaves no timer behind once the resolver %s', async (_outcome, resolve) => {
+    vi.useFakeTimers();
+    try {
+      await reverseDnsLookup('93.184.216.34', { resolveFn: vi.fn(resolve) as never });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves no timer behind once the lookup times out', async () => {
+    vi.useFakeTimers();
+    try {
+      const resolveFn = vi.fn(() => new Promise<string[]>(() => {})); // never resolves
+      const result = reverseDnsLookup('93.184.216.34', { timeoutMs: 20, resolveFn: resolveFn as never });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(await result).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not let a pending lookup\'s timeout keep the process alive', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const resolveFn = vi.fn(() => new Promise<string[]>(() => {})); // never resolves
+      const result = reverseDnsLookup('93.184.216.34', { timeoutMs: 20, resolveFn: resolveFn as never });
+      const call = setTimeoutSpy.mock.calls.findIndex(([, delay]) => delay === 20);
+      const timer = setTimeoutSpy.mock.results[call].value as NodeJS.Timeout;
+      expect(timer.hasRef()).toBe(false);
+      expect(await result).toBeNull();
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
 });

@@ -45,8 +45,8 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 
 | # | Issue | Status | Notes |
 |---|---|---|---|
-| 9 | KAN-356 geoip.test.ts temp files | 🔄 #374 | Test-only. Locally on macOS, `follow-replay-audit.test.ts` fails 5 tests on main too (`/var` → `/private/var` symlink trips its realpath check); CI on Linux is unaffected. |
-| 10 | KAN-337 reverse-DNS timer never cleared | | |
+| 9 | KAN-356 geoip.test.ts temp files | ✅ #374 | Test-only. Locally on macOS, `follow-replay-audit.test.ts` fails 5 tests on main too (`/var` → `/private/var` symlink trips its realpath check); CI on Linux is unaffected. |
+| 10 | KAN-337 reverse-DNS timer never cleared | 🔄 #375 | Cleared in `finally` and unref'd. Shared helper with `clear()` skipped (resolve vs reject shapes). |
 | 11 | KAN-324 wrong-shaped bootstrap cache file | | Same pattern as KAN-322. |
 | 12 | KAN-323 `enrich clear` leaves results on screen | | UI: check in a real browser. |
 
