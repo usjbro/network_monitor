@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Code,
   Download,
@@ -75,7 +75,8 @@ interface PacketStreamViewProps {
   onFocusHandled?: () => void;
 }
 
-function HexPane({ hexDump, fields, activePath, selectedPath, hoveredByte, onHoverByte, onSelectField, testId }: {
+function HexPane({ packetId, hexDump, fields, activePath, selectedPath, hoveredByte, onHoverByte, onSelectField, testId }: {
+  packetId: string;
   hexDump: string;
   fields: WireField[];
   // The byte range to visually highlight — hover-or-selected, so previewing
@@ -98,21 +99,31 @@ function HexPane({ hexDump, fields, activePath, selectedPath, hoveredByte, onHov
   // The payload dump is capped by the agent at 64 bytes; rendering only
   // available bytes naturally clips a field whose range continues beyond it.
   const bytes = hexDump.trim() ? hexDump.trim().split(/\s+/) : [];
+  // Each byte's field, worked out once per packet rather than per render.
+  const byteFields = useMemo(
+    () => Array.from({ length: bytes.length }, (_, index) => mostSpecificFieldAtOffset(fields, index)),
+    [fields, bytes.length],
+  );
   // Bytes -> field (JAM-11): a byte resolves to one deterministic field even
   // when siblings share it (see mostSpecificFieldAtOffset), and selecting
   // it again toggles it off, as in the field tree. A byte no field covers
   // (e.g. raw payload past the decoded portion) is a no-op — it must not
   // clear an unrelated field still selected elsewhere in this pane.
   const selectByte = (index: number) => {
-    const field = mostSpecificFieldAtOffset(fields, index);
+    const field = byteFields[index];
     if (!field) return;
     onSelectField(field.path === selectedPath ? null : field.path);
   };
   // KAN-38: one Tab stop per pane: the selected field's first byte (never
   // the hovered one), else the byte last focused, else the first byte.
   // Left/Right/Home/End move between bytes; Enter or Space selects. The
-  // parent keys this pane by packet, so the focused byte starts afresh.
+  // focused byte starts afresh for each packet.
   const [focusedByte, setFocusedByte] = useState<number | null>(null);
+  const [focusPacket, setFocusPacket] = useState(packetId);
+  if (packetId !== focusPacket) {
+    setFocusPacket(packetId);
+    setFocusedByte(null);
+  }
   const selectedField = fields.find((field) => field.path === selectedPath);
   const tabStop = selectedField && selectedField.offset < bytes.length ? selectedField.offset
     : focusedByte !== null && focusedByte < bytes.length ? focusedByte : 0;
@@ -139,12 +150,13 @@ function HexPane({ hexDump, fields, activePath, selectedPath, hoveredByte, onHov
       {bytes.map((byte, index) => {
         const inSelectedRange = selected && index >= selected.offset && index < selected.offset + selected.len;
         const highlighted = inSelectedRange || hoveredByte === index;
-        const field = mostSpecificFieldAtOffset(fields, index);
+        const field = byteFields[index];
+        const inSelectedField = !!selectedField && index >= selectedField.offset && index < selectedField.offset + selectedField.len;
         return (
           <span key={index} data-byte-index={index}
             role="button" tabIndex={index === tabStop ? 0 : -1}
             aria-label={`Byte ${index}: ${byte}${field ? `, ${field.label}` : ''}`}
-            aria-pressed={field ? field.path === selectedPath : undefined}
+            aria-pressed={field ? inSelectedField : undefined}
             onMouseEnter={() => onHoverByte(index)} onMouseLeave={() => onHoverByte(null)}
             // preventDefault on mousedown stops an incidental native
             // drag-selection from a fast click without blocking the click
@@ -313,7 +325,7 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
   // follows focus (as in Wireshark): the selected row is the one Tab stop,
   // and focusing a row, by arrow key or otherwise, selects it.
   const packetListRef = useRef<HTMLDivElement>(null);
-  const packetListHasFocus = useRef(false);
+  const focusedRowId = useRef<string | null>(null);
   const selectRowOf = (event: React.SyntheticEvent) => {
     const id = itemData(event, '[data-packet-row]', 'packetId');
     const pkt = id === undefined ? undefined : displayedPackets.find((p) => p.id === id);
@@ -326,12 +338,37 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
       selectRowOf(event);
     }
   };
-  // A focused row can leave the list (buffer eviction, a filter, Clear);
-  // the browser then drops focus to <body>. Put it back on the Tab stop.
-  useEffect(() => {
-    if (!packetListHasFocus.current || document.activeElement !== document.body) return;
-    packetListRef.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
-  });
+  // A focused row can leave the list (buffer eviction, a filter, Clear),
+  // and the browser then drops focus to <body>. The list remembers which row
+  // has focus; a blur forgets it when focus really left (to another element,
+  // or to nowhere while the row is still on the page, checked once removal
+  // has finished). If the remembered row is gone and nothing has focus,
+  // focus goes back to the list's Tab stop, whether or not the browser
+  // reported a blur for the removed node.
+  const restorePacketListFocus = () => {
+    const id = focusedRowId.current;
+    const list = packetListRef.current;
+    if (id === null || !list || document.activeElement !== document.body) return;
+    if (Array.from(list.querySelectorAll<HTMLElement>('[data-packet-row]')).some((row) => row.dataset.packetId === id)) return;
+    focusedRowId.current = null;
+    (list.querySelector<HTMLElement>('[tabindex="0"]') ?? list).focus({ preventScroll: true });
+  };
+  useEffect(restorePacketListFocus);
+  const onPacketListFocus = (event: React.FocusEvent<HTMLDivElement>) => {
+    focusedRowId.current = itemData(event, '[data-packet-row]', 'packetId') ?? null;
+    selectRowOf(event);
+  };
+  const onPacketListBlur = (event: React.FocusEvent<HTMLDivElement>) => {
+    const row = event.target;
+    if (event.relatedTarget) {
+      focusedRowId.current = null;
+      return;
+    }
+    queueMicrotask(() => {
+      if (row.isConnected) focusedRowId.current = null;
+      else restorePacketListFocus();
+    });
+  };
   // A linked packet can be buffered yet filtered out of the list, and
   // selecting a hidden packet would silently fall back to the first shown.
   const linkTarget = (id: string): { packet?: PacketFrame; note?: string } => {
@@ -477,13 +514,7 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
             // (S6852), without a second Tab stop beside the selected row.
             role="listbox" aria-label="Captured packets" ref={packetListRef} tabIndex={-1}
             onKeyDown={onPacketListKeyDown}
-            onFocus={(event) => { packetListHasFocus.current = true; selectRowOf(event); }}
-            // Focus that leaves for somewhere else, or for nowhere while the
-            // row is still on the page, has really left; a row removed while
-            // focused hasn't, and the effect above restores it.
-            onBlur={(event) => {
-              if (event.relatedTarget || event.target.isConnected) packetListHasFocus.current = false;
-            }}>
+            onFocus={onPacketListFocus} onBlur={onPacketListBlur}>
             {displayedPackets.map((pkt) => {
               const isSelected = visibleSelectedPacket?.id === pkt.id;
               const finding = findingByFrameId.get(pkt.id);
@@ -601,7 +632,7 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
 
               <div className="space-y-1">
                 <div className="text-[10px] font-bold text-slate-400">HEADER BYTES</div>
-                <HexPane key={visibleSelectedPacket.id} testId="header-hex-dump" hexDump={visibleSelectedPacket.headerHexDump} fields={headerFields}
+                <HexPane packetId={visibleSelectedPacket.id} testId="header-hex-dump" hexDump={visibleSelectedPacket.headerHexDump} fields={headerFields}
                   activePath={hoveredHeaderFieldPath ?? selectedHeaderFieldPath} selectedPath={selectedHeaderFieldPath}
                   hoveredByte={hoveredHeaderByte} onHoverByte={setHoveredHeaderByte}
                   onSelectField={setSelectedHeaderFieldPath} />
@@ -643,7 +674,7 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
                     {hexCopyState === 'copied' ? 'COPIED' : hexCopyState === 'failed' ? 'COPY FAILED' : 'COPY HEX'}
                   </button>
                 </div>
-                <HexPane key={visibleSelectedPacket.id} testId="payload-hex-dump" hexDump={visibleSelectedPacket.hexDump} fields={payloadFields}
+                <HexPane packetId={visibleSelectedPacket.id} testId="payload-hex-dump" hexDump={visibleSelectedPacket.hexDump} fields={payloadFields}
                   activePath={hoveredPayloadFieldPath ?? selectedPayloadFieldPath} selectedPath={selectedPayloadFieldPath}
                   hoveredByte={hoveredPayloadByte} onHoverByte={setHoveredPayloadByte}
                   onSelectField={setSelectedPayloadFieldPath} />

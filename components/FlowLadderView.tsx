@@ -7,11 +7,12 @@
 // elements so the view is keyboard driven and needs no charting library.
 // Label text is rendered as React text only, never as markup.
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { buildLadder, linkSamples, type LadderRow } from '@/lib/flow-ladder';
 import { STATIC_LAYER_INFO } from '@/lib/osi-engine';
 import type { TcpGraphState } from '@/lib/tcp-graphs';
 import { clock } from '@/lib/time-axis';
+import { moveRovingFocus } from '@/lib/keyboard-activate';
 import { TCP_SAMPLE_FLAG as F, TCP_SAMPLE_MARK as M, type NetworkConnection, type PacketFrame, type ThemeConfig } from '@/lib/types';
 
 interface FlowLadderViewProps {
@@ -80,7 +81,6 @@ export const FlowLadderView: React.FC<FlowLadderViewProps> = ({ state, connectio
   const links = useMemo(() => (connection ? linkSamples(state, packets, connection) : new Map<number, string>()), [state, packets, connection]);
   const [selected, setSelected] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
 
   const first = state.head[0] ?? state.samples[0];
   const t0 = first?.tUs ?? 0;
@@ -93,24 +93,15 @@ export const FlowLadderView: React.FC<FlowLadderViewProps> = ({ state, connectio
     setNotice(id ? onOpenFrame(id) : null);
   }
 
-  function onKeyDown(e: React.KeyboardEvent) {
-    const all = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-ladder-row]') ?? []);
-    const at = all.indexOf(document.activeElement as HTMLElement);
-    let next: number | null = null;
-    if (e.key === 'ArrowDown') next = Math.min(all.length - 1, at + 1);
-    else if (e.key === 'ArrowUp') next = Math.max(0, at - 1);
-    else if (e.key === 'Home') next = 0;
-    else if (e.key === 'End') next = all.length - 1;
-    else if (e.key === 'Enter' && at >= 0) {
-      const row = rows.find((r): r is Arrow => r.kind === 'arrow' && String(r.index) === all[at].dataset.index);
-      if (row) {
-        e.preventDefault();
-        activate(row);
-      }
-      return;
-    } else return;
-    e.preventDefault();
-    if (next !== null && next >= 0) all[next]?.focus();
+  function onKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (moveRovingFocus(e, '[data-ladder-row]', { prev: 'ArrowUp', next: 'ArrowDown' })) return;
+    if (e.key !== 'Enter') return;
+    const index = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-ladder-row]')?.dataset.index;
+    const row = rows.find((r): r is Arrow => r.kind === 'arrow' && String(r.index) === index);
+    if (row) {
+      e.preventDefault();
+      activate(row);
+    }
   }
 
   const status =
@@ -142,7 +133,7 @@ export const FlowLadderView: React.FC<FlowLadderViewProps> = ({ state, connectio
               <span data-testid="ladder-remote" className="truncate text-right">{remote}</span>
             </div>
           </div>
-          <div ref={listRef} role="list" aria-label="Flow ladder: arrow keys move, Enter opens a frame in the packet view" onKeyDown={onKeyDown} className="min-w-0">
+          <div role="list" aria-label="Flow ladder: arrow keys move, Enter opens a frame in the packet view" onKeyDown={onKeyDown} className="min-w-0">
             {rows.map((row, position) => {
               // Roving focus: only the first row is in the tab order.
               const tabIndex = position === 0 ? 0 : -1;

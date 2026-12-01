@@ -2,7 +2,7 @@
 // KAN-38 (SonarCloud S6848): the clickable packet rows, layer cards,
 // field-tree rows and hex bytes can be reached from the keyboard and
 // activated with Enter or Space, doing exactly what a click does.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { PacketStreamView } from '@/components/PacketStreamView';
@@ -10,29 +10,14 @@ import { ProtocolMatrixView } from '@/components/ProtocolMatrixView';
 import { DashboardView } from '@/components/DashboardView';
 import { mergeLayerStats } from '@/lib/agent-mapping';
 import { THEMES } from '@/lib/osi-engine';
-import type { PacketFrame } from '@/lib/types';
+import { ethernetTlsPacket, mockClipboard } from './helpers/packet-stream-fixtures';
 
 afterEach(cleanup);
 
-beforeEach(() => {
-  Object.defineProperty(navigator, 'clipboard', {
-    value: { writeText: vi.fn().mockResolvedValue(undefined) },
-    configurable: true,
-  });
-});
+mockClipboard();
 
-const packet: PacketFrame = {
-  id: 'pkt-1', timestamp: '1000', relativeTimeMs: 1, layer: 4,
-  protocol: 'TCP', src: '192.168.1.10:51000', dst: '93.184.216.34:443',
-  length: 60, summary: 'TCP packet', hexDump: '16 03 01 00 a5',
-  headerHexDump: '06 07 08 09 0a 0b 00 01 02 03 04 05 08 00',
-  fields: [
-    { path: 'eth', label: 'Ethernet II', type: 'group', region: 'header', offset: 0, len: 14 },
-    { path: 'eth.dst', label: 'Destination MAC', type: 'addr', group: 'eth', value: '06:07:08:09:0a:0b', region: 'header', offset: 0, len: 6 },
-    { path: 'eth.src', label: 'Source MAC', type: 'addr', group: 'eth', value: '00:01:02:03:04:05', region: 'header', offset: 6, len: 6 },
-  ],
-};
-const nextPacket: PacketFrame = { ...packet, id: 'pkt-2', timestamp: '2000', summary: 'Second packet' };
+const packet = ethernetTlsPacket;
+const nextPacket = { ...packet, id: 'pkt-2', timestamp: '2000', summary: 'Second packet' };
 
 const rows = () => Array.from(document.querySelectorAll<HTMLElement>('[data-packet-row]'));
 const stops = (root: ParentNode) => root.querySelectorAll('[tabindex="0"]');
@@ -67,6 +52,29 @@ describe('packet list', () => {
     const second = rows().find((r) => r.getAttribute('aria-selected') !== 'true')!;
     fireEvent.keyDown(second, { key });
     expect(second).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('steps from the selected row when the list container itself has focus', () => {
+    render(<PacketStreamView packets={[packet, nextPacket, { ...packet, id: 'pkt-3', timestamp: '3000' }]} theme={THEMES.matrix} onClearPackets={() => {}} />);
+    const list = screen.getByRole('listbox');
+    const [, second, third] = rows();
+    fireEvent.click(second);
+    act(() => list.focus());
+    fireEvent.keyDown(list, { key: 'ArrowDown' });
+    expect(third).toHaveFocus();
+  });
+
+  it('does not take focus back after it has left the list', async () => {
+    const outside = document.createElement('div');
+    document.body.appendChild(outside);
+    const { rerender } = render(<PacketStreamView packets={[packet, nextPacket]} theme={THEMES.matrix} onClearPackets={() => {}} />);
+    const row = rows().find((r) => r.dataset.packetId === 'pkt-2')!;
+    act(() => row.focus());
+    act(() => row.blur());
+    await act(async () => { await Promise.resolve(); });
+    rerender(<PacketStreamView packets={[packet]} theme={THEMES.matrix} onClearPackets={() => {}} />);
+    expect(document.body).toHaveFocus();
+    outside.remove();
   });
 
   it('moves focus back into the list when the focused row is removed', () => {
@@ -116,6 +124,21 @@ describe('hex dump', () => {
     expect(pane.querySelector('[tabindex="0"]')).toHaveAttribute('data-byte-index', '6');
     fireEvent.mouseEnter(document.querySelector('[data-field-path="eth.dst"]')!);
     expect(pane.querySelector('[tabindex="0"]')).toHaveAttribute('data-byte-index', '6');
+  });
+
+  it('marks every byte of a selected group as pressed, matching the highlight', () => {
+    render(<PacketStreamView packets={[packet]} theme={THEMES.matrix} onClearPackets={() => {}} />);
+    fireEvent.click(document.querySelector('[data-field-path="eth"]')!);
+    const pane = screen.getByTestId('header-hex-dump');
+    expect(pane.querySelectorAll('[aria-pressed="true"]')).toHaveLength(14);
+  });
+
+  it('keeps a focused byte in place when the packet changes', () => {
+    render(<PacketStreamView packets={[packet, nextPacket]} theme={THEMES.matrix} onClearPackets={() => {}} />);
+    const byte3 = screen.getByTestId('header-hex-dump').querySelector<HTMLElement>('[data-byte-index="3"]')!;
+    act(() => byte3.focus());
+    act(() => rows().find((r) => r.getAttribute('aria-selected') !== 'true')!.click());
+    expect(screen.getByTestId('header-hex-dump').querySelector('[data-byte-index="3"]')).toBe(byte3);
   });
 
   it('names each byte by its field and says whether that field is selected', () => {
@@ -180,11 +203,13 @@ describe('native buttons', () => {
       <ProtocolMatrixView layers={mergeLayerStats({} as never)} theme={THEMES.matrix} onSelectLayer={onSelectLayer} />],
     ['DashboardView', (onSelectLayer: (layer: number) => void) =>
       <DashboardView layers={mergeLayerStats({} as never)} theme={THEMES.matrix} onSelectLayer={onSelectLayer} stats={null} historyRx={[]} historyTx={[]} />],
-  ] as const)('makes each %s layer card a button', (_name, view) => {
+  ] as const)("makes each %s layer card's title a button for the whole card", (_name, view) => {
     const onSelectLayer = vi.fn();
     render(view(onSelectLayer));
-    const card = screen.getByRole('button', { name: 'Open Layer 4: Transport inspector' });
+    const card = screen.getByRole('button', { name: 'Layer 4: Transport' });
     expect(card).toHaveAttribute('type', 'button');
+    // The card's figures stay outside the button, readable on their own.
+    expect(card).toHaveTextContent(/^Layer 4: Transport$/);
     fireEvent.click(card);
     expect(onSelectLayer).toHaveBeenCalledWith(4);
   });

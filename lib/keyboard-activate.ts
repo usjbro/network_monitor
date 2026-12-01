@@ -26,7 +26,10 @@ export function moveRovingFocus(
 ): boolean {
   if (hasModifier(event)) return false;
   const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(itemSelector));
-  const at = items.findIndex((item) => item.contains(event.target as Node));
+  // From the container itself (focused by a click between items), step
+  // from the item holding the Tab stop rather than from before the first.
+  const under = items.findIndex((item) => item.contains(event.target as Node));
+  const at = under >= 0 ? under : items.findIndex((item) => item.tabIndex === 0);
   let next: number;
   if (event.key === keys.prev) next = Math.max(0, at - 1);
   else if (event.key === keys.next) next = Math.min(items.length - 1, at + 1);
