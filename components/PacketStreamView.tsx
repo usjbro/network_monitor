@@ -151,22 +151,32 @@ function HexPane({ packetId, hexDump, fields, activePath, selectedPath, hoveredB
         const inSelectedRange = selected && index >= selected.offset && index < selected.offset + selected.len;
         const highlighted = inSelectedRange || hoveredByte === index;
         const field = byteFields[index];
-        // Pressed exactly when pressing it would deselect: its own field is
-        // the selected one (a selected group highlights more bytes than
-        // this, but pressing one of them selects its own field instead).
-        const control = field
-          ? { role: 'button', tabIndex: index === tabStop ? 0 : -1, 'aria-label': `Byte ${index}: ${byte}, ${field.label}`, 'aria-pressed': field.path === selectedPath }
-          : {};
+        const text = `${byte}${index < bytes.length - 1 ? ' ' : ''}`;
+        const highlightClass = highlighted ? 'bg-emerald-500/40 text-emerald-200 rounded-sm' : '';
+        // A byte no field covers is plain text: pressing it would do nothing.
+        if (!field) {
+          return (
+            <span key={index} data-byte-index={index} className={highlightClass}
+              onMouseEnter={() => onHoverByte(index)} onMouseLeave={() => onHoverByte(null)}
+            >{text}</span>
+          );
+        }
         return (
-          <span key={index} data-byte-index={index} {...control}
+          <span key={index} data-byte-index={index}
+            role="button" tabIndex={index === tabStop ? 0 : -1}
+            aria-label={`Byte ${index}: ${byte}, ${field.label}`}
+            // Pressed exactly when pressing it would deselect: its own field
+            // is the selected one (a selected group highlights more bytes
+            // than this, but pressing one of them selects its own field).
+            aria-pressed={field.path === selectedPath}
             onMouseEnter={() => onHoverByte(index)} onMouseLeave={() => onHoverByte(null)}
             // preventDefault on mousedown stops an incidental native
             // drag-selection from a fast click without blocking the click
             // event itself.
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => selectByte(index)}
-            className={`cursor-pointer ${highlighted ? 'bg-emerald-500/40 text-emerald-200 rounded-sm' : ''}`}
-          >{byte}{index < bytes.length - 1 ? ' ' : ''}</span>
+            className={`cursor-pointer ${highlightClass}`}
+          >{text}</span>
         );
       })}
     </pre>
