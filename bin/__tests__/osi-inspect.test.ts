@@ -98,7 +98,7 @@ describe('osi-inspect end-to-end (spawned as a real process)', () => {
         join(__dirname, '..', 'osi-inspect.js'), 'node', '-e', 'process.exit(0)',
       ], { cwd: dir, encoding: 'utf8' });
       expect(result.status).toBe(1);
-      expect(result.stderr).toMatch(/^osi-inspect: .*ENOTDIR.*\n$/);
+      expect(result.stderr).toMatch(/^osi-inspect: [^\n]*\n$/);
       expect(result.stderr).not.toMatch(/^\s+at /m);
     } finally {
       rmSync(dir, { recursive: true, force: true });

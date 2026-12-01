@@ -35,7 +35,7 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | 1 | KAN-177 cargo fmt + CI check | ✅ #365 | Merged as `05f0299`, now in `.git-blame-ignore-revs`. James dismissed the re-fingerprinted test-only CodeQL alerts #33–#36. |
 | 2 | KAN-182 Dependabot alerts (minimatch, postcss-selector-parser) | ✅ #366 | Removed the unused `@tailwindcss/typography`: it pins `postcss-selector-parser` 6.0.10 exactly (alert #31). Re-adding it brings the alert back; use an `overrides` entry then. | Ask first if a fix means adding or bumping a dependency beyond a patch. |
 | 3 | KAN-290 eight unchecked fetches in `app/page.tsx` | ✅ #367 | Added before KAN-58 (James, 2026-11-30). |
-| 4 | KAN-58 last S9383 finding (`bin/osi-inspect.js` `main()`) | ✅ #368 | After #367, S9383 on main was 1 (this one). Confirm 0 after merge. |
+| 4 | KAN-58 last S9383 finding (`bin/osi-inspect.js` `main()`) | 🔄 #368 | After #367, S9383 on main was 1 (this one). Confirm 0 after merge. |
 | 5 | KAN-281 shared page EventSource test helper | ⏳ | Test-only. |
 | 6 | KAN-45 SonarCloud cleanup | | |
 | 7 | KAN-38 keyboard accessibility (S6848) | | UI: check in a real browser. |

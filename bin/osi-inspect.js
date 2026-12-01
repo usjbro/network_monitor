@@ -209,9 +209,10 @@ if (require.main === module) {
   // KAN-58: an unexpected failure before the child starts (for example, a
   // .data/keylogs directory that can't be created) is one line and exit 1,
   // not an unhandled-rejection stack trace.
+  // exitCode rather than exit(), so the line isn't cut off on a pipe.
   main().catch((err) => {
     process.stderr.write(`osi-inspect: ${err instanceof Error ? err.message : String(err)}\n`);
-    process.exit(1);
+    process.exitCode = 1;
   });
 }
 
