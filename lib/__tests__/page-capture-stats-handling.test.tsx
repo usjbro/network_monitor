@@ -7,10 +7,11 @@
 // confirming it both parses without error (mirrors the traceroute_hop
 // nested-envelope regression in #46 — see page-traceroute-hop-handling.test.tsx)
 // and actually surfaces the degraded-capture banner.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, render } from '@testing-library/react';
 import TerminalApp from '@/app/page';
+import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
 // The banner's text is split across several JSX expressions/conditionals
 // (see app/page.tsx), so it isn't one text node — `screen.getByText` can't
@@ -23,40 +24,8 @@ function bannerText(): string | null {
   return match ? match.textContent : null;
 }
 
-class FakeEventSource {
-  static instances: FakeEventSource[] = [];
-  onmessage: ((event: MessageEvent) => void) | null = null;
-  onerror: (() => void) | null = null;
-  constructor(public url: string) {
-    FakeEventSource.instances.push(this);
-  }
-  close(): void {}
-}
-
 describe('TerminalApp capture_stats stream handling', () => {
-  let originalEventSource: typeof EventSource;
-
-  beforeEach(() => {
-    FakeEventSource.instances = [];
-    originalEventSource = global.EventSource;
-    global.EventSource = FakeEventSource as unknown as typeof EventSource;
-
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    }));
-  });
-
-  afterEach(() => {
-    cleanup();
-    global.EventSource = originalEventSource;
-  });
+  setupPageEventSource();
 
   it('shows no degraded-capture banner before any capture_stats event arrives', () => {
     render(<TerminalApp />);

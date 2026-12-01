@@ -9,47 +9,14 @@
 // nested wire event, closing the gap the issue itself flagged: the unit
 // test for mapTracerouteHopEvent alone can't catch an unwrap bug at the
 // call site.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render } from '@testing-library/react';
+import { render } from '@testing-library/react';
 import TerminalApp from '@/app/page';
-
-class FakeEventSource {
-  static instances: FakeEventSource[] = [];
-  onmessage: ((event: MessageEvent) => void) | null = null;
-  onerror: (() => void) | null = null;
-  constructor(public url: string) {
-    FakeEventSource.instances.push(this);
-  }
-  close(): void {}
-}
+import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
 describe('TerminalApp traceroute_hop stream handling', () => {
-  let originalEventSource: typeof EventSource;
-
-  beforeEach(() => {
-    FakeEventSource.instances = [];
-    originalEventSource = global.EventSource;
-    global.EventSource = FakeEventSource as unknown as typeof EventSource;
-
-    // jsdom doesn't implement matchMedia; InstallModal (rendered as part of
-    // TerminalApp's tree) reads it on mount to detect standalone PWA mode.
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    }));
-  });
-
-  afterEach(() => {
-    cleanup();
-    global.EventSource = originalEventSource;
-  });
+  setupPageEventSource();
 
   it('does not throw/log an error when fed a realistic nested traceroute_hop wire event', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});

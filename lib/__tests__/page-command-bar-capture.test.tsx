@@ -7,10 +7,11 @@
 // between `cmdStr` and the lowercased `parts` lives in that path.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import TerminalApp from '@/app/page';
+import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
 const captureDocuments = [
   ['docs/analysis-guide.md', { type: 'start_capture_file', path: '/tmp/network-monitor-captures/incident.pcapng' }],
@@ -32,16 +33,6 @@ function fencedCaptureCommands(source: string): string[] {
     .flatMap((block) => block[1].split(/\r?\n/))
     .map((line) => line.trim())
     .filter((line) => /^capture\s+/.test(line));
-}
-
-class FakeEventSource {
-  static instances: FakeEventSource[] = [];
-  onmessage: ((event: MessageEvent) => void) | null = null;
-  onerror: (() => void) | null = null;
-  constructor(public url: string) {
-    FakeEventSource.instances.push(this);
-  }
-  close(): void {}
 }
 
 /** Types `cmd` into the command bar and submits it. */
@@ -86,31 +77,15 @@ function packetEvent(id: number): MessageEvent {
 }
 
 describe('command bar: capture / buffer verbs', () => {
-  let originalEventSource: typeof EventSource;
+  setupPageEventSource();
   let originalFetch: typeof fetch;
 
   beforeEach(() => {
-    FakeEventSource.instances = [];
-    originalEventSource = global.EventSource;
-    global.EventSource = FakeEventSource as unknown as typeof EventSource;
     originalFetch = global.fetch;
     global.fetch = vi.fn().mockResolvedValue({ json: async () => ({ ok: true }) }) as unknown as typeof fetch;
-
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    }));
   });
 
   afterEach(() => {
-    cleanup();
-    global.EventSource = originalEventSource;
     global.fetch = originalFetch;
   });
 

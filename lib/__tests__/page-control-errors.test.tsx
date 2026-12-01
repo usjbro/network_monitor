@@ -1,15 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import TerminalApp from '@/app/page';
-
-class FakeEventSource {
-  static instance: FakeEventSource;
-  onmessage: ((event: MessageEvent) => void) | null = null;
-  onerror: (() => void) | null = null;
-  constructor() { FakeEventSource.instance = this; }
-  close(): void {}
-}
+import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
 async function runCommand(command: string): Promise<void> {
   await act(async () => {
@@ -20,7 +13,7 @@ async function runCommand(command: string): Promise<void> {
 }
 
 function showConnection(): void {
-  act(() => FakeEventSource.instance.onmessage!({ data: JSON.stringify({
+  act(() => FakeEventSource.instances[0].onmessage!({ data: JSON.stringify({
     type: 'connection_update',
     connection: {
       id: 'conn-1', protocol: 'HTTPS/TLS', appLayerProtocol: 'HTTPS/TLS', transportProtocol: 'TCP',
@@ -53,14 +46,13 @@ const commands = [
   ['iface en0', '/api/control', { type: 'set_interface', name: 'en0' }, 'Interface switch request failed.'],
 ] as const;
 
+setupPageEventSource();
+
 beforeEach(() => {
-  vi.stubGlobal('EventSource', FakeEventSource);
   vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => success()));
-  window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
 });
 
 afterEach(() => {
-  cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -344,7 +336,7 @@ it('keeps the last trace when a retry fails to start', async () => {
   for (const hop of [
     { targetIp: '93.184.216.34', hopNumber: 1, hopIp: '10.9.8.7', rttMs: 1.5 },
     { targetIp: '93.184.216.34', hopNumber: 2, hopIp: '93.184.216.34', rttMs: 9.5 },
-  ]) act(() => FakeEventSource.instance.onmessage!({ data: JSON.stringify({ type: 'traceroute_hop', hop }) } as MessageEvent));
+  ]) act(() => FakeEventSource.instances[0].onmessage!({ data: JSON.stringify({ type: 'traceroute_hop', hop }) } as MessageEvent));
   expect(screen.getByText('10.9.8.7')).toBeInTheDocument();
   vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 503 } as Response);
   await act(async () => { fireEvent.click(trace); });

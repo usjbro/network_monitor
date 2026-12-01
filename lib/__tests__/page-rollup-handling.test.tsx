@@ -6,9 +6,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import TerminalApp from '@/app/page';
 import type { Conversation, Endpoint, RollupState } from '@/lib/types';
+import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
 // The real view, recording the two tables it was given.
 const seen: { endpoints: RollupState<Endpoint>; conversations: RollupState<Conversation> }[] = [];
@@ -21,16 +22,6 @@ vi.mock('@/components/EndpointsView', async (importOriginal) => {
     },
   };
 });
-
-class FakeEventSource {
-  static instances: FakeEventSource[] = [];
-  onmessage: ((event: MessageEvent) => void) | null = null;
-  onerror: (() => void) | null = null;
-  constructor(public url: string) {
-    FakeEventSource.instances.push(this);
-  }
-  close(): void {}
-}
 
 const TOO_OLD = 'The running capture agent is older than this page. Restart the agent.';
 const UNREADABLE = "This table's data could not be read.";
@@ -72,24 +63,15 @@ const TABLES = [
   },
 ];
 
-let originalEventSource: typeof EventSource;
+setupPageEventSource();
 let errorSpy: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
-  FakeEventSource.instances = [];
-  originalEventSource = global.EventSource;
-  global.EventSource = FakeEventSource as unknown as typeof EventSource;
   errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(),
-    addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
-  }));
 });
 
 afterEach(() => {
-  cleanup();
   errorSpy.mockRestore();
-  global.EventSource = originalEventSource;
 });
 
 // Parsed back from JSON, as the stream delivers it.
