@@ -37,8 +37,8 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | 3 | KAN-290 eight unchecked fetches in `app/page.tsx` | ✅ #367 | Added before KAN-58 (James, 2026-11-30). |
 | 4 | KAN-58 last S9383 finding (`bin/osi-inspect.js` `main()`) | ✅ #368 | S9383 on main confirmed after merge (see KAN-58 comment). |
 | 5 | KAN-281 shared page EventSource test helper | ✅ #369 | Test-only. 11 files, not 10: page-rollup-handling was added after the issue was filed. |
-| 6 | KAN-45 SonarCloud cleanup | 🔄 #370 | Code fixes in #370. James marks the 14 no-code findings in SonarCloud (list in #370). S6848/S6845 belong to KAN-38. |
-| 7 | KAN-38 keyboard accessibility (S6848) | | UI: check in a real browser. |
+| 6 | KAN-45 SonarCloud cleanup | ⏸ #370 | Code fixes merged (`e4d56ad`). Waiting on James to mark the 14 no-code findings in SonarCloud (list in #370); then move KAN-45 to Done. |
+| 7 | KAN-38 keyboard accessibility (S6848) | 🔄 #371 | Checked in a real browser against a live agent. S6845 ×2 (graph panels) go to James to mark Accepted (list in #371). Local Playwright can't run while a real agent holds 127.0.0.1:9990; CI runs it. |
 | 8 | KAN-287 blocking `SyncSender::send` in the relay task | | Settle its listed questions from the code first; ask if the Stop semantics need a choice. |
 
 ### KAN-6 Internet path, ASN and GeoIP (enrichment follow-ups)

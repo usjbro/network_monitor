@@ -209,16 +209,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             return (
               <div
                 key={layer.layer}
-                onClick={() => onSelectLayer(layer.layer)}
                 className={`p-2.5 rounded border ${theme.border} bg-slate-950/60 hover:bg-slate-900/90 transition cursor-pointer group space-y-2 relative overflow-hidden`}
               >
                 {/* Layer row top info */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center space-x-2.5">
                     {/* Layer Badge */}
-                    <div className={`px-2 py-0.5 rounded text-xs font-bold ${layer.badgeBg} ${layer.badgeText}`}>
+                    {/* KAN-38: the badge is the card's button, stretched over
+                        the whole card so a click anywhere opens the layer, while
+                        the card's live figures stay readable outside it. */}
+                    <button
+                      type="button"
+                      onClick={() => onSelectLayer(layer.layer)}
+                      className={`px-2 py-0.5 rounded text-xs font-bold cursor-pointer after:absolute after:inset-0 after:content-[''] ${layer.badgeBg} ${layer.badgeText}`}
+                    >
                       Layer {layer.layer}: {layer.name}
-                    </div>
+                    </button>
 
                     {/* PDU */}
                     <span className="text-[10px] text-slate-400 bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800">

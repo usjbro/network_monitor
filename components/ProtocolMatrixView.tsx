@@ -160,15 +160,21 @@ export const ProtocolMatrixView: React.FC<ProtocolMatrixViewProps> = ({
             <div
               key={layer.layer}
               data-layer-card
-              onClick={() => onSelectLayer(layer.layer)}
               className={`p-3 rounded border ${theme.border} bg-slate-950/80 hover:bg-slate-900 transition cursor-pointer relative group space-y-2`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center space-x-3">
                   {/* Layer Number Pill */}
-                  <span className={`px-2.5 py-1 rounded text-xs font-bold ${layer.badgeBg} ${layer.badgeText}`}>
+                  {/* KAN-38: the pill is the card's button, stretched over the
+                      whole card so a click anywhere opens the layer, while the
+                      card's measured figures stay readable outside it. */}
+                  <button
+                    type="button"
+                    onClick={() => onSelectLayer(layer.layer)}
+                    className={`px-2.5 py-1 rounded text-xs font-bold cursor-pointer after:absolute after:inset-0 after:content-[''] ${layer.badgeBg} ${layer.badgeText}`}
+                  >
                     Layer {layer.layer}: {layer.name}
-                  </span>
+                  </button>
 
                   {/* PDU Type */}
                   <span className="bg-slate-900 border border-slate-700 px-2 py-0.5 rounded text-[10px] text-slate-300 font-bold">

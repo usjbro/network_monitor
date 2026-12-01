@@ -37,8 +37,7 @@ function CopyButton({ label, text }: { label: string; text: string }) {
       type="button"
       aria-label={label}
       title={label}
-      onClick={async (event) => {
-        event.stopPropagation();
+      onClick={async () => {
         if (resetTimer.current !== null) clearTimeout(resetTimer.current);
         try {
           await navigator.clipboard.writeText(text);
@@ -74,28 +73,36 @@ function Row({ node, theme, selectedPath, highlightedPaths, onSelectField, onHov
   return (
     <div>
       <div
-        data-field-path={path}
-        data-highlighted={highlighted ? 'true' : undefined}
-        onClick={() => onSelectField(isSelected ? null : path)}
         onMouseEnter={() => onHoverField(path)}
         onMouseLeave={() => onHoverField(null)}
-        className={`flex items-center space-x-1.5 py-0.5 px-1 rounded cursor-pointer text-[11px] ${highlighted ? theme.highlight : 'hover:bg-slate-800/60'}`}
+        className={`flex items-center space-x-1.5 py-0.5 px-1 rounded text-[11px] ${highlighted ? theme.highlight : 'hover:bg-slate-800/60'}`}
       >
         {hasChildren ? (
           <button
             type="button"
             aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${node.field.label}`}
             aria-expanded={!collapsed}
-            onClick={(event) => { event.stopPropagation(); setCollapsed(!collapsed); }}
+            onClick={() => setCollapsed(!collapsed)}
             className="text-slate-500"
           >
             {collapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
           </button>
         ) : <span className="w-3" />}
-        <span className="text-slate-300">{node.field.label}</span>
-        {value !== null && <span className="text-emerald-400 font-mono">{value}</span>}
-        {annotations?.get(path) && <span className="text-sky-300">({annotations.get(path)})</span>}
-        <span className="flex-1" />
+        {/* KAN-38: selecting is a native button beside the row's expand
+            and copy buttons (a button can't hold buttons), so Tab reaches
+            it and Enter or Space toggles it, as a click does. */}
+        <button
+          type="button"
+          data-field-path={path}
+          data-highlighted={highlighted ? 'true' : undefined}
+          aria-pressed={isSelected}
+          onClick={() => onSelectField(isSelected ? null : path)}
+          className="flex-1 min-w-0 flex items-center space-x-1.5 text-left cursor-pointer"
+        >
+          <span className="text-slate-300">{node.field.label}</span>
+          {value !== null && <span className="text-emerald-400 font-mono">{value}</span>}
+          {annotations?.get(path) && <span className="text-sky-300">({annotations.get(path)})</span>}
+        </button>
         <CopyButton label={`Copy abbreviation for ${node.field.label}`} text={path} />
         {value !== null && <CopyButton label={`Copy value for ${node.field.label}`} text={value} />}
       </div>
