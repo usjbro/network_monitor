@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyEnrichmentEvent, buildEnrichmentEvent, extractDomainRdap, extractIpRdap, extractWhois } from '../enrichment-mapping';
+import { WHOIS_ALLOWLIST } from '../enrichment/whois-client';
 import { NetworkConnection } from '../types';
 
 const VALID_RDAP_IP_NETWORK = {
@@ -161,6 +162,19 @@ describe('extractWhois — only allowlisted org-level field patterns are ever ex
     const result = extractWhois(text, entry);
     expect(result.org).toBe('Example Org');
     expect(JSON.stringify(result)).not.toContain('Jane Doe');
+  });
+
+  // KAN-45 (S8786): `\s*` crossed the line break, so an empty Organisation:
+  // line took the next line, possibly a personal field, as the org.
+  it.each(['\n', '\r\n'])('reads no org from an empty DENIC Organisation: line (%j endings)', (eol) => {
+    const denic = WHOIS_ALLOWLIST.find((e) => e.host === 'whois.denic.de')!;
+    const text = ['Domain: example.de', 'Organisation:', 'Address: 1 Private Street', 'Name: Jane Doe'].join(eol);
+    expect(extractWhois(text, denic).org).toBeUndefined();
+  });
+
+  it('still reads a DENIC Organisation: line that has a value', () => {
+    const denic = WHOIS_ALLOWLIST.find((e) => e.host === 'whois.denic.de')!;
+    expect(extractWhois('Domain: example.de\nOrganisation:\t Example GmbH\nAddress: x', denic).org).toBe('Example GmbH');
   });
 
   it('never throws on malformed/adversarial WHOIS text', () => {

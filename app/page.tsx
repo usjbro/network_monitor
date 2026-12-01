@@ -885,7 +885,7 @@ export default function TerminalApp() {
     if (mainCmd === 'dash' || mainCmd === 'dashboard') {
       setActiveTab('dashboard');
     } else if (mainCmd === 'layer' && arg1) {
-      const num = parseInt(arg1, 10) as OSILayerNumber;
+      const num = Number.parseInt(arg1, 10) as OSILayerNumber;
       if (num >= 1 && num <= 7) {
         setSelectedLayerNum(num);
         setActiveTab('layer');
@@ -958,7 +958,7 @@ export default function TerminalApp() {
     } else if (mainCmd === 'snaplen' && arg1 === 'full') {
       sendSnaplen(65535);
     } else if (mainCmd === 'snaplen' && arg1) {
-      const bytes = parseInt(arg1, 10);
+      const bytes = Number.parseInt(arg1, 10);
       if (Number.isInteger(bytes) && bytes > 0) sendSnaplen(bytes);
     } else if (mainCmd === 'iface' && arg1 === 'list') {
       sendListInterfaces();
@@ -1005,7 +1005,7 @@ export default function TerminalApp() {
       // Purely client-side: re-caps what this tab keeps, no agent
       // round-trip. A non-positive or unparseable count is ignored rather
       // than clamped, matching `snaplen <n>`'s own validation posture.
-      const n = parseInt(parts[2], 10);
+      const n = Number.parseInt(parts[2], 10);
       if (Number.isInteger(n) && n > 0) {
         // Each branch also truncates what's already held. Without this, a
         // LOWERED limit would only take effect on the next event of that
