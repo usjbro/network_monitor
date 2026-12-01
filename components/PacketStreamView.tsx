@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Code,
   Download,
@@ -99,11 +99,9 @@ function HexPane({ packetId, hexDump, fields, activePath, selectedPath, hoveredB
   // The payload dump is capped by the agent at 64 bytes; rendering only
   // available bytes naturally clips a field whose range continues beyond it.
   const bytes = hexDump.trim() ? hexDump.trim().split(/\s+/) : [];
-  // Each byte's field, worked out once per packet rather than per render.
-  const byteFields = useMemo(
-    () => Array.from({ length: bytes.length }, (_, index) => mostSpecificFieldAtOffset(fields, index)),
-    [fields, bytes.length],
-  );
+  // Each byte's field, for its name and its button role (at most a few
+  // hundred bytes against a few dozen fields, so cheap enough per render).
+  const byteFields = bytes.map((_, index) => mostSpecificFieldAtOffset(fields, index));
   // Bytes -> field (JAM-11): a byte resolves to one deterministic field even
   // when siblings share it (see mostSpecificFieldAtOffset), and selecting
   // it again toggles it off, as in the field tree. A byte no field covers
@@ -115,9 +113,11 @@ function HexPane({ packetId, hexDump, fields, activePath, selectedPath, hoveredB
     onSelectField(field.path === selectedPath ? null : field.path);
   };
   // KAN-38: one Tab stop per pane: the selected field's first byte (never
-  // the hovered one), else the byte last focused, else the first byte.
-  // Left/Right/Home/End move between bytes; Enter or Space selects. The
-  // focused byte starts afresh for each packet.
+  // the hovered one), else the byte last focused, else the first byte a
+  // field covers. Only covered bytes are buttons; a byte no field covers
+  // does nothing when pressed, so it isn't one. Left/Right/Home/End move
+  // between buttons; Enter or Space selects. The focused byte starts afresh
+  // for each packet.
   const [focusedByte, setFocusedByte] = useState<number | null>(null);
   const [focusPacket, setFocusPacket] = useState(packetId);
   if (packetId !== focusPacket) {
@@ -126,13 +126,13 @@ function HexPane({ packetId, hexDump, fields, activePath, selectedPath, hoveredB
   }
   const selectedField = fields.find((field) => field.path === selectedPath);
   const tabStop = selectedField && selectedField.offset < bytes.length ? selectedField.offset
-    : focusedByte !== null && focusedByte < bytes.length ? focusedByte : 0;
+    : focusedByte !== null && focusedByte < bytes.length ? focusedByte : byteFields.findIndex(Boolean);
   const byteOf = (event: React.SyntheticEvent) => {
     const index = itemData(event, '[data-byte-index]', 'byteIndex');
     return index === undefined ? null : Number(index);
   };
   const onKeyDown = (event: React.KeyboardEvent<HTMLPreElement>) => {
-    if (moveRovingFocus(event, '[data-byte-index]', { prev: 'ArrowLeft', next: 'ArrowRight' })) return;
+    if (moveRovingFocus(event, '[data-byte-index][role="button"]', { prev: 'ArrowLeft', next: 'ArrowRight' })) return;
     const index = byteOf(event);
     if (index !== null && isActivationKey(event)) {
       event.preventDefault();
@@ -151,12 +151,14 @@ function HexPane({ packetId, hexDump, fields, activePath, selectedPath, hoveredB
         const inSelectedRange = selected && index >= selected.offset && index < selected.offset + selected.len;
         const highlighted = inSelectedRange || hoveredByte === index;
         const field = byteFields[index];
-        const inSelectedField = !!selectedField && index >= selectedField.offset && index < selectedField.offset + selectedField.len;
+        // Pressed exactly when pressing it would deselect: its own field is
+        // the selected one (a selected group highlights more bytes than
+        // this, but pressing one of them selects its own field instead).
+        const control = field
+          ? { role: 'button', tabIndex: index === tabStop ? 0 : -1, 'aria-label': `Byte ${index}: ${byte}, ${field.label}`, 'aria-pressed': field.path === selectedPath }
+          : {};
         return (
-          <span key={index} data-byte-index={index}
-            role="button" tabIndex={index === tabStop ? 0 : -1}
-            aria-label={`Byte ${index}: ${byte}${field ? `, ${field.label}` : ''}`}
-            aria-pressed={field ? inSelectedField : undefined}
+          <span key={index} data-byte-index={index} {...control}
             onMouseEnter={() => onHoverByte(index)} onMouseLeave={() => onHoverByte(null)}
             // preventDefault on mousedown stops an incidental native
             // drag-selection from a fast click without blocking the click
@@ -326,6 +328,7 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
   // and focusing a row, by arrow key or otherwise, selects it.
   const packetListRef = useRef<HTMLDivElement>(null);
   const focusedRowId = useRef<string | null>(null);
+  const restoringFocus = useRef(false);
   const selectRowOf = (event: React.SyntheticEvent) => {
     const id = itemData(event, '[data-packet-row]', 'packetId');
     const pkt = id === undefined ? undefined : displayedPackets.find((p) => p.id === id);
@@ -351,12 +354,17 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
     if (id === null || !list || document.activeElement !== document.body) return;
     if (Array.from(list.querySelectorAll<HTMLElement>('[data-packet-row]')).some((row) => row.dataset.packetId === id)) return;
     focusedRowId.current = null;
+    // Only focus moves back: the Tab stop may be the fallback first row
+    // (the selected packet is still buffered but filtered out), and making
+    // that a real selection would lose the user's choice and field picks.
+    restoringFocus.current = true;
     (list.querySelector<HTMLElement>('[tabindex="0"]') ?? list).focus({ preventScroll: true });
+    restoringFocus.current = false;
   };
   useEffect(restorePacketListFocus);
   const onPacketListFocus = (event: React.FocusEvent<HTMLDivElement>) => {
     focusedRowId.current = itemData(event, '[data-packet-row]', 'packetId') ?? null;
-    selectRowOf(event);
+    if (!restoringFocus.current) selectRowOf(event);
   };
   const onPacketListBlur = (event: React.FocusEvent<HTMLDivElement>) => {
     const row = event.target;

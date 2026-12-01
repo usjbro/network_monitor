@@ -77,6 +77,20 @@ describe('packet list', () => {
     outside.remove();
   });
 
+  it('restores focus to a fallback row without making it the selection', () => {
+    render(<PacketStreamView packets={[packet, nextPacket]} theme={THEMES.matrix} onClearPackets={() => {}} />);
+    const second = rows().find((r) => r.dataset.packetId === 'pkt-2')!;
+    act(() => second.focus());
+    const filter = screen.getByPlaceholderText(/Filter live pcap stream/i);
+    // Filtering out the focused, selected row leaves pkt-1 as the fallback
+    // Tab stop; focus goes there, but the selection must stay pkt-2.
+    fireEvent.change(filter, { target: { value: 'TCP packet' } });
+    expect(rows().map((r) => r.dataset.packetId)).toEqual(['pkt-1']);
+    expect(rows()[0]).toHaveFocus();
+    fireEvent.change(filter, { target: { value: '' } });
+    expect(rows().find((r) => r.dataset.packetId === 'pkt-2')).toHaveAttribute('aria-selected', 'true');
+  });
+
   it('moves focus back into the list when the focused row is removed', () => {
     const { rerender } = render(<PacketStreamView packets={[packet, nextPacket]} theme={THEMES.matrix} onClearPackets={() => {}} />);
     const doomed = rows().find((r) => r.dataset.packetId === 'pkt-2')!;
@@ -126,11 +140,29 @@ describe('hex dump', () => {
     expect(pane.querySelector('[tabindex="0"]')).toHaveAttribute('data-byte-index', '6');
   });
 
-  it('marks every byte of a selected group as pressed, matching the highlight', () => {
+  it('marks a byte pressed only when pressing it would deselect its field', () => {
     render(<PacketStreamView packets={[packet]} theme={THEMES.matrix} onClearPackets={() => {}} />);
     fireEvent.click(document.querySelector('[data-field-path="eth"]')!);
+    const byte7 = screen.getByTestId('header-hex-dump').querySelector<HTMLElement>('[data-byte-index="7"]')!;
+    // The group highlights byte 7, but pressing it selects Source MAC.
+    expect(byte7).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.keyDown(byte7, { key: 'Enter' });
+    expect(byte7).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.keyDown(byte7, { key: 'Enter' });
+    expect(byte7).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('makes only bytes a field covers into buttons, and starts the Tab stop on the first', () => {
+    const partial = { ...packet, fields: packet.fields.filter((f) => f.path !== 'eth' && f.path !== 'eth.dst') };
+    render(<PacketStreamView packets={[partial]} theme={THEMES.matrix} onClearPackets={() => {}} />);
     const pane = screen.getByTestId('header-hex-dump');
-    expect(pane.querySelectorAll('[aria-pressed="true"]')).toHaveLength(14);
+    expect(pane.querySelector('[data-byte-index="0"]')).not.toHaveAttribute('role');
+    expect(pane.querySelectorAll('[role="button"]')).toHaveLength(6);
+    const stop = pane.querySelector<HTMLElement>('[tabindex="0"]')!;
+    expect(stop).toHaveAttribute('data-byte-index', '6');
+    act(() => stop.focus());
+    fireEvent.keyDown(stop, { key: 'End' });
+    expect(pane.querySelector('[data-byte-index="11"]')).toHaveFocus();
   });
 
   it('keeps a focused byte in place when the packet changes', () => {
