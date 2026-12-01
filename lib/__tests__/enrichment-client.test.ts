@@ -551,14 +551,17 @@ describe('EnrichmentClient', () => {
       if (url.includes('data.iana.org')) ianaCalls += 1;
       return (base as unknown as (u: string) => Promise<Response>)(url);
     }) as unknown as typeof fetch;
-    const client = new TrackedClient({ dataDir: dir, fetchImpl, reverseDnsFn: NO_PTR });
-    client.enable();
-    const result = new Promise((resolve) => client.once('result', resolve));
-    client.requestLookup('conn-1', '93.184.216.34');
-    expect(((await result) as { enrichment: { org?: string } }).enrichment.org).toBe('EXAMPLE-ORG');
-    expect(ianaCalls).toBe(1);
-    expect(error).toHaveBeenCalledWith('[enrichment] ignored the wrong-shaped RDAP bootstrap cache file');
-    error.mockRestore();
+    try {
+      const client = new TrackedClient({ dataDir: dir, fetchImpl, reverseDnsFn: NO_PTR });
+      client.enable();
+      const result = new Promise((resolve) => client.once('result', resolve));
+      client.requestLookup('conn-1', '93.184.216.34');
+      expect(((await result) as { enrichment: { org?: string } }).enrichment.org).toBe('EXAMPLE-ORG');
+      expect(ianaCalls).toBe(1);
+      expect(error).toHaveBeenCalledWith('[enrichment] ignored an unusable RDAP bootstrap cache file');
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it('is idle only once a started lookup and its cache write are done', async () => {
