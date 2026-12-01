@@ -37,8 +37,7 @@ function CopyButton({ label, text }: { label: string; text: string }) {
       type="button"
       aria-label={label}
       title={label}
-      onClick={async (event) => {
-        event.stopPropagation();
+      onClick={async () => {
         if (resetTimer.current !== null) clearTimeout(resetTimer.current);
         try {
           await navigator.clipboard.writeText(text);
@@ -74,6 +73,8 @@ function Row({ node, theme, selectedPath, highlightedPaths, onSelectField, onHov
   return (
     <div>
       <div
+        onMouseEnter={() => onHoverField(path)}
+        onMouseLeave={() => onHoverField(null)}
         className={`flex items-center space-x-1.5 py-0.5 px-1 rounded text-[11px] ${highlighted ? theme.highlight : 'hover:bg-slate-800/60'}`}
       >
         {hasChildren ? (
@@ -81,7 +82,7 @@ function Row({ node, theme, selectedPath, highlightedPaths, onSelectField, onHov
             type="button"
             aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${node.field.label}`}
             aria-expanded={!collapsed}
-            onClick={(event) => { event.stopPropagation(); setCollapsed(!collapsed); }}
+            onClick={() => setCollapsed(!collapsed)}
             className="text-slate-500"
           >
             {collapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
@@ -96,8 +97,6 @@ function Row({ node, theme, selectedPath, highlightedPaths, onSelectField, onHov
           data-highlighted={highlighted ? 'true' : undefined}
           aria-pressed={isSelected}
           onClick={() => onSelectField(isSelected ? null : path)}
-          onMouseEnter={() => onHoverField(path)}
-          onMouseLeave={() => onHoverField(null)}
           className="flex-1 min-w-0 flex items-center space-x-1.5 text-left cursor-pointer"
         >
           <span className="text-slate-300">{node.field.label}</span>

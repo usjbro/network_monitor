@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from 'react';
+import type { KeyboardEvent, SyntheticEvent } from 'react';
 
 // Keyboard helpers for the composite widgets that can't be native buttons
 // (KAN-38): the packet list and the hex dump. Each container takes one
@@ -39,6 +39,6 @@ export function moveRovingFocus(
 }
 
 /** The `data-*` value of the item under `event.target`, if any. */
-export function itemData(event: KeyboardEvent | React.FocusEvent, itemSelector: string, key: string): string | undefined {
+export function itemData(event: SyntheticEvent, itemSelector: string, key: string): string | undefined {
   return (event.target as HTMLElement).closest<HTMLElement>(itemSelector)?.dataset[key];
 }

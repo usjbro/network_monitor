@@ -209,6 +209,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             return (
               <button
                 type="button"
+                // KAN-38: a short name; otherwise a screen reader reads the whole
+                // card, live speeds included, as the button's name.
+                aria-label={`Open Layer ${layer.layer}: ${layer.name} inspector`}
                 key={layer.layer}
                 onClick={() => onSelectLayer(layer.layer)}
                 className={`block w-full text-left p-2.5 rounded border ${theme.border} bg-slate-950/60 hover:bg-slate-900/90 transition cursor-pointer group space-y-2 relative overflow-hidden`}

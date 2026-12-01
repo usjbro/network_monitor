@@ -159,6 +159,9 @@ export const ProtocolMatrixView: React.FC<ProtocolMatrixViewProps> = ({
           return (
             <button
               type="button"
+              // KAN-38: a short name; otherwise a screen reader reads the whole
+              // card, live speeds included, as the button's name.
+              aria-label={`Open Layer ${layer.layer}: ${layer.name} inspector`}
               key={layer.layer}
               data-layer-card
               onClick={() => onSelectLayer(layer.layer)}
