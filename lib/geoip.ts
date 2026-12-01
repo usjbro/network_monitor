@@ -86,6 +86,12 @@ export class GeoIpClient extends EventEmitter {
     await this.cache.clear();
   }
 
+  /** Resolves once every cache write started so far has finished (KAN-356:
+   *  tests wait on it before removing the cache's folder). */
+  idle(): Promise<void> {
+    return this.cache.drained();
+  }
+
   async lookup(ip: string): Promise<void> {
     if (this.mode === 'off' || isPrivateOrReserved(ip)) {
       return;
