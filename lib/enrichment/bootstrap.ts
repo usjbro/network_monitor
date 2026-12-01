@@ -1,6 +1,6 @@
 // lib/enrichment/bootstrap.ts
 import { cidrContains } from './scope-filter';
-import { readJsonIfExists } from './cache';
+import { hasOnlyFields, readJsonIfExists } from './cache';
 import { atomicWriteJson } from './fs-util';
 
 export interface BootstrapService {
@@ -21,6 +21,63 @@ const KNOWN_RIR_HOSTS = new Set([
   'rdap.afrinic.net',
 ]);
 
+function isAllowedUrl(url: unknown, hosts: ReadonlySet<string>): url is string {
+  if (typeof url !== 'string' || !url.startsWith('https://')) return false;
+  try {
+    return hosts.has(new URL(url).host);
+  } catch {
+    return false;
+  }
+}
+
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+// KAN-324: the cache file is checked before it's trusted, as cache.json is
+// (KAN-322). A file of the wrong shape, or one naming a host the parser
+// would have dropped, is a cache miss: it's refetched and rewritten, and
+// the log line names none of its contents.
+function readBootstrapCache<S>(
+  cachePath: string,
+  ttlMs: number,
+  isService: (value: unknown) => value is S,
+): S[] | undefined {
+  const cached = readJsonIfExists<unknown>(cachePath);
+  if (cached === undefined) return undefined;
+  const file = cached as { fetchedAt?: unknown; services?: unknown };
+  const now = Date.now();
+  const wellFormed =
+    typeof cached === 'object' &&
+    cached !== null &&
+    !Array.isArray(cached) &&
+    hasOnlyFields(cached, ['fetchedAt', 'services']) &&
+    typeof file.fetchedAt === 'number' &&
+    Number.isFinite(file.fetchedAt) &&
+    file.fetchedAt <= now &&
+    Array.isArray(file.services) &&
+    file.services.every(isService);
+  if (!wellFormed) {
+    console.error('[enrichment] ignored the wrong-shaped RDAP bootstrap cache file');
+    return undefined;
+  }
+  return now - (file.fetchedAt as number) < ttlMs ? (file.services as S[]) : undefined;
+}
+
+function isServiceRecord(value: unknown, list: string, hosts: ReadonlySet<string>): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const service = value as Record<string, unknown>;
+  return hasOnlyFields(service, [list, 'url']) && isStringList(service[list]) && isAllowedUrl(service.url, hosts);
+}
+
+function isIpService(value: unknown): value is BootstrapService {
+  return isServiceRecord(value, 'prefixes', KNOWN_RIR_HOSTS);
+}
+
+function isDomainService(value: unknown): value is DomainBootstrapService {
+  return isServiceRecord(value, 'tlds', KNOWN_DOMAIN_REGISTRY_HOSTS);
+}
+
 export function parseIpBootstrap(json: unknown): BootstrapService[] {
   const obj = json as { services?: unknown } | null;
   if (!obj || !Array.isArray(obj.services)) return [];
@@ -30,14 +87,7 @@ export function parseIpBootstrap(json: unknown): BootstrapService[] {
     const [prefixes, urls] = entry;
     if (!Array.isArray(prefixes) || !Array.isArray(urls)) continue;
     const url = urls.find((u: unknown): u is string => typeof u === 'string' && u.startsWith('https://'));
-    if (!url) continue;
-    let host: string;
-    try {
-      host = new URL(url).host;
-    } catch {
-      continue;
-    }
-    if (!KNOWN_RIR_HOSTS.has(host)) continue;
+    if (!url || !isAllowedUrl(url, KNOWN_RIR_HOSTS)) continue;
     out.push({ prefixes: prefixes.filter((p: unknown): p is string => typeof p === 'string'), url });
   }
   return out;
@@ -116,10 +166,8 @@ export async function loadIpBootstrap(
   fetchImpl: typeof fetch,
   ttlMs: number = 30 * 24 * 60 * 60 * 1000,
 ): Promise<BootstrapService[]> {
-  const cached = readJsonIfExists<BootstrapCacheFile>(cachePath);
-  if (cached && Date.now() - cached.fetchedAt < ttlMs) {
-    return cached.services;
-  }
+  const cached = readBootstrapCache(cachePath, ttlMs, isIpService);
+  if (cached) return cached;
 
   const json = await fetchBootstrapJson(IANA_IPV4_BOOTSTRAP_URL, fetchImpl);
   const services = parseIpBootstrap(json);
@@ -153,14 +201,7 @@ export function parseDomainBootstrap(json: unknown): DomainBootstrapService[] {
     const [tlds, urls] = entry;
     if (!Array.isArray(tlds) || !Array.isArray(urls)) continue;
     const url = urls.find((u: unknown): u is string => typeof u === 'string' && u.startsWith('https://'));
-    if (!url) continue;
-    let host: string;
-    try {
-      host = new URL(url).host;
-    } catch {
-      continue;
-    }
-    if (!KNOWN_DOMAIN_REGISTRY_HOSTS.has(host)) continue;
+    if (!url || !isAllowedUrl(url, KNOWN_DOMAIN_REGISTRY_HOSTS)) continue;
     out.push({ tlds: tlds.filter((t: unknown): t is string => typeof t === 'string').map((t) => t.toLowerCase()), url });
   }
   return out;
@@ -186,10 +227,8 @@ export async function loadDomainBootstrap(
   fetchImpl: typeof fetch,
   ttlMs: number = 30 * 24 * 60 * 60 * 1000,
 ): Promise<DomainBootstrapService[]> {
-  const cached = readJsonIfExists<DomainBootstrapCacheFile>(cachePath);
-  if (cached && Date.now() - cached.fetchedAt < ttlMs) {
-    return cached.services;
-  }
+  const cached = readBootstrapCache(cachePath, ttlMs, isDomainService);
+  if (cached) return cached;
 
   const json = await fetchBootstrapJson(IANA_DNS_BOOTSTRAP_URL, fetchImpl);
   const services = parseDomainBootstrap(json);
