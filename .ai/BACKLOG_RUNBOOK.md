@@ -39,13 +39,13 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | 5 | KAN-281 shared page EventSource test helper | ✅ #369 | Test-only. 11 files, not 10: page-rollup-handling was added after the issue was filed. |
 | 6 | KAN-45 SonarCloud cleanup | ⏸ #370 | Code fixes merged (`e4d56ad`). Waiting on James to mark the 14 no-code findings in SonarCloud (list in #370); then move KAN-45 to Done. |
 | 7 | KAN-38 keyboard accessibility (S6848) | ✅ #371 | Merged `cd60323`; S6848 is 0 on main. S6845 ×2 (graph panels) wait for James to mark Accepted (list in #371). #372 fixed the cross-spawn npm advisory that had broken CI. |
-| 8 | KAN-287 blocking `SyncSender::send` in the relay task | 🔄 #373 | Design approved by James in chat (2026-12-01): Stop is never dropped and keeps packets queued before it; Start answers "busy" on a full queue. |
+| 8 | KAN-287 blocking `SyncSender::send` in the relay task | ✅ #373 | Merged `9524a71`. Stop is never dropped and only one is in flight; Start answers "busy" on a full queue. CI's newer toolchain deprecates `fetch_update` (warnings are errors). |
 
 ### KAN-6 Internet path, ASN and GeoIP (enrichment follow-ups)
 
 | # | Issue | Status | Notes |
 |---|---|---|---|
-| 9 | KAN-356 geoip.test.ts temp files | | Test-only. |
+| 9 | KAN-356 geoip.test.ts temp files | 🔄 #374 | Test-only. Locally on macOS, `follow-replay-audit.test.ts` fails 5 tests on main too (`/var` → `/private/var` symlink trips its realpath check); CI on Linux is unaffected. |
 | 10 | KAN-337 reverse-DNS timer never cleared | | |
 | 11 | KAN-324 wrong-shaped bootstrap cache file | | Same pattern as KAN-322. |
 | 12 | KAN-323 `enrich clear` leaves results on screen | | UI: check in a real browser. |
