@@ -1,8 +1,8 @@
 // Shared harness for tests that render the whole page (app/page.tsx) and
-// drive it through a fake SSE feed and a fake fetch: KAN-129's TCP graphs
-// and KAN-130's flow ladder.
-import { act } from '@testing-library/react';
-import { vi } from 'vitest';
+// drive it through a fake SSE feed and a fake fetch: KAN-129's TCP graphs,
+// KAN-130's flow ladder and (KAN-281) the page-*.test.tsx stream tests.
+import { act, cleanup } from '@testing-library/react';
+import { afterEach, beforeEach, vi } from 'vitest';
 
 export class FakeEventSource {
   static instances: FakeEventSource[] = [];
@@ -10,6 +10,40 @@ export class FakeEventSource {
   onerror: (() => void) | null = null;
   constructor(public url: string) { FakeEventSource.instances.push(this); }
   close(): void {}
+}
+
+/**
+ * Installs the fake EventSource (with an empty `instances` list) and a
+ * matchMedia stub: jsdom has no matchMedia, and InstallModal (part of the
+ * page) reads it on mount. Returns a function that puts both back.
+ */
+function installEventSource(): () => void {
+  FakeEventSource.instances = [];
+  const originalEventSource = global.EventSource;
+  const originalMatchMedia = window.matchMedia;
+  global.EventSource = FakeEventSource as unknown as typeof EventSource;
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(),
+    addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
+  }));
+  return () => {
+    global.EventSource = originalEventSource;
+    window.matchMedia = originalMatchMedia;
+  };
+}
+
+/**
+ * Registers a beforeEach that installs the fake EventSource and matchMedia
+ * stub, and an afterEach that unmounts the page and restores EventSource.
+ * Call it at the top of a describe block, or at file level.
+ */
+export function setupPageEventSource(): void {
+  let restore: () => void = () => {};
+  beforeEach(() => { restore = installEventSource(); });
+  afterEach(() => {
+    cleanup();
+    restore();
+  });
 }
 
 /** Delivers one SSE event to the page. */
@@ -48,11 +82,9 @@ type FakeResponse = { ok: boolean; status: number; json: () => Promise<unknown> 
  * Call `restore` after each test.
  */
 export function installPageEnv(onSamples: (body: SamplesRequest) => FakeResponse) {
-  FakeEventSource.instances = [];
   const calls: SamplesRequest[] = [];
-  const originalEventSource = global.EventSource;
+  const restoreEventSource = installEventSource();
   const originalFetch = global.fetch;
-  global.EventSource = FakeEventSource as unknown as typeof EventSource;
   global.fetch = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/tcp-samples') {
       const body = JSON.parse(String(init?.body)) as SamplesRequest;
@@ -61,14 +93,10 @@ export function installPageEnv(onSamples: (body: SamplesRequest) => FakeResponse
     }
     return { ok: true, status: 200, json: async () => ({ ok: true }) };
   }) as unknown as typeof fetch;
-  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(),
-    addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
-  }));
   return {
     calls,
     restore() {
-      global.EventSource = originalEventSource;
+      restoreEventSource();
       global.fetch = originalFetch;
     },
   };

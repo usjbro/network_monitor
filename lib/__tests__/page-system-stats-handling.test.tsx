@@ -5,20 +5,11 @@
 // This exercises app/page.tsx's actual onmessage handler against a
 // realistic system_stats wire event end to end, confirming it parses
 // without error and the real hostname reaches the rendered header.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import TerminalApp from '@/app/page';
-
-class FakeEventSource {
-  static instances: FakeEventSource[] = [];
-  onmessage: ((event: MessageEvent) => void) | null = null;
-  onerror: (() => void) | null = null;
-  constructor(public url: string) {
-    FakeEventSource.instances.push(this);
-  }
-  close(): void {}
-}
+import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
 function sendStats(source: FakeEventSource, rxTotalMbps: number, txTotalMbps: number) {
   source.onmessage!({ data: JSON.stringify({
@@ -31,29 +22,7 @@ function sendStats(source: FakeEventSource, rxTotalMbps: number, txTotalMbps: nu
 }
 
 describe('TerminalApp system_stats stream handling', () => {
-  let originalEventSource: typeof EventSource;
-
-  beforeEach(() => {
-    FakeEventSource.instances = [];
-    originalEventSource = global.EventSource;
-    global.EventSource = FakeEventSource as unknown as typeof EventSource;
-
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    }));
-  });
-
-  afterEach(() => {
-    cleanup();
-    global.EventSource = originalEventSource;
-  });
+  setupPageEventSource();
 
   it('renders both consecutive system_stats ticks as RX/TX bandwidth bars', () => {
     const { container } = render(<TerminalApp />);

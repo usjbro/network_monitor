@@ -1,16 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import TerminalApp from '@/app/page';
-
-class FakeEventSource {
-  static instances: FakeEventSource[] = [];
-  onmessage: ((event: MessageEvent) => void) | null = null;
-  onerror: (() => void) | null = null;
-  constructor(public url: string) { FakeEventSource.instances.push(this); }
-  close(): void {}
-}
+import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
 function runCommand(command: string): void {
   const input = screen.getByPlaceholderText(/Type CLI command/i);
@@ -55,26 +48,19 @@ function controlBodies(): Array<Record<string, unknown>> {
 }
 
 describe('command bar: display filter and BPF capture filter', () => {
-  let originalEventSource: typeof EventSource;
   let originalFetch: typeof fetch;
 
   beforeEach(() => {
-    FakeEventSource.instances = [];
-    originalEventSource = global.EventSource;
-    global.EventSource = FakeEventSource as unknown as typeof EventSource;
     originalFetch = global.fetch;
     global.fetch = vi.fn().mockResolvedValue({ json: async () => ({ ok: true }) }) as unknown as typeof fetch;
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(),
-      addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
-    }));
   });
 
   afterEach(() => {
-    cleanup();
-    global.EventSource = originalEventSource;
     global.fetch = originalFetch;
   });
+
+  // After this file's own hooks, so its teardown runs after the page unmounts.
+  setupPageEventSource();
 
   it('filters buffered packet rows locally and shows the active expression in both views', () => {
     render(<TerminalApp />);

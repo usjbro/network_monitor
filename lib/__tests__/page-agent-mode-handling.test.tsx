@@ -3,12 +3,13 @@
 // Regression coverage for epic #55/JAM-133's UI honesty requirement: "the
 // UI must say 'replaying <file>' rather than implying live capture." This
 // exercises app/page.tsx's actual onmessage handler against realistic
-// connection_status/agent_status wire events end to end, mirroring
-// page-capture-stats-handling.test.tsx's own FakeEventSource pattern.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// connection_status/agent_status wire events end to end, through the shared
+// FakeEventSource in helpers/page-harness.ts.
+import { describe, expect, it } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, render } from '@testing-library/react';
 import TerminalApp from '@/app/page';
+import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
 // The banner's text is split across several JSX expressions/conditionals
 // (see app/page.tsx), so it isn't one text node — `screen.getByText` can't
@@ -19,16 +20,6 @@ function bannerTextContaining(phrase: string): string | null {
   return match ? match.textContent : null;
 }
 
-class FakeEventSource {
-  static instances: FakeEventSource[] = [];
-  onmessage: ((event: MessageEvent) => void) | null = null;
-  onerror: (() => void) | null = null;
-  constructor(public url: string) {
-    FakeEventSource.instances.push(this);
-  }
-  close(): void {}
-}
-
 function send(source: FakeEventSource, data: unknown): void {
   act(() => {
     source.onmessage!({ data: JSON.stringify(data) } as MessageEvent);
@@ -36,29 +27,7 @@ function send(source: FakeEventSource, data: unknown): void {
 }
 
 describe('TerminalApp agent mode banner', () => {
-  let originalEventSource: typeof EventSource;
-
-  beforeEach(() => {
-    FakeEventSource.instances = [];
-    originalEventSource = global.EventSource;
-    global.EventSource = FakeEventSource as unknown as typeof EventSource;
-
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    }));
-  });
-
-  afterEach(() => {
-    cleanup();
-    global.EventSource = originalEventSource;
-  });
+  setupPageEventSource();
 
   it('shows the disconnected banner when connection_status reports disconnected, regardless of last-known mode', () => {
     render(<TerminalApp />);
