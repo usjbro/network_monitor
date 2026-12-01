@@ -22,11 +22,11 @@ export const WHOIS_ALLOWLIST: WhoisAllowlistEntry[] = [
   {
     matches: (target) => target.endsWith('.de'),
     host: 'whois.denic.de',
-    // `[ \t]*(.*)`, not `\s*(.+)`: the first Organisation: line always
-    // matches, even when empty, so neither the next line (possibly a
-    // personal field) nor a later contact's Organisation: is read as the
-    // org (KAN-45, S8786). extractWhois drops an empty value.
-    fieldPatterns: { org: /^Organisation:[ \t]*(.*)$/m },
+    // `(.*)`, not `\s*(.+)`: the first Organisation: line always matches,
+    // even when empty, so neither the next line (possibly a personal field)
+    // nor a later contact's Organisation: is read as the org (KAN-45,
+    // S8786). extractWhois trims the value and drops an empty one.
+    fieldPatterns: { org: /^Organisation:(.*)$/m },
   },
 ];
 
