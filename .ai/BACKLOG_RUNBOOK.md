@@ -36,8 +36,8 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | 2 | KAN-182 Dependabot alerts (minimatch, postcss-selector-parser) | ✅ #366 | Removed the unused `@tailwindcss/typography`: it pins `postcss-selector-parser` 6.0.10 exactly (alert #31). Re-adding it brings the alert back; use an `overrides` entry then. | Ask first if a fix means adding or bumping a dependency beyond a patch. |
 | 3 | KAN-290 eight unchecked fetches in `app/page.tsx` | ✅ #367 | Added before KAN-58 (James, 2026-11-30). |
 | 4 | KAN-58 last S9383 finding (`bin/osi-inspect.js` `main()`) | ✅ #368 | S9383 on main confirmed after merge (see KAN-58 comment). |
-| 5 | KAN-281 shared page EventSource test helper | 🔄 #369 | Test-only. 11 files, not 10: page-rollup-handling was added after the issue was filed. |
-| 6 | KAN-45 SonarCloud cleanup | | |
+| 5 | KAN-281 shared page EventSource test helper | ✅ #369 | Test-only. 11 files, not 10: page-rollup-handling was added after the issue was filed. |
+| 6 | KAN-45 SonarCloud cleanup | 🔄 #370 | Code fixes in #370. James marks the 14 no-code findings in SonarCloud (list in #370). S6848/S6845 belong to KAN-38. |
 | 7 | KAN-38 keyboard accessibility (S6848) | | UI: check in a real browser. |
 | 8 | KAN-287 blocking `SyncSender::send` in the relay task | | Settle its listed questions from the code first; ask if the Stop semantics need a choice. |
 
