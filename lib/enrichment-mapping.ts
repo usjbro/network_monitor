@@ -91,9 +91,10 @@ export function extractWhois(text: string, entry: WhoisAllowlistEntry): { org?: 
     const result: { org?: string; registrant?: string } = {};
     for (const [key, pattern] of Object.entries(entry.fieldPatterns)) {
       if (key !== 'org' && key !== 'registrant') continue;
-      const match = text.match(pattern);
-      if (match?.[1]) {
-        const value = match[1].trim().slice(0, 500); // guard against pathologically long matches
+      // Trimmed before the check, so a blank or whitespace-only field is
+      // left unset rather than stored as ''.
+      const value = text.match(pattern)?.[1]?.trim().slice(0, 500); // guard against pathologically long matches
+      if (value) {
         if (key === 'org') result.org = value;
         if (key === 'registrant') result.registrant = value;
       }

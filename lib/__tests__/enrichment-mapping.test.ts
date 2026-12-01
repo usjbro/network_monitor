@@ -166,15 +166,28 @@ describe('extractWhois — only allowlisted org-level field patterns are ever ex
 
   // KAN-45 (S8786): `\s*` crossed the line break, so an empty Organisation:
   // line took the next line, possibly a personal field, as the org.
+  function denicEntry() {
+    const entry = WHOIS_ALLOWLIST.find((e) => e.host === 'whois.denic.de');
+    if (!entry) throw new Error('whois.denic.de is missing from WHOIS_ALLOWLIST');
+    return entry;
+  }
+
   it.each(['\n', '\r\n'])('reads no org from an empty DENIC Organisation: line (%j endings)', (eol) => {
-    const denic = WHOIS_ALLOWLIST.find((e) => e.host === 'whois.denic.de')!;
     const text = ['Domain: example.de', 'Organisation:', 'Address: 1 Private Street', 'Name: Jane Doe'].join(eol);
-    expect(extractWhois(text, denic).org).toBeUndefined();
+    expect(extractWhois(text, denicEntry()).org).toBeUndefined();
+  });
+
+  it('reads no org from a DENIC Organisation: line of only spaces and tabs', () => {
+    expect(extractWhois('Domain: example.de\nOrganisation: \t \nAddress: x', denicEntry()).org).toBeUndefined();
+  });
+
+  it("doesn't take a later contact's Organisation: when the first one is empty", () => {
+    const text = ['Domain: example.de', 'Organisation:', '', '[Tech-C]', 'Organisation: Some Registrar GmbH'].join('\n');
+    expect(extractWhois(text, denicEntry()).org).toBeUndefined();
   });
 
   it('still reads a DENIC Organisation: line that has a value', () => {
-    const denic = WHOIS_ALLOWLIST.find((e) => e.host === 'whois.denic.de')!;
-    expect(extractWhois('Domain: example.de\nOrganisation:\t Example GmbH\nAddress: x', denic).org).toBe('Example GmbH');
+    expect(extractWhois('Domain: example.de\nOrganisation:\t Example GmbH\nAddress: x', denicEntry()).org).toBe('Example GmbH');
   });
 
   it('never throws on malformed/adversarial WHOIS text', () => {
