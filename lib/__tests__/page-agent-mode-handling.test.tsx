@@ -3,8 +3,8 @@
 // Regression coverage for epic #55/JAM-133's UI honesty requirement: "the
 // UI must say 'replaying <file>' rather than implying live capture." This
 // exercises app/page.tsx's actual onmessage handler against realistic
-// connection_status/agent_status wire events end to end, mirroring
-// page-capture-stats-handling.test.tsx's own FakeEventSource pattern.
+// connection_status/agent_status wire events end to end, through the shared
+// FakeEventSource in helpers/page-harness.ts.
 import { describe, expect, it } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { act, render } from '@testing-library/react';

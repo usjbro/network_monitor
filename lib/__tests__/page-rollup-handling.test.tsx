@@ -63,7 +63,6 @@ const TABLES = [
   },
 ];
 
-setupPageEventSource();
 let errorSpy: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
@@ -73,6 +72,9 @@ beforeEach(() => {
 afterEach(() => {
   errorSpy.mockRestore();
 });
+
+// After this file's own hooks, so its teardown runs after the page unmounts.
+setupPageEventSource();
 
 // Parsed back from JSON, as the stream delivers it.
 function send(event: unknown): void {

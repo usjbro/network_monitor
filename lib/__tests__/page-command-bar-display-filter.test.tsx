@@ -48,7 +48,6 @@ function controlBodies(): Array<Record<string, unknown>> {
 }
 
 describe('command bar: display filter and BPF capture filter', () => {
-  setupPageEventSource();
   let originalFetch: typeof fetch;
 
   beforeEach(() => {
@@ -59,6 +58,9 @@ describe('command bar: display filter and BPF capture filter', () => {
   afterEach(() => {
     global.fetch = originalFetch;
   });
+
+  // After this file's own hooks, so its teardown runs after the page unmounts.
+  setupPageEventSource();
 
   it('filters buffered packet rows locally and shows the active expression in both views', () => {
     render(<TerminalApp />);

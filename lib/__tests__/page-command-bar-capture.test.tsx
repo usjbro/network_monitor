@@ -77,7 +77,6 @@ function packetEvent(id: number): MessageEvent {
 }
 
 describe('command bar: capture / buffer verbs', () => {
-  setupPageEventSource();
   let originalFetch: typeof fetch;
 
   beforeEach(() => {
@@ -88,6 +87,9 @@ describe('command bar: capture / buffer verbs', () => {
   afterEach(() => {
     global.fetch = originalFetch;
   });
+
+  // After this file's own hooks, so its teardown runs after the page unmounts.
+  setupPageEventSource();
 
   it.each(captureDocuments)('uses literal absolute capture paths in %s', (document) => {
     const source = readDocument(document);

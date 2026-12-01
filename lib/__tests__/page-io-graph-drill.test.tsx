@@ -25,7 +25,6 @@ function packet(id: string, ms: number, port: number) {
 }
 
 describe('IO graph click-through', () => {
-  setupPageEventSource();
   let originalFetch: typeof fetch;
 
   beforeEach(() => {
@@ -36,6 +35,9 @@ describe('IO graph click-through', () => {
   afterEach(() => {
     global.fetch = originalFetch;
   });
+
+  // After this file's own hooks, so its teardown runs after the page unmounts.
+  setupPageEventSource();
 
   it("opens Packets for the pinned interval with the series' own filter and a computed header", async () => {
     render(<TerminalApp />);

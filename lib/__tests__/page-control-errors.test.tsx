@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import TerminalApp from '@/app/page';
-import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
+import { emit, setupPageEventSource } from './helpers/page-harness';
 
 async function runCommand(command: string): Promise<void> {
   await act(async () => {
@@ -13,7 +13,7 @@ async function runCommand(command: string): Promise<void> {
 }
 
 function showConnection(): void {
-  act(() => FakeEventSource.instances[0].onmessage!({ data: JSON.stringify({
+  emit({
     type: 'connection_update',
     connection: {
       id: 'conn-1', protocol: 'HTTPS/TLS', appLayerProtocol: 'HTTPS/TLS', transportProtocol: 'TCP',
@@ -21,7 +21,7 @@ function showConnection(): void {
       processName: 'Safari', pid: 1234, rxSpeed: 0, txSpeed: 0, rxBytesTotal: 0, txBytesTotal: 0,
       latencyMs: 0, packetLoss: 0, status: 'ESTABLISHED', encryption: 'TLS', sparkline: [],
     },
-  }) } as MessageEvent));
+  });
 }
 
 const disclosure = 'Ownership queries send addresses to third parties.';
@@ -46,7 +46,6 @@ const commands = [
   ['iface en0', '/api/control', { type: 'set_interface', name: 'en0' }, 'Interface switch request failed.'],
 ] as const;
 
-setupPageEventSource();
 
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => success()));
@@ -56,6 +55,9 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+
+// After this file's own hooks, so its teardown runs after the page unmounts.
+setupPageEventSource();
 
 describe.each(['rejected', 'non-OK'] as const)('%s control requests', (failure) => {
   it.each(commands)('reports and dismisses %s failure, allowing retry', async (command, endpoint, body, message) => {
@@ -336,7 +338,7 @@ it('keeps the last trace when a retry fails to start', async () => {
   for (const hop of [
     { targetIp: '93.184.216.34', hopNumber: 1, hopIp: '10.9.8.7', rttMs: 1.5 },
     { targetIp: '93.184.216.34', hopNumber: 2, hopIp: '93.184.216.34', rttMs: 9.5 },
-  ]) act(() => FakeEventSource.instances[0].onmessage!({ data: JSON.stringify({ type: 'traceroute_hop', hop }) } as MessageEvent));
+  ]) emit({ type: 'traceroute_hop', hop });
   expect(screen.getByText('10.9.8.7')).toBeInTheDocument();
   vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 503 } as Response);
   await act(async () => { fireEvent.click(trace); });

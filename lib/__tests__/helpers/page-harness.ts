@@ -15,17 +15,21 @@ export class FakeEventSource {
 /**
  * Installs the fake EventSource (with an empty `instances` list) and a
  * matchMedia stub: jsdom has no matchMedia, and InstallModal (part of the
- * page) reads it on mount. Returns a function that puts EventSource back.
+ * page) reads it on mount. Returns a function that puts both back.
  */
 function installEventSource(): () => void {
   FakeEventSource.instances = [];
   const originalEventSource = global.EventSource;
+  const originalMatchMedia = window.matchMedia;
   global.EventSource = FakeEventSource as unknown as typeof EventSource;
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
     matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(),
     addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
   }));
-  return () => { global.EventSource = originalEventSource; };
+  return () => {
+    global.EventSource = originalEventSource;
+    window.matchMedia = originalMatchMedia;
+  };
 }
 
 /**

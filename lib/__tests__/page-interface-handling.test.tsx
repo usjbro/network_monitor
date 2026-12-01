@@ -14,7 +14,6 @@ import TerminalApp from '@/app/page';
 import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
 describe('TerminalApp interface stream handling', () => {
-  setupPageEventSource();
   let originalFetch: typeof fetch;
 
   beforeEach(() => {
@@ -25,6 +24,9 @@ describe('TerminalApp interface stream handling', () => {
   afterEach(() => {
     global.fetch = originalFetch;
   });
+
+  // After this file's own hooks, so its teardown runs after the page unmounts.
+  setupPageEventSource();
 
   it('populates the interface picker once an interface_list event arrives', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -13,7 +13,6 @@ import TerminalApp from '@/app/page';
 import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
 describe('TerminalApp capture_config stream handling', () => {
-  setupPageEventSource();
   let originalFetch: typeof fetch;
 
   beforeEach(() => {
@@ -24,6 +23,9 @@ describe('TerminalApp capture_config stream handling', () => {
   afterEach(() => {
     global.fetch = originalFetch;
   });
+
+  // After this file's own hooks, so its teardown runs after the page unmounts.
+  setupPageEventSource();
 
   it('shows no active filter/a "—" snap length before any capture_config event arrives', () => {
     render(<TerminalApp />);
