@@ -22,7 +22,8 @@ export async function reverseDnsLookup(
     const hostnames = await Promise.race([
       resolveFn(ip),
       new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('reverse-dns timeout')), timeoutMs).unref();
+        timer = setTimeout(() => reject(new Error('reverse-dns timeout')), timeoutMs);
+        timer.unref?.(); // Node-only; harmless where timers are plain numbers
       }),
     ]);
     return hostnames[0] ?? null;
