@@ -86,6 +86,24 @@ describe('osi-inspect end-to-end (spawned as a real process)', () => {
     ], { encoding: 'utf8' });
     expect(result.status).toBe(0);
   });
+
+  // KAN-58: an unexpected failure inside main() (here, a working directory
+  // where .data/keylogs can't be created) exits 1 with one osi-inspect: line,
+  // not an unhandled-rejection stack trace.
+  it('reports an unexpected startup failure in one line and exits 1', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'osi-inspect-fail-'));
+    try {
+      writeFileSync(join(dir, '.data'), 'not a directory');
+      const result = spawnSync('node', [
+        join(__dirname, '..', 'osi-inspect.js'), 'node', '-e', 'process.exit(0)',
+      ], { cwd: dir, encoding: 'utf8' });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(/^osi-inspect: [^\n]*\n$/);
+      expect(result.stderr).not.toMatch(/^\s+at /m);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 // Exercises the actual gap flagged after PR #45's verification pass:
