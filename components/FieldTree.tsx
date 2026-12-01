@@ -4,6 +4,7 @@ import React, { useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Copy } from 'lucide-react';
 import { buildFieldTree, type FieldTreeNode } from '@/lib/field-tree';
 import type { ThemeConfig, WireField } from '@/lib/types';
+import { onActivateKey } from '@/lib/keyboard-activate';
 
 interface FieldTreeProps {
   fields: WireField[];
@@ -76,7 +77,13 @@ function Row({ node, theme, selectedPath, highlightedPaths, onSelectField, onHov
       <div
         data-field-path={path}
         data-highlighted={highlighted ? 'true' : undefined}
+        // KAN-38: a treeitem (not a button) because the row holds its own
+        // expand and copy buttons; Enter or Space on the row selects it.
+        role="treeitem"
+        tabIndex={0}
+        aria-selected={isSelected}
         onClick={() => onSelectField(isSelected ? null : path)}
+        onKeyDown={onActivateKey(() => onSelectField(isSelected ? null : path))}
         onMouseEnter={() => onHoverField(path)}
         onMouseLeave={() => onHoverField(null)}
         className={`flex items-center space-x-1.5 py-0.5 px-1 rounded cursor-pointer text-[11px] ${highlighted ? theme.highlight : 'hover:bg-slate-800/60'}`}
@@ -106,7 +113,7 @@ function Row({ node, theme, selectedPath, highlightedPaths, onSelectField, onHov
         // be silently dropped by the browser, flattening the tree's nesting.
         // Indentation instead compounds through this wrapper's own DOM
         // nesting, one level per recursive call.
-        <div className="pl-3.5">
+        <div role="group" className="pl-3.5">
           {node.children.map((child) => (
             <Row key={child.field.path} node={child} theme={theme}
             selectedPath={selectedPath} highlightedPaths={highlightedPaths}
@@ -122,7 +129,7 @@ export const FieldTree: React.FC<FieldTreeProps> = ({ fields, theme, selectedPat
   const roots = buildFieldTree(fields);
   if (roots.length === 0) return null;
   return (
-    <div className="space-y-0.5">
+    <div role="tree" aria-label="Packet fields" className="space-y-0.5">
       {roots.map((node) => (
         <Row key={node.field.path} node={node} theme={theme}
           selectedPath={selectedPath} highlightedPaths={highlightedPaths}

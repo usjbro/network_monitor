@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { OSILayerInfo, SystemStats, ThemeConfig, OSILayerNumber } from '@/lib/types';
 import { formatBytes, formatSpeed } from '@/lib/osi-engine';
+import { onActivateKey } from '@/lib/keyboard-activate';
 
 interface DashboardViewProps {
   layers: OSILayerInfo[];
@@ -209,7 +210,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             return (
               <div
                 key={layer.layer}
+                role="button"
+                tabIndex={0}
                 onClick={() => onSelectLayer(layer.layer)}
+                onKeyDown={onActivateKey(() => onSelectLayer(layer.layer))}
                 className={`p-2.5 rounded border ${theme.border} bg-slate-950/60 hover:bg-slate-900/90 transition cursor-pointer group space-y-2 relative overflow-hidden`}
               >
                 {/* Layer row top info */}

@@ -13,6 +13,7 @@ import type { DecryptedPayloadSegment, Finding, PacketFrame, ThemeConfig, WireFi
 import { SEVERITY_CLASS } from '@/components/FindingsPanel';
 import { FieldTree } from '@/components/FieldTree';
 import { mostSpecificFieldAtOffset } from '@/lib/field-tree';
+import { onActivateKey } from '@/lib/keyboard-activate';
 import { lookupMacVendor } from '@/lib/mac-vendor';
 // Only packetsToJson is imported here. decryptedSegments is deliberately
 // never passed to it — see lib/export.ts's header and
@@ -97,6 +98,29 @@ function HexPane({ hexDump, fields, activePath, selectedPath, hoveredByte, onHov
   // The payload dump is capped by the agent at 64 bytes; rendering only
   // available bytes naturally clips a field whose range continues beyond it.
   const bytes = hexDump.trim() ? hexDump.trim().split(/\s+/) : [];
+  // Bytes -> field (JAM-11): a byte resolves to one deterministic field even
+  // when siblings share it (see mostSpecificFieldAtOffset), and selecting
+  // it again toggles it off, as in the field tree. A byte no field covers
+  // (e.g. raw payload past the decoded portion) is a no-op — it must not
+  // clear an unrelated field still selected elsewhere in this pane.
+  const selectByte = (index: number) => {
+    const field = mostSpecificFieldAtOffset(fields, index);
+    if (!field) return;
+    onSelectField(field.path === selectedPath ? null : field.path);
+  };
+  // KAN-38: one Tab stop per pane (the selected field's first byte, else the
+  // first byte); the arrow keys move between bytes, Enter or Space selects.
+  const tabStop = selected && selected.offset < bytes.length ? selected.offset : 0;
+  const onByteKeyDown = (index: number) => (event: React.KeyboardEvent<HTMLSpanElement>) => {
+    const sibling = event.key === 'ArrowRight' ? event.currentTarget.nextElementSibling
+      : event.key === 'ArrowLeft' ? event.currentTarget.previousElementSibling : null;
+    if (sibling instanceof HTMLElement) {
+      event.preventDefault();
+      sibling.focus();
+      return;
+    }
+    onActivateKey(() => selectByte(index))(event);
+  };
   return (
     // No `select-all` here (JAM-11): now that individual bytes are
     // clickable, a pane-wide `user-select: all` makes a plain click drag-
@@ -110,23 +134,14 @@ function HexPane({ hexDump, fields, activePath, selectedPath, hoveredByte, onHov
         const highlighted = inSelectedRange || hoveredByte === index;
         return (
           <span key={index} data-byte-index={index}
+            role="button" tabIndex={index === tabStop ? 0 : -1}
             onMouseEnter={() => onHoverByte(index)} onMouseLeave={() => onHoverByte(null)}
-            // Bytes -> field (JAM-11): a click resolves to one deterministic
-            // field even when siblings share this byte (see
-            // mostSpecificFieldAtOffset) and mirrors the field-tree click's
-            // own toggle-off-on-reclick behaviour. preventDefault on
-            // mousedown stops an incidental native drag-selection from a
-            // fast click without blocking the click event itself.
+            // preventDefault on mousedown stops an incidental native
+            // drag-selection from a fast click without blocking the click
+            // event itself.
             onMouseDown={(event) => event.preventDefault()}
-            onClick={() => {
-              const field = mostSpecificFieldAtOffset(fields, index);
-              // A click on a byte no field covers (e.g. raw/unparsed
-              // payload past the decoded portion) is a no-op — it must not
-              // clear an unrelated field still selected elsewhere in this
-              // pane just because this particular byte resolved to nothing.
-              if (!field) return;
-              onSelectField(field.path === selectedPath ? null : field.path);
-            }}
+            onClick={() => selectByte(index)}
+            onKeyDown={onByteKeyDown(index)}
             className={`cursor-pointer ${highlighted ? 'bg-emerald-500/40 text-emerald-200 rounded-sm' : ''}`}
           >{byte}{index < bytes.length - 1 ? ' ' : ''}</span>
         );
@@ -437,7 +452,11 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
                   data-packet-row
                   data-packet-id={pkt.id}
                   data-selected={isSelected}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={isSelected}
                   onClick={() => selectPacket(pkt)}
+                  onKeyDown={onActivateKey(() => selectPacket(pkt))}
                   className={`p-2 hover:bg-slate-900/90 transition cursor-pointer flex items-start space-x-2 text-[11px] ${
                     isSelected ? 'bg-slate-900 border-l-2 border-emerald-400 font-semibold' : ''
                   }`}
