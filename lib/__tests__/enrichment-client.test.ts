@@ -548,7 +548,7 @@ describe('EnrichmentClient', () => {
     let ianaCalls = 0;
     const base = fakeFetch();
     const fetchImpl = vi.fn(async (url: string) => {
-      if (url.includes('data.iana.org')) ianaCalls += 1;
+      if (new URL(url).hostname === 'data.iana.org') ianaCalls += 1;
       return (base as unknown as (u: string) => Promise<Response>)(url);
     }) as unknown as typeof fetch;
     try {
