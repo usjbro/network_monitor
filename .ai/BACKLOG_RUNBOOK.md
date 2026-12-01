@@ -38,8 +38,8 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | 4 | KAN-58 last S9383 finding (`bin/osi-inspect.js` `main()`) | ✅ #368 | S9383 on main confirmed after merge (see KAN-58 comment). |
 | 5 | KAN-281 shared page EventSource test helper | ✅ #369 | Test-only. 11 files, not 10: page-rollup-handling was added after the issue was filed. |
 | 6 | KAN-45 SonarCloud cleanup | ⏸ #370 | Code fixes merged (`e4d56ad`). Waiting on James to mark the 14 no-code findings in SonarCloud (list in #370); then move KAN-45 to Done. |
-| 7 | KAN-38 keyboard accessibility (S6848) | 🔄 #371 | Checked in a real browser against a live agent. S6845 ×2 (graph panels) go to James to mark Accepted (list in #371). Local Playwright can't run while a real agent holds 127.0.0.1:9990; CI runs it. |
-| 8 | KAN-287 blocking `SyncSender::send` in the relay task | | Settle its listed questions from the code first; ask if the Stop semantics need a choice. |
+| 7 | KAN-38 keyboard accessibility (S6848) | ✅ #371 | Merged `cd60323`; S6848 is 0 on main. S6845 ×2 (graph panels) wait for James to mark Accepted (list in #371). #372 fixed the cross-spawn npm advisory that had broken CI. |
+| 8 | KAN-287 blocking `SyncSender::send` in the relay task | 🔄 #373 | Design approved by James in chat (2026-12-01): Stop is never dropped and keeps packets queued before it; Start answers "busy" on a full queue. |
 
 ### KAN-6 Internet path, ASN and GeoIP (enrichment follow-ups)
 
