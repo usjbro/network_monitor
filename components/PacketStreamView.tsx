@@ -473,7 +473,9 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
           )}
 
           <div className="flex-1 overflow-y-auto divide-y divide-slate-800/80"
-            role="listbox" aria-label="Captured packets" ref={packetListRef}
+            // tabIndex -1: focusable, as an interactive role must be
+            // (S6852), without a second Tab stop beside the selected row.
+            role="listbox" aria-label="Captured packets" ref={packetListRef} tabIndex={-1}
             onKeyDown={onPacketListKeyDown}
             onFocus={(event) => { packetListHasFocus.current = true; selectRowOf(event); }}
             // Focus that leaves for somewhere else, or for nowhere while the

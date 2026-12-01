@@ -43,6 +43,7 @@ describe('packet list', () => {
     const list = screen.getByRole('listbox', { name: 'Captured packets' });
     expect(screen.getAllByRole('option')).toHaveLength(2);
     expect(stops(list)).toHaveLength(1);
+    expect(list).toHaveAttribute('tabindex', '-1');
     expect(rows().find((r) => r.getAttribute('aria-selected') === 'true')).toHaveAttribute('tabindex', '0');
   });
 
