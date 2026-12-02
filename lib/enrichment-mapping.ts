@@ -144,6 +144,30 @@ export function applyEnrichmentEvent(
   return next;
 }
 
+// KAN-314: a tick's connection list replaces the previous one. The agent's
+// flow table has no order, so a flow already listed keeps its place and a
+// new one goes first, newest first as before. The rows never carry ownership
+// results or looked-up names: those arrive once, in connection_enrichment,
+// so they are carried across to the same connection id.
+export function replaceConnections(previous: NetworkConnection[], next: NetworkConnection[]): NetworkConnection[] {
+  const listed = new Map(previous.map((c, index) => [c.id, { c, index }]));
+  const carry = (c: NetworkConnection): NetworkConnection => {
+    const old = listed.get(c.id)?.c;
+    if (!old || (old.enrichment === undefined && old.remoteHostname === undefined)) return c;
+    return {
+      ...c,
+      ...(old.enrichment !== undefined ? { enrichment: old.enrichment } : {}),
+      ...(old.remoteHostname !== undefined ? { remoteHostname: old.remoteHostname } : {}),
+    };
+  };
+  const fresh = next.filter((c) => !listed.has(c.id));
+  const kept = next
+    .filter((c) => listed.has(c.id))
+    .sort((a, b) => listed.get(a.id)!.index - listed.get(b.id)!.index)
+    .map(carry);
+  return [...fresh, ...kept];
+}
+
 // KAN-323: after `enrich clear`, no ownership result or looked-up PTR name
 // stays on a connection. Connections without either are kept as they are.
 export function withoutEnrichment(connections: NetworkConnection[]): NetworkConnection[] {

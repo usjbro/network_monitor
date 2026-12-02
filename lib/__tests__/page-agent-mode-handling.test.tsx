@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { act, render } from '@testing-library/react';
 import TerminalApp from '@/app/page';
-import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
+import { asAgent, FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
 // The banner's text is split across several JSX expressions/conditionals
 // (see app/page.tsx), so it isn't one text node — `screen.getByText` can't
@@ -20,9 +20,9 @@ function bannerTextContaining(phrase: string): string | null {
   return match ? match.textContent : null;
 }
 
-function send(source: FakeEventSource, data: unknown): void {
+function send(source: ReturnType<typeof asAgent>, data: unknown): void {
   act(() => {
-    source.onmessage!({ data: JSON.stringify(data) } as MessageEvent);
+    source.onmessage({ data: JSON.stringify(data) } as MessageEvent);
   });
 }
 
@@ -31,7 +31,7 @@ describe('TerminalApp agent mode banner', () => {
 
   it('shows the disconnected banner when connection_status reports disconnected, regardless of last-known mode', () => {
     render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
 
     send(source, { type: 'connection_status', connected: true });
     send(source, {
@@ -46,7 +46,7 @@ describe('TerminalApp agent mode banner', () => {
 
   it('shows the replaying banner with the source file once agent_status reports replay mode', () => {
     render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
 
     send(source, { type: 'connection_status', connected: true });
     send(source, {
@@ -68,7 +68,7 @@ describe('TerminalApp agent mode banner', () => {
 
   it('appends the direction-attribution caveat only when directionAttributionUnavailable is true', () => {
     render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
 
     send(source, { type: 'connection_status', connected: true });
     send(source, {
@@ -88,7 +88,7 @@ describe('TerminalApp agent mode banner', () => {
 
   it('does not append the direction-attribution caveat when it is false', () => {
     render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
 
     send(source, { type: 'connection_status', connected: true });
     send(source, {
@@ -108,7 +108,7 @@ describe('TerminalApp agent mode banner', () => {
 
   it('shows no mode banner at all once connected in live mode', () => {
     render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
 
     send(source, { type: 'connection_status', connected: true });
     send(source, {

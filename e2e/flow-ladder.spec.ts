@@ -87,7 +87,7 @@ async function openLadder(page: Page) {
   };
   await page.goto('/');
   await expect(page.getByText(/capture agent not connected/i)).toBeHidden({ timeout: 15_000 });
-  agent.send({ type: 'connection_update', connection: TCP_CONNECTION });
+  agent.sendConnections([TCP_CONNECTION]);
   agent.send(synAckPacket());
   await page.getByTestId('tab-connections').click();
   await page.getByRole('button', { name: /^ladder$/i }).click();

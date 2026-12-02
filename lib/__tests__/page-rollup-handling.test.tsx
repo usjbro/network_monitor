@@ -9,7 +9,7 @@ import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import TerminalApp from '@/app/page';
 import type { Conversation, Endpoint, RollupState } from '@/lib/types';
-import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
+import { asAgent, FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
 // The real view, recording the two tables it was given.
 const seen: { endpoints: RollupState<Endpoint>; conversations: RollupState<Conversation> }[] = [];
@@ -79,7 +79,7 @@ setupPageEventSource();
 // Parsed back from JSON, as the stream delivers it.
 function send(event: unknown): void {
   act(() => {
-    FakeEventSource.instances[0].onmessage!({ data: JSON.stringify(event) } as MessageEvent);
+    asAgent(FakeEventSource.instances[0]).onmessage({ data: JSON.stringify(event) } as MessageEvent);
   });
 }
 
@@ -273,7 +273,7 @@ describe.each(TABLES)('$table', ({ table, rollup, rowsKey, old, other, otherRoll
     send(otherRollup(['10.1.1.2']));
     act(() => {
       for (let i = 0; i < 1_001; i++) {
-        FakeEventSource.instances[0].onmessage!({
+        asAgent(FakeEventSource.instances[0]).onmessage({
           data: JSON.stringify(enrichmentEvent(`10.2.${i >> 8}.${i & 255}`, 'idle.example.net')),
         } as MessageEvent);
       }
@@ -290,7 +290,7 @@ describe.each(TABLES)('$table', ({ table, rollup, rowsKey, old, other, otherRoll
     send({ ...rollup(['10.0.0.1']), bounds: null });
     act(() => {
       for (let i = 0; i < 1_000; i++) {
-        FakeEventSource.instances[0].onmessage!({
+        asAgent(FakeEventSource.instances[0]).onmessage({
           data: JSON.stringify(enrichmentEvent(`10.2.${i >> 8}.${i & 255}`, 'idle.example.net')),
         } as MessageEvent);
       }
@@ -317,7 +317,7 @@ describe.each(TABLES)('$table', ({ table, rollup, rowsKey, old, other, otherRoll
       .replace('"evictions":7', '"evictions":1.8446744073709552e19')
       .replace('"cap":50000', '"cap":50000.0');
     act(() => {
-      FakeEventSource.instances[0].onmessage!({ data: text } as MessageEvent);
+      asAgent(FakeEventSource.instances[0]).onmessage({ data: text } as MessageEvent);
     });
     expect(bodyRows()).toHaveLength(1);
     expect(errorSpy).not.toHaveBeenCalled();

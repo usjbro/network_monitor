@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import TerminalApp from '@/app/page';
-import { emit, installPageEnv, ok, T0, tcpSamplesReply, TCP, type SamplesRequest } from './helpers/page-harness';
+import { emit, emitConnections, installPageEnv, ok, T0, tcpSamplesReply, TCP, type SamplesRequest } from './helpers/page-harness';
 
 function packet(id: string, index: number) {
   const v = (path: string, value: number | boolean) => ({ path, label: path, type: typeof value === 'boolean' ? 'bool' : 'uint', value, region: 'header', offset: 0, len: 1 });
@@ -37,7 +37,7 @@ describe('Flow ladder from the Sockets view', () => {
   function openLadder() {
     render(<TerminalApp />);
     emit({ type: 'connection_status', connected: true });
-    emit({ type: 'connection_update', connection: TCP });
+    emitConnections([TCP]);
     fireEvent.click(screen.getByTestId('tab-connections'));
     fireEvent.click(screen.getByRole('button', { name: /^ladder$/i }));
   }

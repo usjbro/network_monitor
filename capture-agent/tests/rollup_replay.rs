@@ -90,8 +90,10 @@ fn agent(token: &std::path::Path, replay: &std::path::Path, limits: [&str; 3]) -
     command
 }
 
-/// Far above any line these replays produce (N is 1, and payloads are small).
-const MAX_AGENT_LINE_BYTES: usize = 64 * 1024;
+/// The 4 MiB budget for one line (KAN-131). The rollups here are small (N is
+/// 1), but a `connections_snapshot` part of 1,000 rows (KAN-314) is a few
+/// hundred KiB.
+const MAX_AGENT_LINE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Completes `line` and parses it. The limit is on the whole line however many
 /// reads it takes: after a read timeout, call again with the same `line`.

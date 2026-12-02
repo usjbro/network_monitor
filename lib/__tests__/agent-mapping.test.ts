@@ -10,6 +10,7 @@ import {
   mapDecryptionStatusEvent,
   mapConversationRollupEvent,
   mapEndpointRollupEvent,
+  mapConnectionsSnapshotEvent,
   mapInterfaceChangedEpoch,
   mapInterfaceErrorEvent,
   mapInterfaceListEvent,
@@ -807,6 +808,36 @@ describe('mapTickBeginEvent', () => {
   });
 });
 
+describe('mapConnectionsSnapshotEvent', () => {
+  const row = {
+    id: 'Tcp-192.168.1.10:51000-93.184.216.34:443', protocol: 'HTTPS/TLS', appLayerProtocol: 'HTTPS/TLS',
+    transportProtocol: 'TCP', osiStack: 'L4:Tcp -> L3:IP', localAddr: '192.168.1.10', localPort: 51000,
+    remoteAddr: '93.184.216.34', remotePort: 443, processName: 'Safari', pid: 1234, rxSpeed: 1, txSpeed: 2,
+    rxBytesTotal: 3, txBytesTotal: 4, packetLoss: 0, status: 'ESTABLISHED', encryption: 'TLS', sparkline: [],
+  };
+
+  it('maps a part and each of its rows', () => {
+    const snapshot = mapConnectionsSnapshotEvent({ type: 'connections_snapshot', tick: 9, part: 2, parts: 3, connections: [row] });
+    expect(snapshot).toMatchObject({ tick: 9, part: 2, parts: 3 });
+    expect(snapshot.connections).toHaveLength(1);
+    expect(snapshot.connections[0]).toMatchObject({ id: row.id, processName: 'Safari', remotePort: 443 });
+  });
+
+  it('maps an empty part', () => {
+    expect(mapConnectionsSnapshotEvent({ type: 'connections_snapshot', tick: 1, part: 1, parts: 1, connections: [] }).connections).toEqual([]);
+  });
+
+  it.each([
+    ['part above parts', { tick: 1, part: 3, parts: 2, connections: [] }],
+    ['no parts', { tick: 1, part: 1, parts: 0, connections: [] }],
+    ['part 0', { tick: 1, part: 0, parts: 1, connections: [] }],
+    ['no connection list', { tick: 1, part: 1, parts: 1 }],
+    ['a malformed row', { tick: 1, part: 1, parts: 1, connections: [{ id: 'x' }] }],
+  ])('rejects %s', (_what, event) => {
+    expect(() => mapConnectionsSnapshotEvent({ type: 'connections_snapshot', ...event })).toThrow();
+  });
+});
+
 describe('mapInterfaceChangedEpoch', () => {
   it('reads interfaceEpoch, and 0 from an agent that predates it', () => {
     const interfaceJson = { name: 'en1', ipAddress: '10.0.0.5' };
@@ -822,7 +853,7 @@ describe('mapInterfaceChangedEpoch', () => {
 describe('TICK_STATE_EVENT_TYPES', () => {
   it('lists exactly the events a tick carries', () => {
     expect([...TICK_STATE_EVENT_TYPES].sort()).toEqual([
-      'agent_status', 'capture_file_status', 'capture_stats', 'connection_update', 'conversation_rollup',
+      'agent_status', 'capture_file_status', 'capture_stats', 'connections_snapshot', 'conversation_rollup',
       'endpoint_rollup', 'layer_update', 'protocol_hierarchy_update', 'service_time_update', 'system_stats',
     ]);
   });

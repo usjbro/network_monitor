@@ -81,7 +81,7 @@ A few sanity checks, if you want to confirm this isn't fake data before trusting
    ```bash
    curl -N http://127.0.0.1:3000/api/stream
    ```
-   You should see a stream of `data: {"type":"connection_update",...}` / `"type":"packet"` / `"type":"layer_update"` lines.
+   You should see a stream of `data: {"type":"connections_snapshot",...}` / `"type":"packet"` / `"type":"layer_update"` lines.
 
 ## Optional features
 

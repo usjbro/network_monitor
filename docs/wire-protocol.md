@@ -33,7 +33,7 @@ Spec: `docs/superpowers/specs/2026-12-02-event-delivery-design.md`. The agent de
 
 **State events** describe the current state, and each one is a whole snapshot that a later one replaces. Once a second the agent builds one **tick** of them, in this order:
 - `service_time_update`;
-- one `connection_update` per live flow;
+- `connections_snapshot`: every live flow, in parts of at most 1,000;
 - `layer_update`, `protocol_hierarchy_update`, `capture_stats`, `system_stats`;
 - `capture_file_status`, `agent_status`;
 - `endpoint_rollup`, `conversation_rollup`.
@@ -45,6 +45,8 @@ The tick is framed by `tick_begin` and `tick_end` (below) and kept in one latest
 Two consequences for a client:
 - A `connection_closed` can arrive before an older tick that still lists that flow. Only the tick in progress when the close arrives, and the first tick to begin after it, can be that old. A client should ignore the flow in those two ticks; any later tick that lists the same id is a new, live flow (`lib/closed-tombstones.ts`).
 - An `interface_changed` can arrive before, or in the middle of, a tick built from the previous interface. A client should ignore the state events of any tick whose `interfaceEpoch` is below the last `interface_changed`'s, while still applying stream events inside it. A restarted agent counts epochs from 0 again, so a client resets its epoch when the agent disconnects.
+
+The browser does both with `lib/tick-assembler.ts`, which hands a stream event back at once and a tick only when it is complete; `app/page.tsx` then applies the whole tick in one React batch.
 
 **On connect** the agent writes `io_series_status`, then `capture_config`, before anything else. After any queue drop it writes `capture_config` again, in case the drop lost a change.
 
@@ -69,14 +71,17 @@ A tick is complete only when its `tick_end` arrives. A client should discard a t
 
 This client's own losses, written only to it. Counts are cumulative since `sinceMs`, the wall-clock start of its connection (ms since the Unix epoch). Sent at most once a second, and only when a count changed. `streamEventsDropped` for this client is also added to the all-clients `relayLaggedEvents` in `capture_stats`.
 
-### `connection_update`
+### `connections_snapshot` (KAN-314)
 
-Sent once per active flow, every ~1 second (the periodic emitter's tick).
+Every live flow, once per tick, as one or more parts. It replaced the per-flow `connection_update`, so a client can tell a flow that ended from one it simply has not heard about yet.
 
 ```json
 {
-  "type": "connection_update",
-  "connection": {
+  "type": "connections_snapshot",
+  "tick": 1234,
+  "part": 1,
+  "parts": 1,
+  "connections": [{
     "id": "Tcp-192.168.1.10:51000-93.184.216.34:443",
     "protocol": "HTTPS/TLS",
     "appLayerProtocol": "HTTPS/TLS",
@@ -99,11 +104,15 @@ Sent once per active flow, every ~1 second (the periodic emitter's tick).
     "sparkline": [],
     "ja3Fingerprint": "e7d705a3286e19ea42f587b344ee6865",
     "ja3Label": "matches Chrome 12x"
-  }
+  }]
 }
 ```
 
-Maps to `NetworkConnection` (`lib/types.ts`) via `mapConnectionEvent` (`lib/agent-mapping.ts`), which throws if any required field is missing — a malformed event is a loud failure, not a silent `undefined`.
+- `tick` — the tick this part belongs to, the same as its `tick_begin`.
+- `part` / `parts` — this part's number, from 1, and how many the tick has. A part holds at most 1,000 connections (`CONNECTIONS_SNAPSHOT_PART_ROWS`), so `parts` is `max(1, ceil(n / 1000))`. An empty table is still one part with `"connections": []`.
+- A full part of the widest rows the agent can build stays under 4 MiB (`wire.rs` `a_full_part_of_worst_case_rows_is_under_4_mib`).
+
+A client replaces its connection list only when it has every part of a complete tick. The rows carry no ownership or looked-up name; those arrive in `connection_enrichment`, and the page carries them across to the same `id` (`replaceConnections` in `lib/enrichment-mapping.ts`). The flow table has no order, so the page keeps a listed flow in its place and puts a new one first. The relay queues a tick's rows for background enrichment only after that tick's `tick_end`, so a cached result never reaches the page before its row. `mapConnectionsSnapshotEvent` (`lib/agent-mapping.ts`) maps a part, and each row through `mapConnectionEvent` to `NetworkConnection` (`lib/types.ts`). Either throws if any required field is missing: a malformed part is a loud failure, never part of a list.
 
 Field notes:
 - `status` — one of `ESTABLISHED` / `SYN_SENT` / `TIME_WAIT` / `CLOSE_WAIT`, derived from observed TCP flags. Non-TCP flows (UDP, ICMP) report `ESTABLISHED` — there's no TCP-style closing state for a connectionless protocol.
@@ -185,7 +194,7 @@ Matching rules: DNS matches on flow, transaction ID and the echoed question name
 
 **Rate-limited event sampling, not every packet.** `packet` events are throttled by `PacketEventLimiter::new(100, 1000)` (`capture-agent/src/rate_limit.rs`, applied in the capture loop in `capture-agent/src/main.rs`). It is a minimum-interval throttle: at most one `packet` event every 10 ms (100 per second), spaced evenly across each second. There is no burst allowance, so a busy second doesn't front-load 100 events and then go quiet. A packet that arrives before the next slot gets no `packet` event, and nothing records that it was skipped. This samples the *event stream* only. What the limiter does **not** affect:
 
-- **Flow accounting.** `FlowTable::observe` runs on every successfully parsed IP frame before the limiter, so each `connection_update`'s byte and packet totals are complete for that flow. Frames that match no tracked flow (e.g. broadcast or multicast seen in promiscuous mode) aren't attributed to any connection. Frames that fail decoding never reach `observe` and count in `capture_stats.unparseableFrames`. Successfully framed non-IP Ethernet traffic is outside IP flow analysis and is excluded from that failure counter. `layer_update` carries no packet counts.
+- **Flow accounting.** `FlowTable::observe` runs on every successfully parsed IP frame before the limiter, so each `connections_snapshot` row's byte and packet totals are complete for that flow. Frames that match no tracked flow (e.g. broadcast or multicast seen in promiscuous mode) aren't attributed to any connection. Frames that fail decoding never reach `observe` and count in `capture_stats.unparseableFrames`. Successfully framed non-IP Ethernet traffic is outside IP flow analysis and is excluded from that failure counter. `layer_update` carries no packet counts.
 - **Capture files.** Every successfully parsed IP frame is handed to the pcapng writer before the limiter, subject only to the writer's own backpressure (`capture_file_status.backpressureDrops`). Frames that fail to parse and unsupported non-IP frames are not written. Recording non-IP Ethernet traffic is tracked separately in [KAN-63](https://theantimeridian.atlassian.net/browse/KAN-63) (formerly JAM-254).
 - **Kernel totals.** In a live capture, `capture_stats.received` (repeated as `system_stats.totalPacketsCaptured`) is the OS capture driver's count of every frame it delivered. It is not polled during a file replay, so it reads 0 there.
 
@@ -383,13 +392,13 @@ Both are flat arrays under their own key (`mapEndpointRollupEvent`/`mapConversat
 Field notes:
 - `host` (endpoint) is always the flow's *remote* address — the local side is "this machine" and isn't itself an interesting dimension to break `endpoint_rollup` down by. `localAddr`/`remoteAddr` (conversation) keep both: two local addresses talking to the same remote host are two separate conversations but one combined endpoint.
 - A host that opened many short-lived flows (e.g. a browser opening 50 connections to one CDN endpoint) always collapses to exactly one row — `flowCount` is the number of distinct flows seen since this row's entry was inserted, not a count of currently-live ones.
-- `rxSpeed`/`txSpeed` are this-tick-only rates (same tick-elapsed/drain contract as `connection_update`'s own `rxSpeed`/`txSpeed`) — every other traffic counter is a running total since the entry was inserted. If a key is evicted and returns within one tick, that tick's rate omits its earlier packets. The first rate after an interface switch is averaged over the whole tick that contains the switch.
-- `processName`/`pid` reflect whichever of this tick's currently-*live* flows contributing to that host/pair was most recently active (largest `last_seen_ms`) — a host with zero currently-live flows (every contributing flow gone, only the rollup surviving) reports `"unknown"`/`0`, the same fallback `connection_update` uses for an unrecognized local port.
+- `rxSpeed`/`txSpeed` are this-tick-only rates (same tick-elapsed/drain contract as a `connections_snapshot` row's own `rxSpeed`/`txSpeed`) — every other traffic counter is a running total since the entry was inserted. If a key is evicted and returns within one tick, that tick's rate omits its earlier packets. The first rate after an interface switch is averaged over the whole tick that contains the switch.
+- `processName`/`pid` reflect whichever of this tick's currently-*live* flows contributing to that host/pair was most recently active (largest `last_seen_ms`) — a host with zero currently-live flows (every contributing flow gone, only the rollup surviving) reports `"unknown"`/`0`, the same fallback a `connections_snapshot` row uses for an unrecognized local port.
 - `processName` is at most 32 bytes everywhere it appears (KAN-313): the agent cuts a longer name from `lsof` at a UTF-8 character boundary (`MAX_PROCESS_NAME_BYTES` in `capture-agent/src/process_lookup.rs`). The limit counts raw bytes; it is sized so even 32 control bytes, each JSON-escaped to six, keep every rollup line below 4 MiB.
 - `ja3Label` is the most recently observed non-empty label across every flow contributing to that host/pair — deliberately not "first ClientHello wins" the way a single connection's own `ja3Label` is, since a host with many short-lived TLS flows should show its current fingerprint. Omitted (not `null`) when no flow contributing to that host/pair has ever completed a TLS handshake.
 - `durationMs` (conversation only) is `lastSeenMs - firstSeenMs`.
 - `observedName` (endpoint only, JAM-21) is the name the local host asked for in an answered DNS response that listed this `host` among its A/AAAA records. Omitted (not `null`) when no live name is known. Rules: only a UDP/53 response matched to its query with rcode 0 teaches a name (unmatched, duplicate, error and DNS-over-TCP responses do not); the name is the *question* name, and an address counts only when an A/AAAA record's owner is the question or is reachable from it through the response's CNAMEs; only ASCII letters, digits, `-`, `_` and `.` up to 253 bytes are accepted, stored lowercase, and a name whose last label is all digits (`8.8.8.8`, `host.123`) is not learned, so an IP-shaped name never stands in for an address; one name per address, the most recent response winning; an entry lives `clamp(ttl, 1 h, 24 h)` on the agent's flow clock (replay time in replay mode) and is gone at exactly that time; the table holds `MAX_OBSERVED_DNS_NAMES` entries (see `docs/architecture.md`) and is cleared on an interface switch. It is passive and unauthenticated: the name is whatever the queried server said, and any process able to send a query, or any zone owner, can choose it (no on-path attacker is needed), so it is a separate field from `remoteHostname` (reverse DNS) and no new event carries it.
-- Reverse-DNS/ownership and geoIP enrichment are not part of this wire event at all — they're looked up client-side, opt-in, exactly as `connection_update`'s own `enrichment` already is, just triggered once per `host` row instead of once per flow. `observedName` is the one name the agent itself supplies here, and it is not a substitute for them.
+- Reverse-DNS/ownership and geoIP enrichment are not part of this wire event at all — they're looked up client-side, opt-in, exactly as a connection's own `enrichment` already is, just triggered once per `host` row instead of once per flow. `observedName` is the one name the agent itself supplies here, and it is not a substitute for them.
 
 - `historyComplete` is `true` only if no eviction had been counted in that table when the entry was inserted. `false` means "may have earlier, evicted history": it is conservative, and does not say that this key was evicted.
 - A key that returns after eviction starts from zero, with `firstSeenMs` at its return. Nothing is restored or estimated, and a conversation's `durationMs` covers only the time since the return. A flow that outlived its host's eviction counts again, once, towards the new entry.
@@ -413,7 +422,7 @@ Counters are JSON numbers and saturate in the agent. Above 2^53 JavaScript loses
 
 ### `service_time_update`
 
-Sent once per tick (~1 second), first in the tick, before its `connection_update` events. Service response time per protocol (JAM-15), from `transaction::ServiceTimeStats`. Always one entry per protocol (`DNS`, then `HTTP`), so a client can show "0 answered" rather than guess why one is missing.
+Sent once per tick (~1 second), first in the tick, before its `connections_snapshot` parts. Service response time per protocol (JAM-15), from `transaction::ServiceTimeStats`. Always one entry per protocol (`DNS`, then `HTTP`), so a client can show "0 answered" rather than guess why one is missing.
 
 ```json
 {
@@ -474,7 +483,7 @@ Field notes:
 - `tcpSampleRings`, `tcpSampleRingBytes`, `tcpSampleRingsRecycled` (KAN-129) — the cost of the per-flow TCP sample rings behind `tcp_samples`. `tcpSampleRings` is the number of rings held now (at most 128); `tcpSampleRingBytes` is their **reserved capacity**, not their fill (each ring reserves its full 4 096 × 32-byte sample buffer and both directions' 256-entry RTT tables from the start, 137 384 bytes in the current build, so at most about 17.6 MB); `tcpSampleRingsRecycled` is a cumulative count of rings taken from the least recently active flow because all 128 were in use. The first two rise and fall with the flows that own rings and are cleared by a `set_interface` switch; only `tcpSampleRingsRecycled` is a counter. The mapper treats all three as optional and leaves them `undefined` (unknown, not 0) for an older agent.
 - The other nine counters are monotonically non-decreasing for the life of the agent process (never reset mid-run, even across a `pause`/`resume`).
 
-Any connection's `packetLoss` (in `connection_update`) is derived purely from observed TCP retransmits — it has no way to know about packets the kernel or the relay itself lost before ever reaching that computation. A nonzero `dropped`/`ifDropped`/`relayLaggedEvents`/`unparseableFrames` here means `packetLoss` figures elsewhere in this same tick may under-report actual loss; the UI treats these two as independent signals (see `app/page.tsx`'s capture-degraded banner and `ConnectionsView`'s loss-column caveat) rather than trying to merge them into one number.
+Any connection's `packetLoss` (in `connections_snapshot`) is derived purely from observed TCP retransmits — it has no way to know about packets the kernel or the relay itself lost before ever reaching that computation. A nonzero `dropped`/`ifDropped`/`relayLaggedEvents`/`unparseableFrames` here means `packetLoss` figures elsewhere in this same tick may under-report actual loss; the UI treats these two as independent signals (see `app/page.tsx`'s capture-degraded banner and `ConnectionsView`'s loss-column caveat) rather than trying to merge them into one number.
 
 - `replayWaiting` (JAM-18) — present and `true` only while the replay reader is held by `REPLAY_WAIT_FOR_IO_SERIES=1`, waiting for a first IO-graph series set. Omitted otherwise; the mapper leaves it `undefined`.
 
@@ -554,7 +563,7 @@ Tier B only (opt-in, per-process decrypted TLS content via `osi-inspect` / `SSLK
 ```
 
 Field notes:
-- `connectionId` — matches `connection_update`'s `id`, so the browser can associate decrypted content with the connection/packet stream it belongs to.
+- `connectionId` — matches a `connections_snapshot` row's `id`, so the browser can associate decrypted content with the connection/packet stream it belongs to.
 - `direction` — `client_to_server` or `server_to_client`, derived from the endpoint that sent ClientHello.
 - `streamId` (optional) — the HTTP/2 stream ID this frame belongs to; absent for content the agent couldn't attribute to a specific stream.
 - `redacted` — `true` if this event's `dataBase64` decodes to a `[REDACTED]` placeholder (sensitive header name or bearer-token-shaped value; see `capture-agent/src/redact.rs`). The redaction pass runs on parsed HTTP/2 headers only — body content is never redacted (named limitation, not a bug).
@@ -945,7 +954,7 @@ Replaces the agent's single shared series set (every tab sees the same set). Com
  "generation":"4be1a07c9d22f310:17","fromIndex":21302}
 ```
 
-Sent only by `pages/api/tcp-samples.ts` (`lib/tcp-samples-route.ts`), never by `/api/control`, whose allowlist does not include it. The relay creates `requestId` (128 random bits); the browser supplies `connectionId` (a `connection_update` `id`), the optional `generation` from its last reply and the optional `fromIndex` (default 0).
+Sent only by `pages/api/tcp-samples.ts` (`lib/tcp-samples-route.ts`), never by `/api/control`, whose allowlist does not include it. The relay creates `requestId` (128 random bits); the browser supplies `connectionId` (a `connections_snapshot` row's `id`), the optional `generation` from its last reply and the optional `fromIndex` (default 0).
 
 - **Input limits** (agent side). `requestId` must be exactly 32 lowercase hex characters and `connectionId` 1 to 384 bytes; `fromIndex`, when present, a non-negative integer. A message outside these cannot have come from this relay and is ignored, like an unknown control type. Every message inside them gets one `tcp_samples` reply, except in the over-ceiling case under `tcp_samples` Bounds, where nothing is written and the relay's request times out with 504. The relay must therefore keep its timeout.
 - **Lookup.** `connectionId` resolves to a flow only in its exact canonical form: `Tcp-<local addr>:<port>-<remote addr>:<port>`, addresses as Rust's standard formatting writes them (IPv6 compressed, no brackets). Leading zeros, signs, an uncompressed IPv6 address and every other spelling give `found: false`. A `generation` that is present and is not exactly the ring's current one (including one in the wrong format) gives `stale: true`.

@@ -591,7 +591,7 @@ export function mapInterfaceListEvent(json: unknown): NetworkInterface[] {
 // tick_end (docs/wire-protocol.md "Delivery"). Anything else inside a tick is
 // a stream event and is not part of it.
 export const TICK_STATE_EVENT_TYPES: ReadonlySet<string> = new Set([
-  'service_time_update', 'connection_update', 'layer_update', 'protocol_hierarchy_update',
+  'service_time_update', 'connections_snapshot', 'layer_update', 'protocol_hierarchy_update',
   'capture_stats', 'system_stats', 'capture_file_status', 'agent_status',
   'endpoint_rollup', 'conversation_rollup',
 ]);
@@ -616,6 +616,27 @@ export function mapTickBeginEvent(json: unknown): TickBegin {
     interfaceEpoch: tickCounter(w.interfaceEpoch, 'interfaceEpoch'),
     agentTimeMs: tickCounter(w.agentTimeMs, 'agentTimeMs'),
   };
+}
+
+export interface ConnectionsSnapshot {
+  tick: number;
+  part: number;
+  parts: number;
+  connections: NetworkConnection[];
+}
+
+// KAN-314: one part of a tick's whole connection list. A malformed part, or
+// any malformed row in it, rejects the part rather than show part of a list.
+export function mapConnectionsSnapshotEvent(json: unknown): ConnectionsSnapshot {
+  const w = json as Record<string, unknown>;
+  const tick = tickCounter(w.tick, 'tick');
+  const part = tickCounter(w.part, 'part');
+  const parts = tickCounter(w.parts, 'parts');
+  if (parts < 1 || part < 1 || part > parts) {
+    throw new Error(`malformed connections_snapshot: part ${part} of ${parts}`);
+  }
+  if (!Array.isArray(w.connections)) throw new Error('malformed connections_snapshot: no connection list');
+  return { tick, part, parts, connections: w.connections.map(mapConnectionEvent) };
 }
 
 // KAN-314: an agent that predates the epoch sends none; treat it as 0.
