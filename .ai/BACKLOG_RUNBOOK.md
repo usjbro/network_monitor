@@ -57,8 +57,8 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 |---|---|---|---|
 | 13 | KAN-283 dashboard KPI cards ~8.4× too high | ✅ #379 | Header bar had the same bug; fixed in the same PR. Total removed (no measured producer). |
 | 14 | KAN-313 cap process-name length | ✅ #380 | 32 bytes; worst-case rollup line 3,896,501 B with 32 control bytes. |
-| 15 | KAN-314 agent event queue drops on busy links | 🔄 #383 | Spec approved by James in chat (2026-12-02, all six decisions), merged #381. Plan PR #383; then four implementation PRs (agent delivery, connections_snapshot, relay bounds, UI and docs). |
-| — | KAN-359 flaky follow-stream-route overload test | 🔄 #382 | Filed at James's request (2026-12-02) after it failed #381's CI. Test-only. |
+| 15 | KAN-314 agent event queue drops on busy links | 🔄 #383 | Spec approved by James in chat (2026-12-02, all six decisions), merged #381. Plan PR #383 (revised after review; two spec departures wait for James: capture_config stream-only, two ticks per tab); then four implementation PRs (agent delivery, connections_snapshot, relay bounds, UI and docs). |
+| — | KAN-359 flaky follow-stream-route overload test | ✅ #382 | Filed at James's request (2026-12-02) after it failed #381's CI. Test-only; merged `822210e`. |
 
 ### Needs James first (not in the queue until decided)
 
