@@ -11,6 +11,7 @@ Jira is the source of truth for status. If this file and Jira disagree, Jira win
 - **Codex.** Don't wait for Codex coordination (James, 2026-11-30). Issues whose description routes them to Codex are worked by Claude Code while Codex is unavailable.
 - **Slack.** Don't post (James, 2026-11-30). Report in chat instead.
 - **Push early.** Commit and push the branch as soon as a step is verified, so no work sits only in a local worktree. Push at once on any usage-limit warning, or when about 5% of the 5-hour or weekly window is left (James, 2026-11-30). A new session resumes from the pushed branch and this file.
+- **Handoff.** Each time a Jira issue is completed and its PR is merged, write a handoff that a new chat can start from (James, 2026-12-02). See step 9 below.
 - **Review loop.** After opening a PR, run `/code-review` and `/security-review`, then fix every review comment, Snyk finding, SonarCloud issue (gate and open issues on the PR) and CI failure before reporting the PR ready. Check SonarCloud with `curl "https://sonarcloud.io/api/issues/search?componentKeys=usjbro_network_monitor&pullRequest=<N>&issueStatuses=OPEN,CONFIRMED"` and CodeQL with `gh api "repos/usjbro/network_monitor/code-scanning/alerts?ref=refs/pull/<N>/head&state=open"`.
 
 ## Per-issue cycle
@@ -22,7 +23,15 @@ Jira is the source of truth for status. If this file and Jira disagree, Jira win
 5. Commit, push, open the PR (body ends with the Claude Code footer). Comment the PR link on the issue; move it to In Review.
 6. Review loop (above) until CI, SonarCloud, Snyk and CodeQL are clean and every review comment is answered.
 7. Tell James the PR is ready, with evidence.
-8. After James merges: check main CI on the merge commit, comment and move the issue to Done, `complete-task.sh <slug> done`, remove the worktree and branch, **update this file**, start the next issue.
+8. After James merges: check main CI on the merge commit, comment and move the issue to Done, `complete-task.sh <slug> done`, remove the worktree and branch, **update this file**.
+9. **Write the handoff**, then start the next issue. Add it at the top of `.ai/HANDOFF.md` (newest first) as the first commit on the next issue's branch, and push it at once. If no issue is next, open a docs-only PR with it. A new chat reads it, then this file, then the branch. Keep it short, and only verified facts:
+   - **Heading:** `# <KAN-key> done — <date>`.
+   - **Shipped:** the PR(s) and merge commit(s), and what changed in a line or two.
+   - **Checks:** what was run, with results, and what wasn't run and why.
+   - **Left open:** follow-ups, filed or not; questions waiting on James; known failures (such as the 5 macOS `follow-replay-audit` tests).
+   - **Next:** the next issue in the queue, its worktree and branch if started, and the first command to run.
+
+   For an issue delivered in several PRs, write one at each merge as well, naming the PR that comes next.
 
 ## Queue
 

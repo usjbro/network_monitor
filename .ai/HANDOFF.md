@@ -1,3 +1,34 @@
+# KAN-360 done; KAN-314 PR 3 open — 2026-12-02
+
+**Shipped**
+- KAN-360 (flaky `query-log-stall` unheld-clear test): #386, merged `f07cffa`. Test only: that clear's timeout went from 50 ms to 5 s. Jira is Done.
+- KAN-314 PR 1 (agent tick delivery): #384, merged `55e1eac`.
+- KAN-314 PR 2 (`connections_snapshot`, the page applies whole ticks): #385, merged `0ea86ef`.
+
+**In progress: KAN-314 PR 3 (#387), per-tab delivery in the relay**
+- Branch `KAN-314-event-delivery-relay`, worktree `.worktrees/event-delivery-relay`.
+- Latest commit `07a3e96` fixes the `/code-review` findings. The security review found nothing.
+- Code-review finding 7 (a new tab's baseline can include up to a second of earlier agent loss) is documented in `docs/wire-protocol.md`, not fixed: the agent reports its counts at most once a second.
+- CI, SonarCloud, CodeQL, Snyk and Codex had not been rechecked on `07a3e96` when this was written.
+
+**Checks on `07a3e96`**
+- Vitest: all pass except the 5 `follow-replay-audit` tests that also fail on `main` on macOS.
+- `tsc` and lint: clean.
+- Playwright: 10 passed, 1 skipped.
+- The real-agent follow-stream suite (18 passed) ran on `5d88f40`, before the review fixes.
+
+**Left open**
+- The page doesn't show `delivery_status` yet; the banner and stale marker are PR 4 (plan Task 9).
+- The 10,000-flow real-agent measurement (Task 10) needs port 9990 free. Ask James before stopping his agent.
+- Never touch James's agent on 127.0.0.1:9990 or his dev server on :3000. Use port 3001 for a dev server.
+
+**Next**
+1. Finish the #387 review loop: `gh pr checks 387`, plus the SonarCloud and CodeQL queries in `.ai/BACKLOG_RUNBOOK.md`.
+2. After James merges #387, start PR 4: plan Tasks 9 and 10 in `docs/superpowers/plans/2026-12-02-event-delivery.md`.
+3. After PR 4 merges, close KAN-314 with links to all four PRs.
+
+---
+
 # KAN-110 closeout — 2026-11-30
 
 PR #364: details in `.ai/CURRENT_TASK.md`. Checks for this change: the full real-agent replay suite (`playwright.follow-real.config.ts`) on macOS, tsc, lint, Standing Rules sync. Not rerun locally, because no agent or web source changed: Vitest, cargo test and live recapture (live recapture last passed in CI at `3e0aef2`). Next: KAN-110 to Done after merge, then the queue in `.ai/BACKLOG_RUNBOOK.md`.
