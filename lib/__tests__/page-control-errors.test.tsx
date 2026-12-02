@@ -390,8 +390,12 @@ it.each([
 
   vi.mocked(fetch).mockResolvedValueOnce(response());
   await runCommand('enrich clear');
+  // A result already on its way when the clear ran arrives afterwards.
+  act(() => emit(enrichmentResult('In Flight Org', 'in-flight.example.net')));
   await runCommand('enrich on');
   expect(screen.queryByText('Before Clear Org')).not.toBeInTheDocument();
+  expect(screen.queryByText('In Flight Org')).not.toBeInTheDocument();
+  expect(screen.queryByText('in-flight.example.net')).not.toBeInTheDocument();
   expect(screen.queryByText('before.example.net')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Not yet looked up/ })).toBeInTheDocument();
 

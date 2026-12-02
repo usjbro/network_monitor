@@ -221,7 +221,15 @@ describe.each(TABLES)('$table', ({ table, rollup, rowsKey, old, other, otherRoll
     expect(screen.queryByText('before.example.net')).not.toBeInTheDocument();
     send(rollup(['10.0.0.1']));
     expect(screen.queryByText('before.example.net')).not.toBeInTheDocument();
+    // A result already on its way when the clear ran is not shown.
+    send(enrichmentEvent('10.0.0.1', 'in-flight.example.net'));
+    expect(screen.queryByText('in-flight.example.net')).not.toBeInTheDocument();
 
+    await act(async () => {
+      const input = screen.getByPlaceholderText(/Type CLI command/i);
+      fireEvent.change(input, { target: { value: 'enrich on' } });
+      fireEvent.submit(input.closest('form')!);
+    });
     send(enrichmentEvent('10.0.0.1', 'after.example.net'));
     expect(screen.getByText('after.example.net')).toBeInTheDocument();
   });
