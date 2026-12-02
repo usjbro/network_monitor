@@ -63,7 +63,7 @@ test('TCP graphs load a full ring in two pages and stay within a frame per updat
 
   await page.goto('/');
   await expect(page.getByText(/capture agent not connected/i)).toBeHidden({ timeout: 15_000 });
-  agent.send({ type: 'connection_update', connection: TCP_CONNECTION });
+  agent.sendConnections([TCP_CONNECTION]);
   await page.getByTestId('tab-connections').click();
   await page.getByRole('button', { name: /tcp graphs/i }).click();
 

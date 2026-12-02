@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { act, render } from '@testing-library/react';
 import TerminalApp from '@/app/page';
-import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
+import { asAgent, FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
 // The banner's text is split across several JSX expressions/conditionals
 // (see app/page.tsx), so it isn't one text node — `screen.getByText` can't
@@ -34,9 +34,9 @@ describe('TerminalApp capture_stats stream handling', () => {
 
   it('shows no degraded-capture banner for a healthy zero-drop capture_stats event', () => {
     render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
     act(() => {
-      source.onmessage!({
+      source.onmessage({
         data: JSON.stringify({
           type: 'capture_stats',
           stats: {
@@ -59,12 +59,12 @@ describe('TerminalApp capture_stats stream handling', () => {
   it('shows the degraded-capture banner once capture_stats reports nonzero drops', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
     expect(source).toBeDefined();
     expect(source.onmessage).not.toBeNull();
 
     act(() => {
-      source.onmessage!({
+      source.onmessage({
         data: JSON.stringify({
           type: 'capture_stats',
           stats: {
@@ -94,9 +94,9 @@ describe('TerminalApp capture_stats stream handling', () => {
 
   it('includes the relay-lag count in the banner when relayLaggedEvents is nonzero', () => {
     render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
     act(() => {
-      source.onmessage!({
+      source.onmessage({
         data: JSON.stringify({
           type: 'capture_stats',
           stats: {
@@ -119,9 +119,9 @@ describe('TerminalApp capture_stats stream handling', () => {
 
   it('shows the degraded-capture banner and mentions unparseable frames when unparseableFrames is nonzero', () => {
     render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
     act(() => {
-      source.onmessage!({
+      source.onmessage({
         data: JSON.stringify({
           type: 'capture_stats',
           stats: {

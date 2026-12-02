@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import TerminalApp from '@/app/page';
-import { emit, setupPageEventSource } from './helpers/page-harness';
+import { emit, emitConnections, setupPageEventSource } from './helpers/page-harness';
 
 async function runCommand(command: string): Promise<void> {
   await act(async () => {
@@ -13,15 +13,12 @@ async function runCommand(command: string): Promise<void> {
 }
 
 function showConnection(): void {
-  emit({
-    type: 'connection_update',
-    connection: {
-      id: 'conn-1', protocol: 'HTTPS/TLS', appLayerProtocol: 'HTTPS/TLS', transportProtocol: 'TCP',
-      osiStack: 'x', localAddr: '192.168.1.10', localPort: 51000, remoteAddr: '93.184.216.34', remotePort: 443,
-      processName: 'Safari', pid: 1234, rxSpeed: 0, txSpeed: 0, rxBytesTotal: 0, txBytesTotal: 0,
-      latencyMs: 0, packetLoss: 0, status: 'ESTABLISHED', encryption: 'TLS', sparkline: [],
-    },
-  });
+  emitConnections([{
+    id: 'conn-1', protocol: 'HTTPS/TLS', appLayerProtocol: 'HTTPS/TLS', transportProtocol: 'TCP',
+    osiStack: 'x', localAddr: '192.168.1.10', localPort: 51000, remoteAddr: '93.184.216.34', remotePort: 443,
+    processName: 'Safari', pid: 1234, rxSpeed: 0, txSpeed: 0, rxBytesTotal: 0, txBytesTotal: 0,
+    latencyMs: 0, packetLoss: 0, status: 'ESTABLISHED', encryption: 'TLS', sparkline: [],
+  }]);
 }
 
 const disclosure = 'Ownership queries send addresses to third parties.';

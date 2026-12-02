@@ -44,7 +44,7 @@ import {
   mapAgentStatusEvent,
   mapCaptureFileStatusEvent,
   mapCaptureStatsEvent,
-  mapConnectionEvent,
+  mapConnectionsSnapshotEvent,
   mapConversationRollupEvent,
   mapEndpointRollupEvent,
   mapFindingEvent,
@@ -53,6 +53,7 @@ import {
   mapPacketEvent,
   mapServiceTimeUpdateEvent,
   mapSystemStatsEvent,
+  mapTickBeginEvent,
   mergeLayerStats,
 } from '../agent-mapping';
 
@@ -80,7 +81,7 @@ describe('agent wire contract: real captured agent output maps without throwing'
         'capture_config',
         'capture_file_status',
         'capture_stats',
-        'connection_update',
+        'connections_snapshot',
         'conversation_rollup',
         'endpoint_rollup',
         'finding',
@@ -90,6 +91,8 @@ describe('agent wire contract: real captured agent output maps without throwing'
         'packet',
         'service_time_update',
         'system_stats',
+        'tick_begin',
+        'tick_end',
       ].sort()
     );
   });
@@ -179,11 +182,20 @@ describe('agent wire contract: real captured agent output maps without throwing'
     expect(typeof mapped.bytesWritten).toBe('number');
   });
 
-  it('connection_update maps', () => {
-    const evt = sample('connection_update') as unknown as { connection: unknown };
-    const mapped = mapConnectionEvent(evt.connection);
-    expect(typeof mapped.id).toBe('string');
-    expect(typeof mapped.protocol).toBe('string');
+  // KAN-314: a tick's connections, and its framing, as the agent sends them.
+  it('connections_snapshot maps', () => {
+    const mapped = mapConnectionsSnapshotEvent(sample('connections_snapshot'));
+    expect(mapped).toMatchObject({ part: 1, parts: 1 });
+    expect(mapped.connections.length).toBeGreaterThan(0);
+    expect(typeof mapped.connections[0].id).toBe('string');
+    expect(typeof mapped.connections[0].protocol).toBe('string');
+  });
+
+  it('tick_begin maps, and tick_end closes the same tick', () => {
+    const begin = mapTickBeginEvent(sample('tick_begin'));
+    expect(begin.interfaceEpoch).toBe(0);
+    expect(sample('tick_end').tick).toBe(begin.tick);
+    expect(sample('connections_snapshot').tick).toBe(begin.tick);
   });
 
   it('packet maps', () => {

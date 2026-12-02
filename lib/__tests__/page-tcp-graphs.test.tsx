@@ -10,7 +10,7 @@ import TerminalApp from '@/app/page';
 import { ConnectionsView } from '@/components/ConnectionsView';
 import { THEMES } from '@/lib/osi-engine';
 import type { NetworkConnection } from '@/lib/types';
-import { emit, installPageEnv, ok, tcpSamplesReply, TCP, type SamplesRequest } from './helpers/page-harness';
+import { emit, emitConnections, installPageEnv, ok, tcpSamplesReply, TCP, type SamplesRequest } from './helpers/page-harness';
 
 const UDP = { ...TCP, id: 'Udp-192.168.1.10:5353-224.0.0.251:5353', transportProtocol: 'UDP', protocol: 'MDNS', appLayerProtocol: 'MDNS' };
 
@@ -55,7 +55,7 @@ describe('TCP graphs from the Sockets view', () => {
   function open(connection: typeof TCP = TCP) {
     render(<TerminalApp />);
     emit({ type: 'connection_status', connected: true });
-    emit({ type: 'connection_update', connection });
+    emitConnections([connection]);
     fireEvent.click(screen.getByTestId('tab-connections'));
     fireEvent.click(screen.getByRole('button', { name: /tcp graphs/i }));
   }

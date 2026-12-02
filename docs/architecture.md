@@ -84,7 +84,7 @@ Sibling routes handle the three sub-projects: `app/api/enrichment/control/route.
 | Event type | Effect |
 |---|---|
 | `connection_status` | drives the "agent not connected" banner |
-| `connection_update` | upserts into the `connections` list (now also carries `ja3Fingerprint`/`ja3Label`, see below) |
+| `connections_snapshot` | inside a complete tick, replaces the `connections` list (rows carry `ja3Fingerprint`/`ja3Label`, see below; KAN-314) |
 | `packet` | prepends into a capped `packets` buffer (newest 100 by default, adjustable per tab with `buffer packets <n>` — see Resource limits below) |
 | `layer_update` | merges into `liveLayers`; `layers` is *derived* from it via `useMemo` |
 | `decrypted_payload` | mapped via `lib/decrypted-mapping.ts`, gated by `lib/decrypted-payload-gate.ts` to loopback/mTLS-authenticated transport, rendered in `PacketStreamView` |
@@ -117,7 +117,7 @@ the "what happens" column (JAM-6/GitHub #73).
 | Limit | Default | Configurable via | What happens at the limit |
 | --- | --- | --- | --- |
 | Packet buffer (browser tab) | 100 | `buffer packets <n>` | Oldest entries drop. The view states "showing last N of M observed" so the list never silently stands in for more traffic than it shows |
-| Connection list (browser tab) | 200 | `buffer connections <n>` | Same, as "showing N of M observed" |
+| Connection list (browser tab) | 200 shown | `buffer connections <n>` | Every live connection is kept; the limit caps the rows shown, as "showing N of M live" (KAN-314) |
 | Decrypted-segment buffer (browser tab) | 100 | `buffer decrypted <n>` | Same |
 | Flow table capacity (agent) | 10,000 | `MAX_FLOWS` env var, startup-only | The least-recently-seen flow is evicted. Counted as `capture_stats.capacityEvictions`, separately from idle eviction, and surfaced in the Connections view as a distinct warning — capacity eviction means the table may be missing recent activity, unlike ordinary turnover |
 | Observed DNS name table (agent) | 16,384 | `MAX_OBSERVED_DNS_NAMES` env var, startup-only (same parsing as `MAX_FLOWS`: unset or empty gives the default, `0` or non-numeric fails at startup) | Expired entries are dropped first, then the entry expiring soonest; those evictions are counted as `capture_stats.observedNameEvictions` and shown in the Connections view beside the flow-capacity warning. Worst-case entry (253-byte name, 39-byte address) measured at about 539 bytes: 2.1 MiB at 4,096, 8.4 MiB at 16,384, 539 MiB at 1,048,576 (`cargo test --release --test dns_names_entry_cost -- --ignored --nocapture`). The 16,384 default follows from that measurement: 16,384 × 539 B is about 8.4 MiB, which bounds the worst case at that size. |

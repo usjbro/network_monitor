@@ -9,10 +9,10 @@ import { describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { act, render, screen } from '@testing-library/react';
 import TerminalApp from '@/app/page';
-import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
+import { asAgent, FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
-function sendStats(source: FakeEventSource, rxTotalMbps: number, txTotalMbps: number) {
-  source.onmessage!({ data: JSON.stringify({
+function sendStats(source: ReturnType<typeof asAgent>, rxTotalMbps: number, txTotalMbps: number) {
+  source.onmessage({ data: JSON.stringify({
     type: 'system_stats',
     stats: {
       hostname: 'capture-host', interfaceName: 'en0', ipAddress: '192.168.1.104',
@@ -26,7 +26,7 @@ describe('TerminalApp system_stats stream handling', () => {
 
   it('renders both consecutive system_stats ticks as RX/TX bandwidth bars', () => {
     const { container } = render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
     // Same render batch catches stale state updates that would lose the first tick.
     act(() => { sendStats(source, 10, 5); sendStats(source, 20, 2); });
     const rxBars = container.getElementsByClassName('bg-emerald-500/80');
@@ -45,11 +45,11 @@ describe('TerminalApp system_stats stream handling', () => {
 
   it('clears bandwidth history on interface_changed and starts with the next tick', () => {
     const { container } = render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
     act(() => { sendStats(source, 10, 5); });
     expect(container.getElementsByClassName('bg-emerald-500/80')).toHaveLength(1);
     act(() => {
-      source.onmessage!({ data: JSON.stringify({
+      source.onmessage({ data: JSON.stringify({
         type: 'interface_changed', interface: { name: 'lo0', ipAddress: '127.0.0.1' },
       }) } as MessageEvent);
     });
@@ -71,12 +71,12 @@ describe('TerminalApp system_stats stream handling', () => {
   it('renders the real hostname once a system_stats event arrives', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
     expect(source).toBeDefined();
     expect(source.onmessage).not.toBeNull();
 
     act(() => {
-      source.onmessage!({
+      source.onmessage({
         data: JSON.stringify({
           type: 'system_stats',
           stats: {

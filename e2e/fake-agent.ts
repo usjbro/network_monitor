@@ -1,5 +1,6 @@
 import net from 'node:net';
 import { readAgentToken } from '../lib/agent-auth';
+import { TICK_STATE_EVENT_TYPES } from '../lib/agent-mapping';
 import { ensureE2EAgentCredential } from './agent-auth-fixture';
 
 // The E2E smoke test's "capture agent" double. Unlike the vitest-level fake
@@ -17,6 +18,7 @@ export class FakeAgentDouble {
   private buffers = new WeakMap<net.Socket, string>();
   private controlMessages: unknown[] = [];
   private authenticated = new Set<net.Socket>();
+  private tick = 0;
   /** Observable transport evidence for cross-bundle singleton tests. */
   get authenticatedConnectionCount(): number { return this.authenticated.size; }
   // Answers request/response controls (e.g. get_tcp_samples) on the socket
@@ -75,9 +77,30 @@ export class FakeAgentDouble {
   // the one AgentClient singleton the Next.js server process under test
   // holds, but broadcasting (rather than tracking "the" socket) keeps this
   // double correct across a reconnect mid-run.
+  // KAN-314: like the real agent, a state event (capture_stats, the
+  // rollups, ...) goes out only inside a framed tick, here one of its own;
+  // a stream event goes out alone.
   send(event: Record<string, unknown>): void {
-    const line = JSON.stringify(event) + '\n';
-    for (const socket of this.authenticated) socket.write(line);
+    if (typeof event.type === 'string' && TICK_STATE_EVENT_TYPES.has(event.type)) {
+      this.sendTick([event]);
+      return;
+    }
+    this.write([event]);
+  }
+
+  /** KAN-314: one tick whose connection list is exactly `connections`. */
+  sendConnections(connections: Array<Record<string, unknown>>): void {
+    this.sendTick([{ type: 'connections_snapshot', tick: this.tick + 1, part: 1, parts: 1, connections }]);
+  }
+
+  private sendTick(events: Array<Record<string, unknown>>): void {
+    const tick = ++this.tick;
+    this.write([{ type: 'tick_begin', tick, interfaceEpoch: 0, agentTimeMs: Date.now() }, ...events, { type: 'tick_end', tick }]);
+  }
+
+  private write(events: Array<Record<string, unknown>>): void {
+    const text = events.map((event) => JSON.stringify(event) + '\n').join('');
+    for (const socket of this.authenticated) socket.write(text);
   }
 
   hasReceivedControlMessage(predicate: (msg: unknown) => boolean): boolean {

@@ -144,6 +144,28 @@ export function applyEnrichmentEvent(
   return next;
 }
 
+// KAN-314: a tick's connection list replaces the previous one, but its rows
+// never carry ownership results or looked-up names: those arrive once, in
+// connection_enrichment. Carry them across to the same connection id.
+export function carryEnrichment(previous: NetworkConnection[], next: NetworkConnection[]): NetworkConnection[] {
+  const kept = new Map<string, Pick<NetworkConnection, 'enrichment' | 'remoteHostname'>>();
+  for (const c of previous) {
+    if (c.enrichment !== undefined || c.remoteHostname !== undefined) {
+      kept.set(c.id, { enrichment: c.enrichment, remoteHostname: c.remoteHostname });
+    }
+  }
+  if (kept.size === 0) return next;
+  return next.map((c) => {
+    const carried = kept.get(c.id);
+    if (!carried) return c;
+    return {
+      ...c,
+      ...(carried.enrichment !== undefined ? { enrichment: carried.enrichment } : {}),
+      ...(carried.remoteHostname !== undefined ? { remoteHostname: carried.remoteHostname } : {}),
+    };
+  });
+}
+
 // KAN-323: after `enrich clear`, no ownership result or looked-up PTR name
 // stays on a connection. Connections without either are kept as they are.
 export function withoutEnrichment(connections: NetworkConnection[]): NetworkConnection[] {

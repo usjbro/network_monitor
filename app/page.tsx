@@ -43,7 +43,7 @@ import {
   mapCaptureFileStatusEvent,
   mapCaptureStatsEvent,
   mapConnectionClosedEvent,
-  mapConnectionEvent,
+  mapConnectionsSnapshotEvent,
   mapConversationRollupEvent,
   mapEndpointRollupEvent,
   mapFindingEvent,
@@ -58,12 +58,11 @@ import {
   mapIoBucketsEvent,
   mapIoSeriesStatusEvent,
   mapInterfaceChangedEpoch,
-  mapTickBeginEvent,
-  TICK_STATE_EVENT_TYPES,
 } from '@/lib/agent-mapping';
 import { mapDecryptedPayloadEvent } from '@/lib/decrypted-mapping';
-import { applyEnrichmentEvent, withoutEnrichment } from '@/lib/enrichment-mapping';
+import { applyEnrichmentEvent, carryEnrichment, withoutEnrichment } from '@/lib/enrichment-mapping';
 import { ClosedTombstones } from '@/lib/closed-tombstones';
+import { CompleteTick, TickAssembler } from '@/lib/tick-assembler';
 import { EnrichmentMap, replaceHostRows, withEnrichment } from '@/lib/rollup-state';
 import { isTraceComplete, mergeGeoHopUpdate, mergeTracerouteHop } from '@/lib/traceroute-state';
 import { HeaderBar } from '@/components/HeaderBar';
@@ -221,21 +220,15 @@ export default function TerminalApp() {
   // effect; the state copies above exist for rendering (the horizon text)
   // and are the single writer of these refs, kept in sync below.
   const packetBufferLimitRef = useRef(packetBufferLimit);
-  const connectionBufferLimitRef = useRef(connectionBufferLimit);
-  // KAN-314: closed flows an older tick must not bring back; the highest
-  // interface epoch seen, and whether the tick being received predates it.
-  // All three restart with the agent connection.
+  // KAN-314: closed flows an older tick must not bring back, and the
+  // highest interface epoch seen. Both restart with the agent connection.
   const closedTombstones = useRef(new ClosedTombstones());
   const interfaceEpoch = useRef(0);
-  const staleTick = useRef(false);
-  // The epoch of the tick being received; null outside a tick.
-  const tickEpoch = useRef<number | null>(null);
   const decryptedBufferLimitRef = useRef(decryptedBufferLimit);
   useEffect(() => {
     packetBufferLimitRef.current = packetBufferLimit;
-    connectionBufferLimitRef.current = connectionBufferLimit;
     decryptedBufferLimitRef.current = decryptedBufferLimit;
-  }, [packetBufferLimit, connectionBufferLimit, decryptedBufferLimit]);
+  }, [packetBufferLimit, decryptedBufferLimit]);
 
   // Ownership enrichment state (spec Components §7's five-state Ownership
   // display, and §1's opt-in disclosure). `enrichmentMode` mirrors the
@@ -353,6 +346,218 @@ export default function TerminalApp() {
       );
     };
 
+    // One event's effect on the page. A tick's state events reach it only
+    // once the whole tick has arrived (applyTick below); stream events reach
+    // it at once.
+    const applyEvent = (data: ReturnType<typeof JSON.parse>) => {
+      if (data.type === 'connection_closed') {
+        const id = mapConnectionClosedEvent(data);
+        closedTombstones.current.close(id);
+        setConnections((prev) => prev.filter((c) => c.id !== id));
+      }
+      if (data.type === 'packet') {
+        const packet = mapPacketEvent(data.packet);
+        setPackets((prev) => [packet, ...prev.slice(0, packetBufferLimitRef.current - 1)]);
+      }
+      if (data.type === 'finding') {
+        const finding = mapFindingEvent(data);
+        setFindings((prev) => [finding, ...prev.slice(0, packetBufferLimitRef.current - 1)]);
+      }
+      if (data.type === 'decrypted_payload') {
+        const segment = mapDecryptedPayloadEvent(data);
+        setDecryptedSegments((prev) => [segment, ...prev.slice(0, decryptedBufferLimitRef.current - 1)]);
+      }
+      if (data.type === 'layer_update') {
+        setLiveLayers((prev) => {
+          const next = { ...prev };
+          for (const layer of data.layers) {
+            next[layer.layer as OSILayerNumber] = layer;
+          }
+          return next;
+        });
+      }
+      if (data.type === 'protocol_hierarchy_update') {
+        setProtocolHierarchy(mapProtocolHierarchyEvent(data));
+      }
+      // KAN-131: a rollup that cannot be read must not leave older rows on
+      // screen as if current, so each has its own catch.
+      if (data.type === 'endpoint_rollup') {
+        try {
+          showEndpoints({ status: 'ready', ...mapEndpointRollupEvent(data) });
+        } catch (err) {
+          console.error('capture-agent: unreadable endpoint_rollup', err);
+          showEndpoints({ status: 'unreadable' });
+        }
+      }
+      if (data.type === 'conversation_rollup') {
+        try {
+          showConversations({ status: 'ready', ...mapConversationRollupEvent(data) });
+        } catch (err) {
+          console.error('capture-agent: unreadable conversation_rollup', err);
+          showConversations({ status: 'unreadable' });
+        }
+      }
+      // Sent only by an agent older than this page; never rendered.
+      if (data.type === 'endpoint_update') showEndpoints({ status: 'agent-too-old' });
+      if (data.type === 'conversation_update') showConversations({ status: 'agent-too-old' });
+      if (data.type === 'service_time_update') {
+        setServiceTimes(mapServiceTimeUpdateEvent(data));
+      }
+      if (data.type === 'capture_stats') {
+        setCaptureStats(mapCaptureStatsEvent(data));
+      }
+      if (data.type === 'system_stats') {
+        const nextStats = mapSystemStatsEvent(data);
+        setStats(nextStats);
+        setHistoryRx((history) => appendBandwidthSample(history, nextStats.rxTotalMbps));
+        setHistoryTx((history) => appendBandwidthSample(history, nextStats.txTotalMbps));
+      }
+      if (data.type === 'agent_status') {
+        setAgentMode(mapAgentStatusEvent(data));
+      }
+      if (data.type === 'capture_file_status') {
+        setCaptureFileStatus(mapCaptureFileStatusEvent(data));
+      }
+      if (data.type === 'capture_file_error' && typeof data.message === 'string') {
+        setCaptureFileError(data.message);
+      }
+      if (data.type === 'capture_config') {
+        // KAN-314: sent on change, and re-sent on (re)connect and after
+        // a drop, so a tab always sees current values (issue #68's
+        // "always visible" requirement). Never auto-clears
+        // captureConfigError below: a re-send of the same unchanged
+        // config isn't evidence the earlier rejection was resolved. The
+        // error banner is dismissed explicitly instead (see its button).
+        setCaptureConfig(mapCaptureConfigEvent(data));
+      }
+      if (data.type === 'capture_config_error') {
+        setCaptureConfigError(mapCaptureConfigErrorEvent(data));
+      }
+      if (data.type === 'interface_list') {
+        setAvailableInterfaces(mapInterfaceListEvent(data));
+      }
+      if (data.type === 'interface_changed') {
+        // A tick still arriving, or already waiting, from before the
+        // switch is dropped when it completes (applyTick).
+        interfaceEpoch.current = Math.max(interfaceEpoch.current, mapInterfaceChangedEpoch(data));
+        setFollowConnection(null);
+        // system_stats (above) is the enduring source of truth for the
+        // active interfaceName/ipAddress. Clear the previous interface's
+        // bandwidth samples and any rejected-switch banner immediately.
+        setHistoryRx([]);
+        setHistoryTx([]);
+        setInterfaceError(null);
+      }
+      if (data.type === 'interface_error') {
+        setInterfaceError(mapInterfaceErrorEvent(data));
+      }
+      if (data.type === 'connection_enrichment' && !enrichmentCleared.current) {
+        setConnections((prev) => applyEnrichmentEvent(prev, data));
+        // JAM-14: on-demand lookups use the host as connectionId, while
+        // background lookups use a real connection id. Both carry the
+        // shared remoteAddr field, so merge rollup metadata by that host.
+        // Cache hits repeat a result on every connection_update, so an
+        // unchanged one leaves both tables alone.
+        const host = data.remoteAddr;
+        const changed = rollupEnrichment.current.record({
+          remoteAddr: host,
+          remoteHostname: data.remoteHostname,
+          enrichment: data.enrichment,
+        });
+        const received = endpointRows.current;
+        if (changed && received.some((e) => e.host === host)) {
+          setEndpoints((prev) =>
+            prev.status === 'ready'
+              ? { ...prev, rows: replaceHostRows(prev.rows, received, host, rollupEnrichment.current) }
+              : prev,
+          );
+        }
+        const receivedPairs = conversationRows.current;
+        if (changed && receivedPairs.some((c) => c.remoteAddr === host)) {
+          setConversations((prev) =>
+            prev.status === 'ready'
+              ? { ...prev, rows: replaceHostRows(prev.rows, receivedPairs, host, rollupEnrichment.current) }
+              : prev,
+          );
+        }
+        // A result arrived for this connectionId — it's no longer "in
+        // flight," and if it had previously timed out into "unavailable"
+        // (e.g. a slow background-mode lookup that finished late), a real
+        // result should supersede that state rather than leave it stuck.
+        const timer = lookupTimers.current.get(data.connectionId);
+        if (timer) {
+          clearTimeout(timer);
+          lookupTimers.current.delete(data.connectionId);
+        }
+        setLookingUpIds((prev) => {
+          if (!prev.has(data.connectionId)) return prev;
+          const next = new Set(prev);
+          next.delete(data.connectionId);
+          return next;
+        });
+        setUnavailableIds((prev) => {
+          if (!prev.has(data.connectionId)) return prev;
+          const next = new Set(prev);
+          next.delete(data.connectionId);
+          return next;
+        });
+      }
+      if (data.type === 'traceroute_hop') {
+        const hop = mapTracerouteHopEvent(data);
+        const connectionId = targetIpToConnectionId.current.get(hop.targetIp);
+        if (connectionId) {
+          setTraceroute((prev) => mergeTracerouteHop(prev, connectionId, hop));
+          if (isTraceComplete(hop, hop.targetIp)) {
+            setTraceInFlight((prev) => ({ ...prev, [connectionId]: false }));
+          }
+        }
+      }
+      if (data.type === 'io_series_status') {
+        const status = mapIoSeriesStatusEvent(data);
+        ingestStatus(ioHistory, status);
+        setIoStatus(status);
+        scheduleIoRender();
+        return;
+      }
+      if (data.type === 'io_buckets') {
+        const buckets = mapIoBucketsEvent(data);
+        timed('io-graph-ingest', () => ingestBuckets(ioHistory, buckets));
+        scheduleIoRender();
+        return;
+      }
+      if (data.type === 'geo_hop_update') {
+        const connectionId = targetIpToConnectionId.current.get(data.targetIp);
+        if (connectionId) {
+          setTraceroute((prev) => mergeGeoHopUpdate(prev, connectionId, data.hopNumber, data.location ?? undefined));
+        }
+      }
+    };
+
+    // KAN-314: the agent frames each tick's state events; a tick is applied
+    // whole, as one React batch, or not at all (lib/tick-assembler.ts).
+    const ticks = new TickAssembler();
+    const applyTick = (tick: CompleteTick) => {
+      // Built before the last interface switch: the old interface's data.
+      if (tick.interfaceEpoch < interfaceEpoch.current) return;
+      const events = tick.events as Array<{ type: string }>;
+      // Every part is mapped before anything is applied, so a malformed one
+      // costs the whole tick rather than leaving part of a list on screen.
+      const parts = events.filter((e) => e.type === 'connections_snapshot').map(mapConnectionsSnapshotEvent);
+      for (const event of events) {
+        if (event.type !== 'connections_snapshot') applyEvent(event);
+      }
+      if (parts.length === 0) return;
+      const whole = parts.length === parts[0].parts && parts.every((p, i) => p.part === i + 1 && p.parts === parts[0].parts && p.tick === tick.tick);
+      if (!whole) {
+        console.error('capture-agent: dropped an incomplete connections snapshot', tick.tick);
+        return;
+      }
+      // A close may have arrived before this tick; a flow it names stays
+      // closed for the ticks that can predate it (lib/closed-tombstones.ts).
+      const rows = parts.flatMap((p) => p.connections).filter((c) => !closedTombstones.current.blocks(c.id));
+      setConnections((prev) => carryEnrichment(prev, rows));
+    };
+
     source.onmessage = (event) => {
       // A single malformed/unexpected event (e.g. an agent binary built
       // before this UI, sending a payload missing a field the mappers now
@@ -365,221 +570,17 @@ export default function TerminalApp() {
         if (data.type === 'connection_status') {
           setAgentConnected(data.connected);
           if (!data.connected) {
+            // A restarted agent counts ticks and epochs from 0 again.
+            ticks.reset();
             closedTombstones.current.clear();
             interfaceEpoch.current = 0;
-            tickEpoch.current = null;
-            staleTick.current = false;
           }
           return;
         }
-        // KAN-314: a tick built before the last interface switch is skipped,
-        // its state events only; stream events inside it still apply.
-        if (data.type === 'tick_begin') {
-          const begin = mapTickBeginEvent(data);
-          closedTombstones.current.tickBegun();
-          tickEpoch.current = begin.interfaceEpoch;
-          staleTick.current = begin.interfaceEpoch < interfaceEpoch.current;
-          return;
-        }
-        if (data.type === 'tick_end') {
-          tickEpoch.current = null;
-          staleTick.current = false;
-          return;
-        }
-        if (staleTick.current && TICK_STATE_EVENT_TYPES.has(data.type)) return;
-        if (data.type === 'connection_update') {
-          const connection = mapConnectionEvent(data.connection);
-          // KAN-314: a close may have arrived before this older tick.
-          if (closedTombstones.current.blocks(connection.id)) return;
-          setConnections((prev) => {
-            const idx = prev.findIndex((c) => c.id === connection.id);
-            if (idx === -1) return [connection, ...prev].slice(0, connectionBufferLimitRef.current);
-            const next = [...prev];
-            next[idx] = connection;
-            return next;
-          });
-        }
-        if (data.type === 'connection_closed') {
-          const id = mapConnectionClosedEvent(data);
-          closedTombstones.current.close(id);
-          setConnections((prev) => prev.filter((c) => c.id !== id));
-        }
-        if (data.type === 'packet') {
-          const packet = mapPacketEvent(data.packet);
-          setPackets((prev) => [packet, ...prev.slice(0, packetBufferLimitRef.current - 1)]);
-        }
-        if (data.type === 'finding') {
-          const finding = mapFindingEvent(data);
-          setFindings((prev) => [finding, ...prev.slice(0, packetBufferLimitRef.current - 1)]);
-        }
-        if (data.type === 'decrypted_payload') {
-          const segment = mapDecryptedPayloadEvent(data);
-          setDecryptedSegments((prev) => [segment, ...prev.slice(0, decryptedBufferLimitRef.current - 1)]);
-        }
-        if (data.type === 'layer_update') {
-          setLiveLayers((prev) => {
-            const next = { ...prev };
-            for (const layer of data.layers) {
-              next[layer.layer as OSILayerNumber] = layer;
-            }
-            return next;
-          });
-        }
-        if (data.type === 'protocol_hierarchy_update') {
-          setProtocolHierarchy(mapProtocolHierarchyEvent(data));
-        }
-        // KAN-131: a rollup that cannot be read must not leave older rows on
-        // screen as if current, so each has its own catch.
-        if (data.type === 'endpoint_rollup') {
-          try {
-            showEndpoints({ status: 'ready', ...mapEndpointRollupEvent(data) });
-          } catch (err) {
-            console.error('capture-agent: unreadable endpoint_rollup', err);
-            showEndpoints({ status: 'unreadable' });
-          }
-        }
-        if (data.type === 'conversation_rollup') {
-          try {
-            showConversations({ status: 'ready', ...mapConversationRollupEvent(data) });
-          } catch (err) {
-            console.error('capture-agent: unreadable conversation_rollup', err);
-            showConversations({ status: 'unreadable' });
-          }
-        }
-        // Sent only by an agent older than this page; never rendered.
-        if (data.type === 'endpoint_update') showEndpoints({ status: 'agent-too-old' });
-        if (data.type === 'conversation_update') showConversations({ status: 'agent-too-old' });
-        if (data.type === 'service_time_update') {
-          setServiceTimes(mapServiceTimeUpdateEvent(data));
-        }
-        if (data.type === 'capture_stats') {
-          setCaptureStats(mapCaptureStatsEvent(data));
-        }
-        if (data.type === 'system_stats') {
-          const nextStats = mapSystemStatsEvent(data);
-          setStats(nextStats);
-          setHistoryRx((history) => appendBandwidthSample(history, nextStats.rxTotalMbps));
-          setHistoryTx((history) => appendBandwidthSample(history, nextStats.txTotalMbps));
-        }
-        if (data.type === 'agent_status') {
-          setAgentMode(mapAgentStatusEvent(data));
-        }
-        if (data.type === 'capture_file_status') {
-          setCaptureFileStatus(mapCaptureFileStatusEvent(data));
-        }
-        if (data.type === 'capture_file_error' && typeof data.message === 'string') {
-          setCaptureFileError(data.message);
-        }
-        if (data.type === 'capture_config') {
-          // KAN-314: sent on change, and re-sent on (re)connect and after
-          // a drop, so a tab always sees current values (issue #68's
-          // "always visible" requirement). Never auto-clears
-          // captureConfigError below: a re-send of the same unchanged
-          // config isn't evidence the earlier rejection was resolved. The
-          // error banner is dismissed explicitly instead (see its button).
-          setCaptureConfig(mapCaptureConfigEvent(data));
-        }
-        if (data.type === 'capture_config_error') {
-          setCaptureConfigError(mapCaptureConfigErrorEvent(data));
-        }
-        if (data.type === 'interface_list') {
-          setAvailableInterfaces(mapInterfaceListEvent(data));
-        }
-        if (data.type === 'interface_changed') {
-          interfaceEpoch.current = Math.max(interfaceEpoch.current, mapInterfaceChangedEpoch(data));
-          // A switch can arrive in the middle of an older tick.
-          if (tickEpoch.current !== null && tickEpoch.current < interfaceEpoch.current) staleTick.current = true;
-          setFollowConnection(null);
-          // system_stats (above) is the enduring source of truth for the
-          // active interfaceName/ipAddress. Clear the previous interface's
-          // bandwidth samples and any rejected-switch banner immediately.
-          setHistoryRx([]);
-          setHistoryTx([]);
-          setInterfaceError(null);
-        }
-        if (data.type === 'interface_error') {
-          setInterfaceError(mapInterfaceErrorEvent(data));
-        }
-        if (data.type === 'connection_enrichment' && !enrichmentCleared.current) {
-          setConnections((prev) => applyEnrichmentEvent(prev, data));
-          // JAM-14: on-demand lookups use the host as connectionId, while
-          // background lookups use a real connection id. Both carry the
-          // shared remoteAddr field, so merge rollup metadata by that host.
-          // Cache hits repeat a result on every connection_update, so an
-          // unchanged one leaves both tables alone.
-          const host = data.remoteAddr;
-          const changed = rollupEnrichment.current.record({
-            remoteAddr: host,
-            remoteHostname: data.remoteHostname,
-            enrichment: data.enrichment,
-          });
-          const received = endpointRows.current;
-          if (changed && received.some((e) => e.host === host)) {
-            setEndpoints((prev) =>
-              prev.status === 'ready'
-                ? { ...prev, rows: replaceHostRows(prev.rows, received, host, rollupEnrichment.current) }
-                : prev,
-            );
-          }
-          const receivedPairs = conversationRows.current;
-          if (changed && receivedPairs.some((c) => c.remoteAddr === host)) {
-            setConversations((prev) =>
-              prev.status === 'ready'
-                ? { ...prev, rows: replaceHostRows(prev.rows, receivedPairs, host, rollupEnrichment.current) }
-                : prev,
-            );
-          }
-          // A result arrived for this connectionId — it's no longer "in
-          // flight," and if it had previously timed out into "unavailable"
-          // (e.g. a slow background-mode lookup that finished late), a real
-          // result should supersede that state rather than leave it stuck.
-          const timer = lookupTimers.current.get(data.connectionId);
-          if (timer) {
-            clearTimeout(timer);
-            lookupTimers.current.delete(data.connectionId);
-          }
-          setLookingUpIds((prev) => {
-            if (!prev.has(data.connectionId)) return prev;
-            const next = new Set(prev);
-            next.delete(data.connectionId);
-            return next;
-          });
-          setUnavailableIds((prev) => {
-            if (!prev.has(data.connectionId)) return prev;
-            const next = new Set(prev);
-            next.delete(data.connectionId);
-            return next;
-          });
-        }
-        if (data.type === 'traceroute_hop') {
-          const hop = mapTracerouteHopEvent(data);
-          const connectionId = targetIpToConnectionId.current.get(hop.targetIp);
-          if (connectionId) {
-            setTraceroute((prev) => mergeTracerouteHop(prev, connectionId, hop));
-            if (isTraceComplete(hop, hop.targetIp)) {
-              setTraceInFlight((prev) => ({ ...prev, [connectionId]: false }));
-            }
-          }
-        }
-        if (data.type === 'io_series_status') {
-          const status = mapIoSeriesStatusEvent(data);
-          ingestStatus(ioHistory, status);
-          setIoStatus(status);
-          scheduleIoRender();
-          return;
-        }
-        if (data.type === 'io_buckets') {
-          const buckets = mapIoBucketsEvent(data);
-          timed('io-graph-ingest', () => ingestBuckets(ioHistory, buckets));
-          scheduleIoRender();
-          return;
-        }
-        if (data.type === 'geo_hop_update') {
-          const connectionId = targetIpToConnectionId.current.get(data.targetIp);
-          if (connectionId) {
-            setTraceroute((prev) => mergeGeoHopUpdate(prev, connectionId, data.hopNumber, data.location ?? undefined));
-          }
-        }
+        if (data.type === 'tick_begin') closedTombstones.current.tickBegun();
+        const { stream, tick } = ticks.push(data);
+        if (stream !== undefined) applyEvent(stream);
+        if (tick) applyTick(tick);
       } catch (err) {
         console.error('capture-agent: failed to process stream event', err, event.data);
       }
@@ -1069,8 +1070,8 @@ export default function TerminalApp() {
           setPacketBufferLimit(n);
           setPackets((prev) => prev.slice(0, n));
         } else if (arg1 === 'connections') {
+          // KAN-314: a display limit only; every live row stays.
           setConnectionBufferLimit(n);
-          setConnections((prev) => prev.slice(0, n));
         } else if (arg1 === 'decrypted') {
           setDecryptedBufferLimit(n);
           setDecryptedSegments((prev) => prev.slice(0, n));

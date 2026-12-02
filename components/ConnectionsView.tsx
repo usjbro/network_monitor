@@ -60,7 +60,8 @@ interface ConnectionsViewProps {
   capacityEvictions?: number;
   // Observed DNS names dropped because the agent's name table was full.
   observedNameEvictions?: number;
-  // The current client-side retention cap (`buffer connections <n>`).
+  // The most rows the table shows (`buffer connections <n>`). KAN-314: every
+  // live connection is still in `connections`; this limits only the display.
   bufferLimit?: number;
   displayFilter?: CompiledDisplayFilter;
   displayFilterExpression?: string;
@@ -119,8 +120,9 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
     if (protocolFilter === 'UDP') return matchesSearch && conn.transportProtocol === 'UDP';
     return matchesSearch && conn.appLayerProtocol.toUpperCase().includes(protocolFilter);
   });
+  const shown = bufferLimit !== undefined ? filtered.slice(0, bufferLimit) : filtered;
 
-  const selectedConn = filtered.find((c) => c.id === selectedConnId) ?? filtered[0];
+  const selectedConn = shown.find((c) => c.id === selectedConnId) ?? shown[0];
 
   const effectiveId = selectedConn?.id;
   useLayoutEffect(() => {
@@ -160,13 +162,13 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
           ))}
         </div>
 
-        {/* Export (JAM-7/GitHub #74). Exports `filtered` — exactly the rows
+        {/* Export (JAM-7/GitHub #74). Exports `shown` — exactly the rows
             the table below is showing — not the unfiltered `connections`
             prop, per the spec's "the current filtered table" requirement.
             Purely client-side: no request, nothing written server-side. */}
         <button
-          onClick={() => downloadConnectionsCsv(filtered, totalObserved ?? filtered.length)}
-          disabled={filtered.length === 0}
+          onClick={() => downloadConnectionsCsv(shown, totalObserved ?? shown.length)}
+          disabled={shown.length === 0}
           title="Download the rows currently shown as CSV"
           className="flex items-center space-x-1 px-2 py-1 rounded text-[10px] font-bold border bg-slate-800 border-slate-700 text-slate-300 hover:text-emerald-300 disabled:opacity-40 disabled:hover:text-slate-300 transition"
         >
@@ -186,14 +188,16 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
           plain "showing N of M" line. */}
       {(totalObserved !== undefined || bufferLimit !== undefined) && (
         <div className="text-[11px] text-slate-500">
-          showing {connections.length}
+          showing {shown.length}
+          {shown.length < filtered.length && ` of ${filtered.length} live`}
           {/* Same "don't claim a total the counter can't support" guard as
               PacketStreamView — see its comment. `totalConnectionsObserved`
               is agent-maintained (not libpcap's) so it is trustworthy in
               replay too, but the guard costs nothing and keeps the two
               views' honesty rule identical. */}
-          {totalObserved !== undefined && totalObserved >= connections.length && ` of ${totalObserved} observed`}
-          {bufferLimit !== undefined && ` — this tab keeps ${bufferLimit} (\`buffer connections <n>\` to change)`}
+          {totalObserved !== undefined && totalObserved >= connections.length &&
+            (shown.length < filtered.length ? ` (${totalObserved} observed)` : ` of ${totalObserved} observed`)}
+          {bufferLimit !== undefined && ` — this tab shows at most ${bufferLimit} (\`buffer connections <n>\` to change)`}
         </div>
       )}
       {capacityEvictions !== undefined && capacityEvictions > 0 && (
@@ -228,7 +232,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/60">
-            {filtered.map((conn) => {
+            {shown.map((conn) => {
               const isSelected = conn.id === selectedConn?.id;
               const finding = findingByFlowId.get(conn.id);
 
@@ -312,7 +316,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
               );
             })}
 
-            {filtered.length === 0 && (
+            {shown.length === 0 && (
               <tr>
                 <td colSpan={8} className="p-8 text-center text-slate-500">
                   No active sockets matching current search criteria.

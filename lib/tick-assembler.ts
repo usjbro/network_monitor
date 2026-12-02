@@ -19,6 +19,8 @@ export class TickAssembler {
 
   push(event: { type: string }): { stream?: unknown; tick?: CompleteTick } {
     if (event.type === 'tick_begin') {
+      // Cleared first: a malformed tick_begin still ends the tick before it.
+      this.open = null;
       this.open = { ...mapTickBeginEvent(event), events: [] };
       return {};
     }
