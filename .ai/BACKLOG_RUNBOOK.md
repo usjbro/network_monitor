@@ -56,8 +56,8 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | # | Issue | Status | Notes |
 |---|---|---|---|
 | 13 | KAN-283 dashboard KPI cards ~8.4× too high | ✅ #379 | Header bar had the same bug; fixed in the same PR. Total removed (no measured producer). |
-| 14 | KAN-313 cap process-name length | 🔄 #380 | 32 bytes; worst-case rollup line 3,896,501 B with 32 control bytes. |
-| 15 | KAN-314 agent event queue drops on busy links | | High priority; likely needs a design. Ask before building. |
+| 14 | KAN-313 cap process-name length | ✅ #380 | 32 bytes; worst-case rollup line 3,896,501 B with 32 control bytes. |
+| 15 | KAN-314 agent event queue drops on busy links | ⏸ #PRNUM | James chose spec first (2026-12-02). Spec PR with 5 decisions waits for his approval; no code until then. |
 
 ### Needs James first (not in the queue until decided)
 
