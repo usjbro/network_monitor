@@ -336,12 +336,14 @@ describe('a stalled query-log write', () => {
   });
 
   it('a clear that is not held up is not reported as timed out, and leaves no timer running', async () => {
-    const c = client({ clearTimeoutMs: 50 });
+    // KAN-360: this clear really writes to disk, so its timeout must be one
+    // no real wipe reaches; 50 ms timed out on a slow CI runner.
+    const c = client({ clearTimeoutMs: 5_000 });
     c.requestLookup('conn-1', ADDR);
     const set = vi.spyOn(globalThis, 'setTimeout');
     const cancel = vi.spyOn(globalThis, 'clearTimeout');
     await c.clear();
-    const index = set.mock.calls.findIndex(([, ms]) => ms === 50);
+    const index = set.mock.calls.findIndex(([, ms]) => ms === 5_000);
     expect(cancel).toHaveBeenCalledWith(set.mock.results[index].value);
     await new Promise((r) => setTimeout(r, 100));
     expect(error).not.toHaveBeenCalled();

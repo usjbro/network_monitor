@@ -59,6 +59,7 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | 14 | KAN-313 cap process-name length | ✅ #380 | 32 bytes; worst-case rollup line 3,896,501 B with 32 control bytes. |
 | 15 | KAN-314 agent event queue drops on busy links | 🔄 #384 | Spec approved by James in chat (2026-12-02, all six decisions), merged #381. Plan merged #383; James approved its two spec departures (capture_config stream-only, two ticks per tab). PR 1 (agent delivery) #384; then connections_snapshot, relay bounds, UI and docs. |
 | — | KAN-359 flaky follow-stream-route overload test | ✅ #382 | Filed at James's request (2026-12-02) after it failed #381's CI. Test-only; merged `822210e`. |
+| — | KAN-360 flaky query-log-stall unheld-clear test | 🔄 PR | Filed at James's request (2026-12-02) after it failed #384's CI. Test-only: the unheld clear's timeout goes from 50 ms to 5 s. |
 
 ### Needs James first (not in the queue until decided)
 
