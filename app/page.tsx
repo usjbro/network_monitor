@@ -60,7 +60,7 @@ import {
   mapInterfaceChangedEpoch,
 } from '@/lib/agent-mapping';
 import { mapDecryptedPayloadEvent } from '@/lib/decrypted-mapping';
-import { applyEnrichmentEvent, carryEnrichment, withoutEnrichment } from '@/lib/enrichment-mapping';
+import { applyEnrichmentEvent, replaceConnections, withoutEnrichment } from '@/lib/enrichment-mapping';
 import { ClosedTombstones } from '@/lib/closed-tombstones';
 import { CompleteTick, TickAssembler } from '@/lib/tick-assembler';
 import { EnrichmentMap, replaceHostRows, withEnrichment } from '@/lib/rollup-state';
@@ -349,7 +349,14 @@ export default function TerminalApp() {
     // One event's effect on the page. A tick's state events reach it only
     // once the whole tick has arrived (applyTick below); stream events reach
     // it at once.
+    // An agent built before KAN-314 sends connection_update, which this page
+    // no longer reads; the connection list would stay empty without a word.
+    let warnedOldAgent = false;
     const applyEvent = (data: ReturnType<typeof JSON.parse>) => {
+      if (data.type === 'connection_update' && !warnedOldAgent) {
+        warnedOldAgent = true;
+        console.error('capture-agent: this agent sends connection_update, which this UI no longer reads; rebuild capture-agent from this checkout');
+      }
       if (data.type === 'connection_closed') {
         const id = mapConnectionClosedEvent(data);
         closedTombstones.current.close(id);
@@ -456,8 +463,8 @@ export default function TerminalApp() {
         // JAM-14: on-demand lookups use the host as connectionId, while
         // background lookups use a real connection id. Both carry the
         // shared remoteAddr field, so merge rollup metadata by that host.
-        // Cache hits repeat a result on every connection_update, so an
-        // unchanged one leaves both tables alone.
+        // Cache hits repeat a result for every connections_snapshot tick, so
+        // an unchanged one leaves both tables alone.
         const host = data.remoteAddr;
         const changed = rollupEnrichment.current.record({
           remoteAddr: host,
@@ -542,20 +549,28 @@ export default function TerminalApp() {
       const events = tick.events as Array<{ type: string }>;
       // Every part is mapped before anything is applied, so a malformed one
       // costs the whole tick rather than leaving part of a list on screen.
+      // A snapshot missing a part drops the whole tick, before any of it
+      // is applied.
       const parts = events.filter((e) => e.type === 'connections_snapshot').map(mapConnectionsSnapshotEvent);
-      for (const event of events) {
-        if (event.type !== 'connections_snapshot') applyEvent(event);
-      }
-      if (parts.length === 0) return;
-      const whole = parts.length === parts[0].parts && parts.every((p, i) => p.part === i + 1 && p.parts === parts[0].parts && p.tick === tick.tick);
+      const whole = parts.length === 0 || (parts.length === parts[0].parts && parts.every((p, i) => p.part === i + 1 && p.parts === parts[0].parts && p.tick === tick.tick));
       if (!whole) {
-        console.error('capture-agent: dropped an incomplete connections snapshot', tick.tick);
+        console.error('capture-agent: dropped a tick with an incomplete connections snapshot', tick.tick);
         return;
       }
+      // One malformed event costs only itself, as it did before ticks.
+      for (const event of events) {
+        if (event.type === 'connections_snapshot') continue;
+        try {
+          applyEvent(event);
+        } catch (err) {
+          console.error('capture-agent: failed to process stream event', err, event);
+        }
+      }
+      if (parts.length === 0) return;
       // A close may have arrived before this tick; a flow it names stays
       // closed for the ticks that can predate it (lib/closed-tombstones.ts).
       const rows = parts.flatMap((p) => p.connections).filter((c) => !closedTombstones.current.blocks(c.id));
-      setConnections((prev) => carryEnrichment(prev, rows));
+      setConnections((prev) => replaceConnections(prev, rows));
     };
 
     source.onmessage = (event) => {
@@ -577,8 +592,10 @@ export default function TerminalApp() {
           }
           return;
         }
-        if (data.type === 'tick_begin') closedTombstones.current.tickBegun();
         const { stream, tick } = ticks.push(data);
+        // After push, which throws on a malformed tick_begin: only a real
+        // tick_begin ages the close tombstones.
+        if (data.type === 'tick_begin') closedTombstones.current.tickBegun();
         if (stream !== undefined) applyEvent(stream);
         if (tick) applyTick(tick);
       } catch (err) {

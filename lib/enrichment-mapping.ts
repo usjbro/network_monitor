@@ -144,26 +144,28 @@ export function applyEnrichmentEvent(
   return next;
 }
 
-// KAN-314: a tick's connection list replaces the previous one, but its rows
-// never carry ownership results or looked-up names: those arrive once, in
-// connection_enrichment. Carry them across to the same connection id.
-export function carryEnrichment(previous: NetworkConnection[], next: NetworkConnection[]): NetworkConnection[] {
-  const kept = new Map<string, Pick<NetworkConnection, 'enrichment' | 'remoteHostname'>>();
-  for (const c of previous) {
-    if (c.enrichment !== undefined || c.remoteHostname !== undefined) {
-      kept.set(c.id, { enrichment: c.enrichment, remoteHostname: c.remoteHostname });
-    }
-  }
-  if (kept.size === 0) return next;
-  return next.map((c) => {
-    const carried = kept.get(c.id);
-    if (!carried) return c;
+// KAN-314: a tick's connection list replaces the previous one. The agent's
+// flow table has no order, so a flow already listed keeps its place and a
+// new one goes first, newest first as before. The rows never carry ownership
+// results or looked-up names: those arrive once, in connection_enrichment,
+// so they are carried across to the same connection id.
+export function replaceConnections(previous: NetworkConnection[], next: NetworkConnection[]): NetworkConnection[] {
+  const listed = new Map(previous.map((c, index) => [c.id, { c, index }]));
+  const carry = (c: NetworkConnection): NetworkConnection => {
+    const old = listed.get(c.id)?.c;
+    if (!old || (old.enrichment === undefined && old.remoteHostname === undefined)) return c;
     return {
       ...c,
-      ...(carried.enrichment !== undefined ? { enrichment: carried.enrichment } : {}),
-      ...(carried.remoteHostname !== undefined ? { remoteHostname: carried.remoteHostname } : {}),
+      ...(old.enrichment !== undefined ? { enrichment: old.enrichment } : {}),
+      ...(old.remoteHostname !== undefined ? { remoteHostname: old.remoteHostname } : {}),
     };
-  });
+  };
+  const fresh = next.filter((c) => !listed.has(c.id));
+  const kept = next
+    .filter((c) => listed.has(c.id))
+    .sort((a, b) => listed.get(a.id)!.index - listed.get(b.id)!.index)
+    .map(carry);
+  return [...fresh, ...kept];
 }
 
 // KAN-323: after `enrich clear`, no ownership result or looked-up PTR name

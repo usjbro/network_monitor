@@ -122,7 +122,8 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   });
   const shown = bufferLimit !== undefined ? filtered.slice(0, bufferLimit) : filtered;
 
-  const selectedConn = shown.find((c) => c.id === selectedConnId) ?? shown[0];
+  // A live selection past the display limit stays selected.
+  const selectedConn = filtered.find((c) => c.id === selectedConnId) ?? shown[0];
 
   const effectiveId = selectedConn?.id;
   useLayoutEffect(() => {

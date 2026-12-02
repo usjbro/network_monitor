@@ -4,7 +4,7 @@
 import React from 'react';
 import '@testing-library/jest-dom/vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import TerminalApp from '@/app/page';
 import { emit, emitTick, setupPageEventSource, TCP } from './helpers/page-harness';
 
@@ -86,6 +86,52 @@ describe('the page applies whole ticks', () => {
     fireEvent.change(input, { target: { value: 'buffer connections 300' } });
     fireEvent.submit(input.closest('form')!);
     expect(screen.getByText('proc-249')).toBeInTheDocument();
+  });
+
+  // The agent's flow table has no order; the list must not reshuffle each
+  // second. A flow already listed keeps its place, and a new one goes first.
+  it('keeps listed rows in place and puts a new flow first', () => {
+    open();
+    emitTick(1, [row(1), row(2), row(3)]);
+    emitTick(2, [row(3), row(4), row(1), row(2)]);
+    expect(screen.getAllByText(/^proc-\d+/).map((el) => el.textContent?.match(/proc-\d+/)?.[0])).toEqual(['proc-4', 'proc-1', 'proc-2', 'proc-3']);
+  });
+
+  it('keeps a selected connection selected when it falls past the display limit', () => {
+    open();
+    emitTick(1, Array.from({ length: 200 }, (_, i) => row(i)));
+    fireEvent.click(screen.getByText(/^proc-199\b/).closest('tr')!);
+    emitTick(2, [row(500), ...Array.from({ length: 200 }, (_, i) => row(i))]);
+    expect(screen.getByText(/FOR SOCKET \[proc-199:/)).toBeInTheDocument();
+  });
+
+  it('still applies the rest of a tick when one state event in it is malformed', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    open();
+    emitTick(1, [row(1)], { extra: [{ type: 'system_stats', stats: { hostname: 'broken' } }] });
+    expect(screen.getByText('proc-1')).toBeInTheDocument();
+    errors.mockRestore();
+  });
+
+  it('applies nothing from a tick whose snapshot is missing a part', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    open();
+    emit({ type: 'tick_begin', tick: 1, interfaceEpoch: 0, agentTimeMs: 0 });
+    emit({ type: 'connections_snapshot', tick: 1, part: 1, parts: 2, connections: [row(1)] });
+    emit({ type: 'system_stats', stats: { hostname: 'half-tick-host', interfaceName: 'en0', ipAddress: '192.168.1.10', rxTotalMbps: 1, txTotalMbps: 1, rxPpsTotal: 1, txPpsTotal: 1, totalPacketsCaptured: 1 } });
+    emit({ type: 'tick_end', tick: 1 });
+    expect(screen.queryByText('half-tick-host')).not.toBeInTheDocument();
+    expect(screen.queryByText('proc-1')).not.toBeInTheDocument();
+    errors.mockRestore();
+  });
+
+  it('says once, loudly, that an agent still sends connection_update', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    open();
+    emit({ type: 'connection_update', connection: row(1) });
+    emit({ type: 'connection_update', connection: row(2) });
+    expect(errors.mock.calls.filter(([message]) => String(message).includes('connection_update'))).toHaveLength(1);
+    errors.mockRestore();
   });
 
   it('still removes a closed connection at once', () => {
