@@ -1,7 +1,7 @@
 # Event Delivery on Busy Links — Design Spec
 
 **Issue:** KAN-314 — "Agent event queue drops per-flow and snapshot events on busy links, and the UI can show stale rows as current"
-**Status:** Draft for James's approval. No code until the "Decisions" below are approved in chat. Every wire change here is ask-first (CLAUDE.md §6).
+**Status:** James approved all six recommendations in "Decisions" in chat on 2026-12-02, including the wire changes and no feature flag. The implementation plan follows in its own PR.
 
 ## Problem
 
@@ -162,6 +162,13 @@ Each hop reports its own losses to the next hop, in a **`delivery_status`** even
 - **Stale marker:** when no complete tick has arrived for more than 5 s, the Connections, Hosts and Dashboard views show "not updating — last update N s ago", and the rows are greyed instead of looking live. A tab that is receiving ticks but skipping some isn't stale. Its tables are current as of the newest complete tick, and the skips show in the banner instead. That keeps the marker from flickering on a slow tab that still gets a complete tick every few seconds.
 - **Histogram gaps:** when `tick_begin.tick` jumps by more than one, the bandwidth histogram records the skipped ticks as gaps, not as joined-up samples.
 - **Interface switch:** `interface_changed` sets the Connections and Hosts tables to "loading" until the first complete tick whose `interfaceEpoch` matches the new interface, in the same way the bandwidth history is already cleared on `interface_changed`.
+
+## Alternatives considered
+
+- **A bigger broadcast queue** (for example 16,384 lines). Loss would start at a higher flow count, but a slow client would still lose part of a tick. The agent would hold more lines in memory even with no client connected, because `main.rs` keeps an unread receiver. Rejected: it moves the limit without fixing what a client sees.
+- **One `connection_update` batch line per tick, still on the broadcast queue.** This cuts the line count, but a lost batch still loses connections and closes. It's also as large as a snapshot without a snapshot's replace-the-whole-list behaviour. Rejected in favour of a snapshot, which fixes dead rows as well.
+- **Backpressure from client to agent** (the agent waits for the slowest client). This guarantees delivery but lets one stuck tab stall the tick, and with it every other client and the flow table lock. Rejected.
+- **A sequence number on every existing state event** instead of `tick_begin`/`tick_end`. This changes seven event shapes instead of adding two lines. Rejected (Decision 6).
 
 ## Wire changes (ask-first)
 
