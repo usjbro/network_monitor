@@ -175,8 +175,12 @@ export function formatSpeed(bytesPerSec: number): string {
 // KAN-283: the agent measures throughput (system_stats, and the histogram
 // samples built from it) in decimal megabits per second; show it as that.
 // Below 0.01 Mbps two significant digits are kept, so light traffic never
-// reads as zero.
+// reads as zero; below 0.0001 Mbps (a tick spanning a long sleep) it is
+// shown as a bound rather than in exponent notation. A value that is not a
+// measurement shows as "—".
 export function formatMbps(mbps: number): string {
+  if (!Number.isFinite(mbps) || mbps < 0) return '—';
+  if (mbps > 0 && mbps < 0.0001) return '< 0.0001 Mbps';
   return `${Number(mbps === 0 || mbps >= 0.01 ? mbps.toFixed(2) : mbps.toPrecision(2))} Mbps`;
 }
 

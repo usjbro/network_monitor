@@ -94,6 +94,12 @@ describe('formatMbps', () => {
     [0.01, '0.01 Mbps'],
     [0.004099906353874815, '0.0041 Mbps'],
     [1250.5, '1250.5 Mbps'],
+    [0.0001, '0.0001 Mbps'],
+    // A tick that spans a long sleep: never exponent notation.
+    [4.8e-7, '< 0.0001 Mbps'],
+    [Number.NaN, '—'],
+    [Number.POSITIVE_INFINITY, '—'],
+    [-1, '—'],
   ])('shows %s as %s', (mbps, shown) => {
     expect(formatMbps(mbps)).toBe(shown);
   });
