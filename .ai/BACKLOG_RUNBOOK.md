@@ -57,9 +57,9 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 |---|---|---|---|
 | 13 | KAN-283 dashboard KPI cards ~8.4× too high | ✅ #379 | Header bar had the same bug; fixed in the same PR. Total removed (no measured producer). |
 | 14 | KAN-313 cap process-name length | ✅ #380 | 32 bytes; worst-case rollup line 3,896,501 B with 32 control bytes. |
-| 15 | KAN-314 agent event queue drops on busy links | 🔄 PR 2 | Spec approved by James in chat (2026-12-02, all six decisions), merged #381. Plan merged #383; James approved its two spec departures (capture_config stream-only, two ticks per tab). PR 1 (agent delivery) merged #384 (`55e1eac`). PR 2 (connections_snapshot, plan Tasks 5-7) open; then relay bounds, UI and docs. |
+| 15 | KAN-314 agent event queue drops on busy links | 🔄 PR 3 | Spec approved by James in chat (2026-12-02, all six decisions), merged #381. Plan merged #383; James approved its two spec departures (capture_config stream-only, two ticks per tab). PR 1 (agent delivery) merged #384 (`55e1eac`). PR 2 (connections_snapshot, Tasks 5-7) merged #385 (`0ea86ef`). PR 3 (per-tab relay delivery, Task 8) open; then PR 4, UI and docs (Tasks 9-10). |
 | — | KAN-359 flaky follow-stream-route overload test | ✅ #382 | Filed at James's request (2026-12-02) after it failed #381's CI. Test-only; merged `822210e`. |
-| — | KAN-360 flaky query-log-stall unheld-clear test | 🔄 PR | Filed at James's request (2026-12-02) after it failed #384's CI. Test-only: the unheld clear's timeout goes from 50 ms to 5 s. |
+| — | KAN-360 flaky query-log-stall unheld-clear test | ✅ #386 | Filed at James's request (2026-12-02) after it failed #384's CI. Test-only: the unheld clear's timeout goes from 50 ms to 5 s. |
 
 ### Needs James first (not in the queue until decided)
 

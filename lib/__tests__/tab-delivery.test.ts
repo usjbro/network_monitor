@@ -1,0 +1,126 @@
+// KAN-314 Task 8: what one SSE tab holds and sends. A tab keeps the newest
+// complete tick and at most 1,024 stream events, finishes a tick it has
+// started, and reports its own losses plus the agent's since it opened.
+import { describe, expect, it } from 'vitest';
+import { MAX_TAB_STREAM_EVENTS, TabDelivery } from '../tab-delivery';
+import { CompleteTick } from '../tick-assembler';
+
+const tick = (n: number, parts = 1): CompleteTick => ({
+  tick: n,
+  interfaceEpoch: 0,
+  agentTimeMs: 0,
+  events: Array.from({ length: parts }, (_, i) => ({ type: 'connections_snapshot', tick: n, part: i + 1, parts, connections: [] })),
+});
+const packet = (n: number) => ({ type: 'packet', n });
+
+function tab(baseline?: { stateTicksSkipped: number; streamEventsDropped: number }) {
+  const sent: Array<{ type: string; [k: string]: unknown }> = [];
+  const delivery = new TabDelivery((event) => sent.push(event as { type: string }), { agentBaseline: baseline, now: () => 1_000 });
+  return { sent, delivery };
+}
+const types = (sent: Array<{ type: string }>) => sent.map((e) => e.type);
+const statuses = (sent: Array<{ type: string }>) => sent.filter((e) => e.type === 'delivery_status');
+
+describe('TabDelivery', () => {
+  it('holds one tick and 1,024 stream events for a tab that never reads, and counts the rest', () => {
+    expect(MAX_TAB_STREAM_EVENTS).toBe(1024);
+    const { sent, delivery } = tab();
+    for (let n = 1; n <= 50; n++) delivery.offerTick(tick(n));
+    for (let n = 0; n < 5_000; n++) delivery.offerStream(packet(n));
+    expect(sent).toEqual([]);
+    delivery.pump(Infinity);
+    expect(statuses(sent)).toEqual([{ type: 'delivery_status', stateTicksSkipped: 49, streamEventsDropped: 3_976, sinceMs: 1_000 }]);
+    const packets = sent.filter((e) => e.type === 'packet');
+    expect(packets).toHaveLength(1_024);
+    expect(packets[0]).toEqual(packet(3_976));
+    expect(sent.filter((e) => e.type === 'tick_begin')).toEqual([{ type: 'tick_begin', tick: 50, interfaceEpoch: 0, agentTimeMs: 0 }]);
+  });
+
+  it('finishes a tick it has started, then sends only the newest', () => {
+    const { sent, delivery } = tab();
+    delivery.offerTick(tick(1, 6));
+    delivery.pump(5); // tick_begin and four parts
+    expect(types(sent)).toEqual(['tick_begin', 'connections_snapshot', 'connections_snapshot', 'connections_snapshot', 'connections_snapshot']);
+    delivery.offerTick(tick(2));
+    delivery.offerTick(tick(3));
+    delivery.pump(Infinity);
+    expect(sent.filter((e) => e.type === 'tick_begin' || e.type === 'tick_end').map((e) => `${e.type}:${e.tick}`))
+      .toEqual(['tick_begin:1', 'tick_end:1', 'tick_begin:3', 'tick_end:3']);
+    expect(sent.filter((e) => e.type === 'connections_snapshot' && e.tick === 1)).toHaveLength(6);
+    expect(statuses(sent)).toEqual([expect.objectContaining({ stateTicksSkipped: 1, streamEventsDropped: 0 })]);
+  });
+
+  it('sends ticks under a constant stream, at most 64 stream events between two tick events', () => {
+    const { sent, delivery } = tab();
+    delivery.offerTick(tick(1, 3));
+    for (let round = 0; round < 40; round++) {
+      for (let n = 0; n < 20; n++) delivery.offerStream(packet(n));
+      delivery.pump(10);
+    }
+    const tickEvents = sent.map((e, i) => (e.type === 'packet' ? -1 : i)).filter((i) => i >= 0);
+    expect(types(sent).filter((t) => t !== 'packet')).toEqual(['tick_begin', 'connections_snapshot', 'connections_snapshot', 'connections_snapshot', 'tick_end']);
+    expect(tickEvents[0]).toBeLessThanOrEqual(64);
+    for (let i = 1; i < tickEvents.length; i++) expect(tickEvents[i] - tickEvents[i - 1] - 1).toBeLessThanOrEqual(64);
+  });
+
+  it('drops a held tick from before an agent disconnect, but finishes one it has started', () => {
+    const { sent, delivery } = tab();
+    delivery.offerTick(tick(1, 2));
+    delivery.pump(2);
+    delivery.offerTick(tick(2));
+    delivery.agentDisconnected();
+    delivery.offerStream({ type: 'connection_status', connected: false });
+    delivery.pump(Infinity);
+    expect(sent.map((e) => `${e.type}:${e.tick ?? ''}`)).toEqual(['tick_begin:1', 'connections_snapshot:1', 'connections_snapshot:1', 'tick_end:1', 'connection_status:']);
+  });
+
+  it('never drops a connection_status for a backlog of stream events', () => {
+    const { sent, delivery } = tab();
+    delivery.offerStream({ type: 'connection_status', connected: false });
+    for (let n = 0; n < 2_000; n++) delivery.offerStream(packet(n));
+    delivery.pump(Infinity);
+    expect(sent.filter((e) => e.type === 'connection_status')).toEqual([{ type: 'connection_status', connected: false }]);
+    expect(sent.filter((e) => e.type === 'packet')).toHaveLength(1_023);
+  });
+
+  it('reports only the agent losses since the tab opened, and never goes down across a reconnect', () => {
+    const { sent, delivery } = tab({ stateTicksSkipped: 2, streamEventsDropped: 1_840 });
+    delivery.offerTick(tick(1));
+    delivery.pump(Infinity);
+    expect(statuses(sent)).toEqual([]);
+    delivery.agentStatus({ stateTicksSkipped: 2, streamEventsDropped: 1_850 });
+    delivery.pump(Infinity);
+    expect(statuses(sent)).toEqual([{ type: 'delivery_status', stateTicksSkipped: 0, streamEventsDropped: 10, sinceMs: 1_000 }]);
+    // The relay reconnects; the new agent connection counts from 0.
+    delivery.agentDisconnected();
+    delivery.agentStatus({ stateTicksSkipped: 1, streamEventsDropped: 3 });
+    delivery.pump(Infinity);
+    expect(statuses(sent).at(-1)).toEqual({ type: 'delivery_status', stateTicksSkipped: 1, streamEventsDropped: 13, sinceMs: 1_000 });
+    expect(statuses(sent)).toHaveLength(2);
+  });
+
+  it('sends a status to a reading tab only when something was lost', () => {
+    const { sent, delivery } = tab();
+    for (let n = 1; n <= 5; n++) {
+      delivery.offerTick(tick(n));
+      delivery.offerStream(packet(n));
+      delivery.pump(Infinity);
+    }
+    expect(statuses(sent)).toEqual([]);
+    for (let n = 0; n < MAX_TAB_STREAM_EVENTS + 1; n++) delivery.offerStream(packet(n));
+    delivery.pump(Infinity);
+    expect(statuses(sent)).toEqual([expect.objectContaining({ stateTicksSkipped: 0, streamEventsDropped: 1 })]);
+  });
+
+  it('keeps each tab’s counts its own', () => {
+    const slow = tab();
+    const fast = tab();
+    for (let n = 1; n <= 10; n++) {
+      for (const t of [slow, fast]) t.delivery.offerTick(tick(n));
+      fast.delivery.pump(Infinity);
+    }
+    slow.delivery.pump(Infinity);
+    expect(statuses(fast.sent)).toEqual([]);
+    expect(statuses(slow.sent)).toEqual([expect.objectContaining({ stateTicksSkipped: 9 })]);
+  });
+});

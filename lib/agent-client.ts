@@ -86,6 +86,10 @@ export class AgentClient extends EventEmitter {
   // KAN-314: likewise the latest capture_config. The agent sends it on change
   // and on connect, no longer every tick.
   private captureConfig: unknown = undefined;
+  // KAN-314: and the latest delivery_status (this relay's own losses at the
+  // agent, cumulative on the connection), so a tab that opens later counts
+  // only the losses after it opened.
+  private deliveryStatus: unknown = undefined;
   // KAN-129: requests awaiting a correlated reply (lib/agent-request.ts).
   private requests = new PendingRequests();
   // Set while dropping the rest of an over-ceiling reply line.
@@ -138,6 +142,7 @@ export class AgentClient extends EventEmitter {
       this.authenticated = false;
       this.ioSeriesStatus = undefined;
       this.captureConfig = undefined;
+      this.deliveryStatus = undefined;
       this.resetLine();
       this.waitingForDrain = false;
       this.discardingLine = false;
@@ -277,6 +282,7 @@ export class AgentClient extends EventEmitter {
     }
     if (type === 'io_series_status') this.ioSeriesStatus = event;
     if (type === 'capture_config') this.captureConfig = event;
+    if (type === 'delivery_status') this.deliveryStatus = event;
     this.emit('event', event);
   }
 
@@ -351,6 +357,10 @@ export class AgentClient extends EventEmitter {
 
   latestCaptureConfig(): unknown {
     return this.authenticated ? this.captureConfig : undefined;
+  }
+
+  latestDeliveryStatus(): unknown {
+    return this.authenticated ? this.deliveryStatus : undefined;
   }
 
   isConnected(): boolean {

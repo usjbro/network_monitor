@@ -48,6 +48,8 @@ Two consequences for a client:
 
 The browser does both with `lib/tick-assembler.ts`, which hands a stream event back at once and a tick only when it is complete; `app/page.tsx` then applies the whole tick in one React batch.
 
+**The relay delivers the same two classes per browser tab** (`lib/tab-delivery.ts`, wired in `lib/stream-response.ts`). Each tab assembles ticks with its own `TickAssembler`, so a tick without its `tick_end` never reaches it, and writes to its SSE stream only while the stream has room (`desiredSize > 0`). A tab that falls behind holds at most the newest complete tick it hasn't started, the tick it is sending, and 1,024 stream events. A tick it has started is always finished; every held tick a newer one replaces is skipped, and every stream event over 1,024 is dropped, oldest first, except `connection_status`, which is never dropped. Stream events go out first, at most 64 between two tick events. When the relay loses the agent, each tab drops its held tick and its half-assembled one, and its `connection_status` waits for a tick already being sent.
+
 **On connect** the agent writes `io_series_status`, then `capture_config`, before anything else. After any queue drop it writes `capture_config` again, in case the drop lost a change.
 
 ### `tick_begin` / `tick_end` (KAN-314)
@@ -70,6 +72,8 @@ A tick is complete only when its `tick_end` arrives. A client should discard a t
 ```
 
 This client's own losses, written only to it. Counts are cumulative since `sinceMs`, the wall-clock start of its connection (ms since the Unix epoch). Sent at most once a second, and only when a count changed. `streamEventsDropped` for this client is also added to the all-clients `relayLaggedEvents` in `capture_stats`.
+
+The agent's client is the relay, so the relay never forwards the agent's `delivery_status` as is. Each browser tab gets its own, with the same fields: the tab's own skips and drops in the relay, plus the agent's increase since the tab opened (the relay keeps the agent's latest one as the starting point for a new tab). When the relay reconnects to the agent, whose counts restart at 0, the tab carries the old connection's increase forward, so its counts never go down. `sinceMs` is when the tab opened. The relay sends one whenever either count changes and the tab has room.
 
 ### `connections_snapshot` (KAN-314)
 

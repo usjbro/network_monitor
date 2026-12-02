@@ -28,9 +28,9 @@ describe('the SSE stream drops registered reply types defensively', () => {
     await reader.read(); // connection_status
 
     agent.emit('event', { type: 'tcp_samples', requestId: 'a'.repeat(32), connectionId: 'c', found: false });
-    agent.emit('event', { type: 'agent_status', capturing: true });
+    agent.emit('event', { type: 'finding', id: 'f1' });
     const next = decoder.decode((await reader.read()).value);
-    expect(next).toContain('agent_status');
+    expect(next).toContain('finding');
     expect(next).not.toContain('tcp_samples');
     await reader.cancel();
   });
@@ -63,9 +63,9 @@ it('even a directly injected stream_data reply stays out of both SSE feeds', asy
   await Promise.all(feeds.map(feed => feed.read()));
   try {
     agent.emit('event', { type: 'stream_data', content: 'private' });
-    agent.emit('event', { type: 'capture_stats' });
+    agent.emit('event', { type: 'finding' });
     for (const feed of feeds) {
-      expect(new TextDecoder().decode((await feed.read()).value)).toBe('data: {"type":"capture_stats"}\n\n');
+      expect(new TextDecoder().decode((await feed.read()).value)).toBe('data: {"type":"finding"}\n\n');
     }
   } finally {
     await Promise.all(feeds.map(feed => feed.cancel()));

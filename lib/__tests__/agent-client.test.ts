@@ -31,8 +31,9 @@ describe('AgentClient', () => {
     client.stop();
   });
 
-  // JAM-18 and KAN-314: the relay caches the shared IO graph series set and
-  // the capture_config (sent on change and on connect, not per tick).
+  // JAM-18 and KAN-314: the relay caches the shared IO graph series set, the
+  // capture_config (sent on change and on connect, not per tick) and its own
+  // delivery_status, which a tab opening later counts from.
   it.each([
     {
       name: 'io_series_status',
@@ -48,6 +49,15 @@ describe('AgentClient', () => {
       lines: ['{"type":"capture_config","config":{"snaplen":65535}}', '{"type":"capture_config","config":{"filter":"tcp","snaplen":65535}}'],
       latest: (client: AgentClient) => client.latestCaptureConfig(),
       expected: { type: 'capture_config', config: { filter: 'tcp', snaplen: 65535 } },
+    },
+    {
+      name: 'delivery_status',
+      lines: [
+        '{"type":"delivery_status","stateTicksSkipped":1,"streamEventsDropped":4,"sinceMs":1790400000000}',
+        '{"type":"delivery_status","stateTicksSkipped":2,"streamEventsDropped":9,"sinceMs":1790400000000}',
+      ],
+      latest: (client: AgentClient) => client.latestDeliveryStatus(),
+      expected: { type: 'delivery_status', stateTicksSkipped: 2, streamEventsDropped: 9, sinceMs: 1790400000000 },
     },
   ])('keeps the latest $name for later subscribers and forgets it on disconnect', async ({ lines, latest, expected }) => {
     let agentSocket: net.Socket | undefined;
