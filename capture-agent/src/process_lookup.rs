@@ -17,15 +17,8 @@ pub const MAX_PROCESS_NAME_BYTES: usize = 32;
 
 /// Cuts `name` to at most `MAX_PROCESS_NAME_BYTES`, at a UTF-8 character
 /// boundary. A name within the limit is returned unchanged.
-pub fn cap_process_name(name: &str) -> String {
-    if name.len() <= MAX_PROCESS_NAME_BYTES {
-        return name.to_string();
-    }
-    let mut end = MAX_PROCESS_NAME_BYTES;
-    while !name.is_char_boundary(end) {
-        end -= 1;
-    }
-    name[..end].to_string()
+pub(crate) fn cap_process_name(name: &str) -> String {
+    name[..name.floor_char_boundary(MAX_PROCESS_NAME_BYTES)].to_string()
 }
 
 /// Parses `lsof -i -n -P` output. Lines look like:
