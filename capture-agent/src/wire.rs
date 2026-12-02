@@ -492,7 +492,9 @@ pub enum AgentEvent {
         agent_time_ms: u64,
     },
     /// KAN-314: closes the tick `TickBegin` opened.
-    TickEnd { tick: u64 },
+    TickEnd {
+        tick: u64,
+    },
     /// KAN-314: this client's own delivery losses, cumulative since
     /// `since_ms` (the start of its connection). Never broadcast.
     #[serde(rename_all = "camelCase")]
