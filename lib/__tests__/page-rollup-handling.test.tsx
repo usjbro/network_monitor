@@ -3,7 +3,7 @@
 // KAN-131: app/page.tsx's onmessage handler for the bounded rollups. The
 // Hosts tab must never show a partial or unreadable list as a complete one,
 // and one table's bad event must not touch the other's.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
@@ -201,6 +201,29 @@ describe.each(TABLES)('$table', ({ table, rollup, rowsKey, old, other, otherRoll
     expect(screen.queryByText('ptr.example.net')).not.toBeInTheDocument();
     send(rollup(['10.0.0.1']));
     expect(screen.getByText('ptr.example.net')).toBeInTheDocument();
+  });
+
+  // KAN-323: enrich clear removes what was looked up; later results show.
+  it('enrich clear removes ownership results and PTR names from the rows', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({}) })));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    openHosts();
+    show(table);
+    send(rollup(['10.0.0.1']));
+    send(enrichmentEvent('10.0.0.1', 'before.example.net'));
+    expect(screen.getByText('before.example.net')).toBeInTheDocument();
+
+    await act(async () => {
+      const input = screen.getByPlaceholderText(/Type CLI command/i);
+      fireEvent.change(input, { target: { value: 'enrich clear' } });
+      fireEvent.submit(input.closest('form')!);
+    });
+    expect(screen.queryByText('before.example.net')).not.toBeInTheDocument();
+    send(rollup(['10.0.0.1']));
+    expect(screen.queryByText('before.example.net')).not.toBeInTheDocument();
+
+    send(enrichmentEvent('10.0.0.1', 'after.example.net'));
+    expect(screen.getByText('after.example.net')).toBeInTheDocument();
   });
 
   it('a later result replaces what is on screen', () => {

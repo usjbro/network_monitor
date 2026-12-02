@@ -59,7 +59,7 @@ import {
   mapIoSeriesStatusEvent,
 } from '@/lib/agent-mapping';
 import { mapDecryptedPayloadEvent } from '@/lib/decrypted-mapping';
-import { applyEnrichmentEvent } from '@/lib/enrichment-mapping';
+import { applyEnrichmentEvent, withoutEnrichment } from '@/lib/enrichment-mapping';
 import { EnrichmentMap, replaceHostRows, withEnrichment } from '@/lib/rollup-state';
 import { isTraceComplete, mergeGeoHopUpdate, mergeTracerouteHop } from '@/lib/traceroute-state';
 import { HeaderBar } from '@/components/HeaderBar';
@@ -619,12 +619,18 @@ export default function TerminalApp() {
   // cache+log clear — a stale "Looking up…" or "Unavailable" badge left over
   // from before the clear would be misleading once enrichment is off and the
   // cache is gone.
+  // KAN-323: results already on screen go too. The tables are rebuilt from
+  // the rows as received, which never carry enrichment themselves.
   const resetAfterClear = () => {
     setEnrichmentMode('off');
     for (const timer of lookupTimers.current.values()) clearTimeout(timer);
     lookupTimers.current.clear();
     setLookingUpIds(new Set());
     setUnavailableIds(new Set());
+    rollupEnrichment.current.clear();
+    setConnections(withoutEnrichment);
+    setEndpoints((prev) => (prev.status === 'ready' ? { ...prev, rows: endpointRows.current } : prev));
+    setConversations((prev) => (prev.status === 'ready' ? { ...prev, rows: conversationRows.current } : prev));
   };
 
   const enrichmentControl = async (action: string) => {

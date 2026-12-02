@@ -366,3 +366,35 @@ it.each(['enrich on', 'enrich background on'])('reshows disclosure on every succ
   await runCommand(command);
   expect(screen.getByText(disclosure)).toBeInTheDocument();
 });
+
+// KAN-323: a clear the server ran (or failed partway) removes every
+// ownership result and PTR name already on screen; a result that arrives
+// after enrichment is turned on again still shows.
+const enrichmentResult = (org: string, remoteHostname: string) => ({
+  type: 'connection_enrichment', connectionId: 'conn-1', remoteAddr: '93.184.216.34', remoteHostname,
+  enrichment: { org, source: 'rdap', fetchedAt: '2026-12-01T00:00:00.000Z' },
+});
+
+it.each([
+  ['succeeds', () => success() as Response],
+  ['fails on the server', () => ({ ok: false, status: 500, json: async () => ({ error: 'clear failed' }) }) as Response],
+  ['times out on the server', () => ({ ok: false, status: 500, json: async () => ({ error: 'clear timed out' }) }) as Response],
+])('removes ownership results from the connection when the clear %s', async (_outcome, response) => {
+  render(<TerminalApp />);
+  showConnection();
+  await runCommand('conn');
+  await runCommand('enrich on');
+  act(() => emit(enrichmentResult('Before Clear Org', 'before.example.net')));
+  expect(screen.getByText('Before Clear Org')).toBeInTheDocument();
+  expect(screen.getAllByText('before.example.net').length).toBeGreaterThan(0);
+
+  vi.mocked(fetch).mockResolvedValueOnce(response());
+  await runCommand('enrich clear');
+  await runCommand('enrich on');
+  expect(screen.queryByText('Before Clear Org')).not.toBeInTheDocument();
+  expect(screen.queryByText('before.example.net')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Not yet looked up/ })).toBeInTheDocument();
+
+  act(() => emit(enrichmentResult('After Clear Org', 'after.example.net')));
+  expect(screen.getByText('After Clear Org')).toBeInTheDocument();
+});

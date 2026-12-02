@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyEnrichmentEvent, buildEnrichmentEvent, extractDomainRdap, extractIpRdap, extractWhois } from '../enrichment-mapping';
+import { applyEnrichmentEvent, buildEnrichmentEvent, extractDomainRdap, extractIpRdap, extractWhois, withoutEnrichment } from '../enrichment-mapping';
 import { WHOIS_ALLOWLIST } from '../enrichment/whois-client';
 import { NetworkConnection } from '../types';
 
@@ -215,5 +215,28 @@ describe('extractWhois — only allowlisted org-level field patterns are ever ex
     const result = extractWhois(text, entry);
     expect(result.org).toBe('Example Org');
     expect(JSON.stringify(result)).not.toContain('jane@example.test');
+  });
+});
+
+// KAN-323: enrich clear drops results and looked-up PTR names, nothing else.
+describe('withoutEnrichment', () => {
+  const plain = {
+    id: 'conn-1', protocol: 'HTTPS/TLS', appLayerProtocol: 'HTTPS/TLS', transportProtocol: 'TCP',
+    osiStack: 'x', localAddr: '192.168.1.10', localPort: 51000, remoteAddr: '93.184.216.34', remotePort: 443,
+    processName: 'Safari', pid: 1234, rxSpeed: 0, txSpeed: 0, rxBytesTotal: 0, txBytesTotal: 0,
+    latencyMs: 0, packetLoss: 0, status: 'ESTABLISHED', encryption: 'TLS', sparkline: [],
+  } as unknown as NetworkConnection;
+
+  it('removes the enrichment and PTR name and keeps the rest', () => {
+    const enriched = {
+      ...plain, remoteHostname: 'ptr.example.net',
+      enrichment: { org: 'Example Org', source: 'rdap', fetchedAt: '2026-12-01T00:00:00.000Z' },
+    } as NetworkConnection;
+    expect(withoutEnrichment([enriched])).toEqual([plain]);
+  });
+
+  it('returns the same list when nothing was looked up', () => {
+    const list = [plain];
+    expect(withoutEnrichment(list)).toBe(list);
   });
 });
