@@ -11,7 +11,7 @@ import {
   Apple,
 } from 'lucide-react';
 import { CaptureConfig, CaptureFileStatus, NetworkInterface, SystemStats, TerminalTheme, ThemeConfig } from '@/lib/types';
-import { THEMES, formatSpeed } from '@/lib/osi-engine';
+import { THEMES, formatMbps } from '@/lib/osi-engine';
 
 interface HeaderBarProps {
   // `null` until the agent's first `system_stats` tick arrives (issue #64)
@@ -154,7 +154,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <Activity className="h-3.5 w-3.5 text-emerald-400 animate-pulse" />
             <span className="opacity-70">RX:</span>
             <span className="font-bold text-emerald-400">
-              {stats ? formatSpeed(stats.rxTotalMbps * 1024 * 1024) : '—'}
+              {stats ? formatMbps(stats.rxTotalMbps) : '—'}
             </span>
           </div>
 
@@ -162,7 +162,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <Activity className="h-3.5 w-3.5 text-sky-400 animate-pulse" />
             <span className="opacity-70">TX:</span>
             <span className="font-bold text-sky-400">
-              {stats ? formatSpeed(stats.txTotalMbps * 1024 * 1024) : '—'}
+              {stats ? formatMbps(stats.txTotalMbps) : '—'}
             </span>
           </div>
         </div>

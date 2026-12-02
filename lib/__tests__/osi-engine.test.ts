@@ -2,7 +2,7 @@
 // formatBytes, STATIC_LAYER_INFO, and THEMES. Exercised transitively by
 // many component tests already, but had no dedicated unit test.
 import { describe, expect, it } from 'vitest';
-import { STATIC_LAYER_INFO, THEMES, formatBytes, formatSpeed } from '@/lib/osi-engine';
+import { STATIC_LAYER_INFO, THEMES, formatBytes, formatMbps, formatSpeed } from '@/lib/osi-engine';
 import { TerminalTheme } from '@/lib/types';
 
 describe('formatSpeed', () => {
@@ -82,5 +82,19 @@ describe('THEMES', () => {
     for (const key of Object.keys(THEMES) as TerminalTheme[]) {
       expect(THEMES[key].id).toBe(key);
     }
+  });
+});
+
+describe('formatMbps', () => {
+  it.each([
+    [0, '0 Mbps'],
+    [10, '10 Mbps'],
+    [8.632047904191618, '8.63 Mbps'],
+    [0.125, '0.13 Mbps'],
+    [0.01, '0.01 Mbps'],
+    [0.004099906353874815, '0.0041 Mbps'],
+    [1250.5, '1250.5 Mbps'],
+  ])('shows %s as %s', (mbps, shown) => {
+    expect(formatMbps(mbps)).toBe(shown);
   });
 });

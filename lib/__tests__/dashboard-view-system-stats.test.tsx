@@ -72,6 +72,43 @@ describe('DashboardView system_stats rendering', () => {
     expect(screen.getByText('TX: 0.13 Mbps')).toBeInTheDocument();
   });
 
+  // KAN-283: the cards showed the agent's decimal Mbps as if it were MiB/s
+  // (8.39x too high) and a "Total" that was the rate times 60 s.
+  it('shows the measured rates in the KPI cards in decimal Mbps, as the tooltip does', () => {
+    render(
+      <DashboardView
+        {...baseProps}
+        stats={{ ...liveStats, rxTotalMbps: 10, txTotalMbps: 8.632047904191618 }}
+        historyRx={[10]}
+        historyTx={[8.632047904191618]}
+      />
+    );
+    expect(screen.getByText('10 Mbps')).toBeInTheDocument();
+    expect(screen.getByText('8.63 Mbps')).toBeInTheDocument();
+    expect(screen.getByText('RX: 10 Mbps')).toBeInTheDocument();
+    expect(screen.getByText('TX: 8.63 Mbps')).toBeInTheDocument();
+    expect(screen.queryByText(/MB\/s/)).not.toBeInTheDocument();
+  });
+
+  it('never shows light traffic as zero', () => {
+    render(
+      <DashboardView
+        {...baseProps}
+        stats={{ ...liveStats, rxTotalMbps: 0.004099906353874815, txTotalMbps: 0 }}
+        historyRx={[0.004099906353874815]}
+        historyTx={[0]}
+      />
+    );
+    expect(screen.getByText('0.0041 Mbps')).toBeInTheDocument();
+    expect(screen.getByText('RX: 0.0041 Mbps')).toBeInTheDocument();
+    expect(screen.getByText('0 Mbps')).toBeInTheDocument();
+  });
+
+  it('shows no unmeasured "Total" in the KPI cards', () => {
+    render(<DashboardView {...baseProps} stats={liveStats} />);
+    expect(screen.queryByText(/Total:/)).not.toBeInTheDocument();
+  });
+
   it('shows "—" placeholders in the KPI cards before any system_stats event arrives', () => {
     render(<DashboardView {...baseProps} stats={null} />);
     expect(screen.getAllByText('—').length).toBeGreaterThan(0);

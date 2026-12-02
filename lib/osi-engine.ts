@@ -172,6 +172,14 @@ export function formatSpeed(bytesPerSec: number): string {
   return `${(bytesPerSec / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
 }
 
+// KAN-283: the agent measures throughput (system_stats, and the histogram
+// samples built from it) in decimal megabits per second; show it as that.
+// Below 0.01 Mbps two significant digits are kept, so light traffic never
+// reads as zero.
+export function formatMbps(mbps: number): string {
+  return `${Number(mbps === 0 || mbps >= 0.01 ? mbps.toFixed(2) : mbps.toPrecision(2))} Mbps`;
+}
+
 // Utility: format total bytes
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
