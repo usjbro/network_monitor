@@ -24,8 +24,8 @@ class FakeEnrichmentClient extends EventEmitter implements StreamEnrichmentClien
   getMode(): 'off' | 'on-demand' | 'background' {
     return 'off';
   }
-  notifyObservedConnections(): void {
-    // not exercised by this test
+  notifyObservedConnections(_conns: Array<{ id: string; remoteAddr: string }>): void {
+    // replaced where a test exercises it
   }
 }
 
@@ -73,5 +73,37 @@ describe('GET /api/stream forwards connection_enrichment from the real route', (
 
     await response.body!.cancel();
     expect(enrichment.listenerCount('result')).toBe(0);
+  });
+});
+
+// KAN-314: connections arrive as connections_snapshot parts, not one
+// connection_update each. Background enrichment still queues every one.
+describe('background enrichment sees every connection in a snapshot part', () => {
+  it('queues each { id, remoteAddr } of the part in one call', async () => {
+    const agent = new FakeAgentClient();
+    const calls: Array<Array<{ id: string; remoteAddr: string }>> = [];
+    const enrichment = new FakeEnrichmentClient();
+    enrichment.getMode = () => 'background';
+    enrichment.notifyObservedConnections = (conns: Array<{ id: string; remoteAddr: string }>) => {
+      calls.push(conns);
+    };
+    const response = buildStreamResponse({ agent, enrichment });
+    agent.emit('event', {
+      type: 'connections_snapshot', tick: 1, part: 1, parts: 1,
+      connections: [{ id: 'a', remoteAddr: '93.184.216.34' }, { id: 'b', remoteAddr: '1.1.1.1' }, { id: 'c' }],
+    });
+    expect(calls).toEqual([[{ id: 'a', remoteAddr: '93.184.216.34' }, { id: 'b', remoteAddr: '1.1.1.1' }]]);
+    await response.body!.cancel();
+  });
+
+  it('queues nothing outside background mode', async () => {
+    const agent = new FakeAgentClient();
+    const enrichment = new FakeEnrichmentClient();
+    let called = false;
+    enrichment.notifyObservedConnections = () => { called = true; };
+    const response = buildStreamResponse({ agent, enrichment });
+    agent.emit('event', { type: 'connections_snapshot', tick: 1, part: 1, parts: 1, connections: [{ id: 'a', remoteAddr: '93.184.216.34' }] });
+    expect(called).toBe(false);
+    await response.body!.cancel();
   });
 });

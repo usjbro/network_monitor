@@ -145,12 +145,16 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
         // ask per-connection. EnrichmentClient.notifyObservedConnections
         // already no-ops outside background mode and already filters
         // private/reserved IPs internally, so this call site doesn't need
-        // its own guard beyond the mode check.
-        if (event && (event as { type?: string }).type === 'connection_update') {
-          const conn = (event as { connection?: { id?: string; remoteAddr?: string } }).connection;
-          if (conn?.id && conn?.remoteAddr && enrichmentClient.getMode() === 'background') {
-            enrichmentClient.notifyObservedConnections([{ id: conn.id, remoteAddr: conn.remoteAddr }]);
-          }
+        // its own guard beyond the mode check. KAN-314: connections arrive
+        // as connections_snapshot parts; one call per part.
+        if (type === 'connections_snapshot' && enrichmentClient.getMode() === 'background') {
+          const rows = (event as { connections?: unknown }).connections;
+          const observed = (Array.isArray(rows) ? rows : []).flatMap((row: { id?: unknown; remoteAddr?: unknown } | null) =>
+            typeof row?.id === 'string' && typeof row.remoteAddr === 'string' && row.id && row.remoteAddr
+              ? [{ id: row.id, remoteAddr: row.remoteAddr }]
+              : [],
+          );
+          if (observed.length > 0) enrichmentClient.notifyObservedConnections(observed);
         }
       };
       onStatus = (status: { connected: boolean }) => {
