@@ -763,13 +763,14 @@ fn authentication_rejects_without_feed_or_control_side_effects() {
     // JAM-18: every authenticated connection is first sent the current IO
     // graph series set, then (KAN-314) the current capture_config. Those two
     // lines are the only thing allowed before the HTTP line closes the
-    // connection: no event feed, no control effect.
+    // connection: no event feed, no control effect. Serde writes an internally
+    // tagged event's "type" first, so a prefix match identifies each line
+    // without parsing it.
     let mut text = String::new();
     for expected in ["io_series_status", "capture_config"] {
         http.read_line(&mut text).unwrap();
-        let bootstrap: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(
-            bootstrap["type"], expected,
+        assert!(
+            text.starts_with(&format!("{{\"type\":\"{expected}\"")),
             "unexpected bootstrap line: {text}"
         );
         text.clear();
