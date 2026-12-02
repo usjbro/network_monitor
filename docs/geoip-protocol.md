@@ -12,7 +12,7 @@ SSE event) / `lib/types.ts` (consumes it).
 
 Reuses the existing `GET /api/stream` SSE connection — not a new port or
 endpoint. `geo_hop_update` lines are interleaved with
-`connection_update`/`packet`/`layer_update`/`connection_status`/
+`tick_begin`/`connections_snapshot`/`packet`/`layer_update`/`connection_status`/
 `traceroute_hop` lines on the same stream.
 
 ## `geo_hop_update`

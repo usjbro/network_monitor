@@ -364,20 +364,12 @@ pub struct FindingJson {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
-    // Boxed alongside `Packet` below: `ConnectionJson` (~320B, mostly its
-    // nine `String` fields) is otherwise by far the largest variant once
-    // `Packet` is boxed, and every `AgentEvent` gets cloned into a
-    // 1024-slot broadcast channel — every slot would pay that worst case
-    // regardless of which variant it actually holds. Also what keeps
-    // `clippy::large_enum_variant` (`-D warnings` in CI) satisfied.
-    ConnectionUpdate {
-        connection: Box<ConnectionJson>,
-    },
     ConnectionClosed {
         id: String,
     },
-    // Boxed because packet dumps and field lists can grow; see the
-    // `ConnectionUpdate` comment above for why boxing matters here.
+    // Boxed because packet dumps and field lists can grow, and every
+    // variant pays the largest one's size. Also what keeps
+    // `clippy::large_enum_variant` (`-D warnings` in CI) satisfied.
     Packet {
         packet: Box<PacketJson>,
     },
@@ -449,7 +441,7 @@ pub enum AgentEvent {
     },
     /// Measured protocol hierarchy (JAM-13) — cumulative since capture
     /// start, not a snapshot of currently-live flows. Boxed for the same
-    /// `clippy::large_enum_variant` reason as `ConnectionUpdate`/`Packet`
+    /// `clippy::large_enum_variant` reason as `Packet`
     /// above; the tree itself can grow arbitrarily wide as new protocols
     /// are observed.
     ProtocolHierarchyUpdate {
@@ -494,6 +486,15 @@ pub enum AgentEvent {
     /// KAN-314: closes the tick `TickBegin` opened.
     TickEnd {
         tick: u64,
+    },
+    /// KAN-314: one part of the tick's whole connection list, which replaces
+    /// the client's list once every part of a complete tick has arrived. A
+    /// state event, between `tick_begin` and `tick_end`.
+    ConnectionsSnapshot {
+        tick: u64,
+        part: u32,
+        parts: u32,
+        connections: Vec<ConnectionJson>,
     },
     /// KAN-314: this client's own delivery losses, cumulative since
     /// `since_ms` (the start of its connection). Never broadcast.
@@ -1479,6 +1480,30 @@ pub fn answer_tcp_samples(
     encode_tcp_samples_reply(tcp_samples_reply(request, view), max_line_bytes)
 }
 
+/// KAN-314: the most connections one `connections_snapshot` part holds.
+pub const CONNECTIONS_SNAPSHOT_PART_ROWS: usize = 1_000;
+
+/// One tick's connection list as `connections_snapshot` lines of at most
+/// `CONNECTIONS_SNAPSHOT_PART_ROWS` rows each, numbered from 1. An empty list
+/// is still one part, with no connections.
+pub fn connections_snapshot_lines(tick: u64, connections: Vec<ConnectionJson>) -> Vec<String> {
+    let parts = connections
+        .len()
+        .div_ceil(CONNECTIONS_SNAPSHOT_PART_ROWS)
+        .max(1);
+    let mut rows = connections.into_iter();
+    (1..=parts)
+        .map(|part| {
+            encode_event(&AgentEvent::ConnectionsSnapshot {
+                tick,
+                part: part as u32,
+                parts: parts as u32,
+                connections: rows.by_ref().take(CONNECTIONS_SNAPSHOT_PART_ROWS).collect(),
+            })
+        })
+        .collect()
+}
+
 pub fn encode_event(event: &AgentEvent) -> String {
     let mut line = serde_json::to_string(event).expect("AgentEvent serialization cannot fail");
     line.push('\n');
@@ -1529,7 +1554,7 @@ mod tests {
     use serde_json::{json, Value};
 
     /// Shared fixture for `ConnectionJson` tests: fills every field with the
-    /// same baseline values `encodes_connection_update_as_one_json_line_camel_case`
+    /// same baseline values `encodes_a_snapshot_row_as_camel_case`
     /// has historically used, so individual tests only need to override the
     /// field(s) under test via struct-update syntax (`..fixture_connection_json()`).
     fn fixture_connection_json() -> ConnectionJson {
@@ -1562,32 +1587,28 @@ mod tests {
     #[test]
     fn omits_latency_ms_when_not_measured() {
         // JAM-156: unmeasured latency is absent on the wire, not 0.
-        let measured = encode_event(&AgentEvent::ConnectionUpdate {
-            connection: Box::new(ConnectionJson {
-                latency_ms: Some(20.0),
-                ..fixture_connection_json()
-            }),
-        });
+        let measured = serde_json::to_string(&ConnectionJson {
+            latency_ms: Some(20.0),
+            ..fixture_connection_json()
+        })
+        .unwrap();
         assert!(measured.contains("\"latencyMs\":20.0"), "{measured}");
-        let unmeasured = encode_event(&AgentEvent::ConnectionUpdate {
-            connection: Box::new(ConnectionJson {
-                latency_ms: None,
-                ..fixture_connection_json()
-            }),
-        });
+        let unmeasured = serde_json::to_string(&ConnectionJson {
+            latency_ms: None,
+            ..fixture_connection_json()
+        })
+        .unwrap();
         assert!(!unmeasured.contains("latencyMs"), "{unmeasured}");
     }
 
     #[test]
-    fn encodes_connection_update_as_one_json_line_camel_case() {
-        let event = AgentEvent::ConnectionUpdate {
-            connection: Box::new(fixture_connection_json()),
-        };
-        let line = encode_event(&event);
+    fn encodes_a_snapshot_row_as_camel_case() {
+        let lines = connections_snapshot_lines(1, vec![fixture_connection_json()]);
+        let line = &lines[0];
         assert!(line.ends_with('\n'));
         assert!(line.contains("\"appLayerProtocol\":\"HTTPS/TLS\""));
         assert!(line.contains("\"processName\":\"Safari\""));
-        assert!(line.contains("\"type\":\"connection_update\""));
+        assert!(line.starts_with("{\"type\":\"connections_snapshot\""));
     }
 
     #[test]
@@ -1959,6 +1980,102 @@ mod tests {
             }),
             "{\"type\":\"delivery_status\",\"stateTicksSkipped\":3,\"streamEventsDropped\":1840,\"sinceMs\":1790400000000}\n"
         );
+    }
+
+    fn snapshot_parts(rows: usize) -> Vec<serde_json::Value> {
+        let connections = (0..rows)
+            .map(|i| ConnectionJson {
+                id: format!("c{i}"),
+                ..fixture_connection_json()
+            })
+            .collect();
+        connections_snapshot_lines(9, connections)
+            .iter()
+            .map(|line| {
+                assert!(line.ends_with('\n'));
+                serde_json::from_str(line).unwrap()
+            })
+            .collect()
+    }
+
+    // KAN-314 Task 5: parts of at most 1,000 rows; an empty tick still sends
+    // one part, so a client can tell "no connections" from "no snapshot".
+    #[test]
+    fn an_empty_snapshot_is_one_part_with_no_connections() {
+        assert_eq!(
+            connections_snapshot_lines(9, Vec::new()),
+            vec!["{\"type\":\"connections_snapshot\",\"tick\":9,\"part\":1,\"parts\":1,\"connections\":[]}\n".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_snapshot_is_split_into_parts_of_at_most_1000_rows() {
+        for (rows, sizes) in [
+            (1, vec![1]),
+            (1_000, vec![1_000]),
+            (1_001, vec![1_000, 1]),
+            (10_000, vec![1_000; 10]),
+        ] {
+            let parts = snapshot_parts(rows);
+            let got: Vec<usize> = parts
+                .iter()
+                .map(|p| p["connections"].as_array().unwrap().len())
+                .collect();
+            assert_eq!(got, sizes, "{rows} rows");
+            for (i, part) in parts.iter().enumerate() {
+                assert_eq!(part["type"], "connections_snapshot");
+                assert_eq!(part["tick"], 9);
+                assert_eq!(part["part"], i + 1);
+                assert_eq!(part["parts"], sizes.len());
+            }
+            // Every row once, in order.
+            let ids: Vec<String> = parts
+                .iter()
+                .flat_map(|p| p["connections"].as_array().unwrap().clone())
+                .map(|c| c["id"].as_str().unwrap().to_string())
+                .collect();
+            assert_eq!(ids, (0..rows).map(|i| format!("c{i}")).collect::<Vec<_>>());
+        }
+    }
+
+    // The widest row the agent can build: mapped IPv6 addresses, u16-max
+    // ports, MAX_PROCESS_NAME_BYTES control bytes (six bytes each once
+    // escaped, KAN-313), u64/f64 maxima, and generous stand-ins for the
+    // protocol labels and the JA3 fields. A full part stays far under the
+    // relay's 4 MiB budget for one line.
+    #[test]
+    fn a_full_part_of_worst_case_rows_is_under_4_mib() {
+        const MAPPED_V6: &str = "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255";
+        let row = || ConnectionJson {
+            id: format!("Tcp-{MAPPED_V6}:65535-{MAPPED_V6}:65535"),
+            protocol: "P".repeat(32),
+            app_layer_protocol: "P".repeat(32),
+            transport_protocol: "UDP".to_string(),
+            osi_stack: "L4:Udp -> L3:IP".to_string(),
+            local_addr: MAPPED_V6.to_string(),
+            local_port: u16::MAX,
+            remote_addr: MAPPED_V6.to_string(),
+            remote_port: u16::MAX,
+            process_name: "\u{1}".repeat(crate::process_lookup::MAX_PROCESS_NAME_BYTES),
+            pid: u32::MAX,
+            rx_speed: f64::MAX,
+            tx_speed: f64::MAX,
+            rx_bytes_total: u64::MAX,
+            tx_bytes_total: u64::MAX,
+            latency_ms: Some(f64::MAX),
+            packet_loss: f64::MAX,
+            status: "S".repeat(16),
+            encryption: "E".repeat(16),
+            sparkline: Vec::new(),
+            ja3_fingerprint: Some("f".repeat(32)),
+            ja3_label: Some("L".repeat(64)),
+        };
+        let lines = connections_snapshot_lines(
+            u64::MAX,
+            (0..CONNECTIONS_SNAPSHOT_PART_ROWS).map(|_| row()).collect(),
+        );
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].len() < 4 * 1024 * 1024, "{} bytes", lines[0].len());
     }
 
     #[test]

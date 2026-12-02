@@ -7,7 +7,7 @@ import path from 'node:path';
 import { FollowStreamView } from '@/components/FollowStreamView';
 import { ConnectionsView } from '@/components/ConnectionsView';
 import TerminalApp from '@/app/page';
-import { emit, installPageEnv, ok } from './helpers/page-harness';
+import { emit, emitConnections, installPageEnv, ok } from './helpers/page-harness';
 import { THEMES } from '@/lib/osi-engine';
 import type { FollowRequest, FollowResponse, NetworkConnection } from '@/lib/types';
 import {
@@ -90,8 +90,7 @@ describe('Follow Stream view', () => {
     };
     try {
       render(<TerminalApp />);
-      emit({ type: 'connection_update', connection: other });
-      emit({ type: 'connection_update', connection });
+      emitConnections([connection, other]);
       fireEvent.click(screen.getByTestId('tab-connections'));
       const follow = () => fireEvent.click(screen.getByRole('button', { name: /^Follow Stream$/i }));
       follow();

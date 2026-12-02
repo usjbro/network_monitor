@@ -3,6 +3,7 @@
 // KAN-130's flow ladder and (KAN-281) the page-*.test.tsx stream tests.
 import { act, cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, vi } from 'vitest';
+import { TICK_STATE_EVENT_TYPES } from '../../agent-mapping';
 
 export class FakeEventSource {
   static instances: FakeEventSource[] = [];
@@ -57,6 +58,81 @@ export const TCP = {
   processName: 'Safari', pid: 1234, rxSpeed: 0, txSpeed: 0, rxBytesTotal: 0, txBytesTotal: 0,
   latencyMs: 12, packetLoss: 0, status: 'ESTABLISHED', encryption: 'TLS', sparkline: [],
 };
+
+let nextTick = 1_000_000;
+
+/**
+ * KAN-314: the agent sends state events (capture_stats, agent_status, the
+ * rollups, ...) only inside a framed tick, and the page applies only whole
+ * ticks. Wraps `events` in one tick of their own, as the agent would; stream
+ * events need no wrapping and go through `emit`. A test that sends
+ * connections uses `emitTick`, since each tick replaces the whole list.
+ */
+export function emitState(source: MessageTarget | undefined, ...events: unknown[]): void {
+  const target = source ?? FakeEventSource.instances[0];
+  const tick = nextTick++;
+  const send = (data: unknown) => target.onmessage!({ data: JSON.stringify(data) } as MessageEvent);
+  act(() => {
+    send({ type: 'tick_begin', tick, interfaceEpoch: 0, agentTimeMs: 0 });
+    for (const event of events) send(event);
+    send({ type: 'tick_end', tick });
+  });
+}
+
+type MessageTarget = { onmessage: ((event: MessageEvent) => void) | null };
+
+/**
+ * KAN-314: a view of `source` that delivers each message as the agent
+ * would: unchanged, except that a state event comes wrapped in a tick of its
+ * own. For tests that call `onmessage` directly.
+ */
+export function asAgent(source: MessageTarget): { onmessage: (event: MessageEvent) => void } {
+  return {
+    onmessage: (event: MessageEvent) => {
+      const type = (JSON.parse(event.data as string) as { type?: unknown }).type;
+      if (typeof type !== 'string' || !TICK_STATE_EVENT_TYPES.has(type)) {
+        source.onmessage!(event);
+        return;
+      }
+      const tick = nextTick++;
+      source.onmessage!({ data: JSON.stringify({ type: 'tick_begin', tick, interfaceEpoch: 0, agentTimeMs: 0 }) } as MessageEvent);
+      source.onmessage!(event);
+      source.onmessage!({ data: JSON.stringify({ type: 'tick_end', tick }) } as MessageEvent);
+    },
+  };
+}
+
+/**
+ * Delivers one event as the agent would: a state event inside a tick of its
+ * own (`emitState`), anything else on its own (`emit`).
+ */
+export function deliver(event: { type: string }, source?: MessageTarget): void {
+  const target = asAgent(source ?? FakeEventSource.instances[0]);
+  act(() => target.onmessage({ data: JSON.stringify(event) } as MessageEvent));
+}
+
+/**
+ * KAN-314: delivers one whole tick, its connections as `connections_snapshot`
+ * parts of at most `partRows` rows, then `extra` state events.
+ */
+export function emitTick(
+  tick: number,
+  connections: unknown[],
+  { interfaceEpoch = 0, partRows = 1000, extra = [] }: { interfaceEpoch?: number; partRows?: number; extra?: unknown[] } = {},
+): void {
+  emit({ type: 'tick_begin', tick, interfaceEpoch, agentTimeMs: 0 });
+  const parts = Math.max(1, Math.ceil(connections.length / partRows));
+  for (let part = 1; part <= parts; part++) {
+    emit({ type: 'connections_snapshot', tick, part, parts, connections: connections.slice((part - 1) * partRows, part * partRows) });
+  }
+  for (const event of extra) emit(event);
+  emit({ type: 'tick_end', tick });
+}
+
+/** KAN-314: one whole tick listing exactly `connections`, in this order. */
+export function emitConnections(connections: unknown[]): void {
+  emitTick(nextTick++, connections);
+}
 
 export const T0 = 1_794_120_000_000_000;
 

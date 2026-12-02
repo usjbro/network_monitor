@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import TerminalApp from '@/app/page';
-import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
+import { emitConnections, FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
 function runCommand(command: string): void {
   const input = screen.getByPlaceholderText(/Type CLI command/i);
@@ -26,19 +26,14 @@ function emitPacket(id: number, port: number): void {
   } as MessageEvent));
 }
 
-function emitConnection(id: number, port: number): void {
-  act(() => FakeEventSource.instances[0].onmessage!({
-    data: JSON.stringify({
-      type: 'connection_update',
-      connection: {
-        id: `conn-${id}`, protocol: 'HTTPS', appLayerProtocol: 'HTTPS', transportProtocol: 'TCP',
-        osiStack: 'L4:Tcp -> L3:IP', localAddr: '10.0.0.1', localPort: 40000 + id,
-        remoteAddr: `93.184.0.${id}`, remotePort: port, processName: `Browser ${id}`, pid: id,
-        rxSpeed: 0, txSpeed: 0, rxBytesTotal: 0, txBytesTotal: 0,
-        latencyMs: 0, packetLoss: 0, status: 'ESTABLISHED', encryption: 'TLS', sparkline: [],
-      },
-    }),
-  } as MessageEvent));
+function connectionRow(id: number, port: number) {
+  return {
+    id: `conn-${id}`, protocol: 'HTTPS', appLayerProtocol: 'HTTPS', transportProtocol: 'TCP',
+    osiStack: 'L4:Tcp -> L3:IP', localAddr: '10.0.0.1', localPort: 40000 + id,
+    remoteAddr: `93.184.0.${id}`, remotePort: port, processName: `Browser ${id}`, pid: id,
+    rxSpeed: 0, txSpeed: 0, rxBytesTotal: 0, txBytesTotal: 0,
+    latencyMs: 0, packetLoss: 0, status: 'ESTABLISHED', encryption: 'TLS', sparkline: [],
+  };
 }
 
 function controlBodies(): Array<Record<string, unknown>> {
@@ -97,8 +92,7 @@ describe('command bar: display filter and BPF capture filter', () => {
 
   it('applies one display expression to connections and packets', () => {
     render(<TerminalApp />);
-    emitConnection(1, 443);
-    emitConnection(2, 80);
+    emitConnections([connectionRow(2, 80), connectionRow(1, 443)]);
     emitPacket(1, 443);
     emitPacket(2, 80);
 

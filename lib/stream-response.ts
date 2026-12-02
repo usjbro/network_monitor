@@ -118,6 +118,9 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
 
   const stream = new ReadableStream({
     start(controller) {
+      // KAN-314: the rows of the tick in progress, queued for background
+      // enrichment at its tick_end (see below).
+      let observed: Array<{ id: string; remoteAddr: string }> = [];
       onEvent = (event: unknown) => {
         // KAN-129: a correlated reply belongs to the request that asked for
         // it. AgentClient never emits one; this is the defensive second
@@ -145,12 +148,23 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
         // ask per-connection. EnrichmentClient.notifyObservedConnections
         // already no-ops outside background mode and already filters
         // private/reserved IPs internally, so this call site doesn't need
-        // its own guard beyond the mode check.
-        if (event && (event as { type?: string }).type === 'connection_update') {
-          const conn = (event as { connection?: { id?: string; remoteAddr?: string } }).connection;
-          if (conn?.id && conn?.remoteAddr && enrichmentClient.getMode() === 'background') {
-            enrichmentClient.notifyObservedConnections([{ id: conn.id, remoteAddr: conn.remoteAddr }]);
+        // its own guard beyond the mode check. KAN-314: connections arrive
+        // as connections_snapshot parts, and the page adds them only at
+        // tick_end. A cached result is emitted at once, so the rows are
+        // queued only after tick_end has been written: earlier, the result
+        // would reach the page before its row and be lost.
+        if (type === 'tick_begin') observed = [];
+        if (type === 'connections_snapshot' && enrichmentClient.getMode() === 'background') {
+          const rows = (event as { connections?: unknown }).connections;
+          for (const row of Array.isArray(rows) ? rows : []) {
+            const { id, remoteAddr } = (row ?? {}) as { id?: unknown; remoteAddr?: unknown };
+            if (typeof id === 'string' && typeof remoteAddr === 'string' && id && remoteAddr) observed.push({ id, remoteAddr });
           }
+        }
+        if (type === 'tick_end') {
+          const complete = observed;
+          observed = [];
+          if (complete.length > 0 && enrichmentClient.getMode() === 'background') enrichmentClient.notifyObservedConnections(complete);
         }
       };
       onStatus = (status: { connected: boolean }) => {

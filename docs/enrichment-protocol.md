@@ -9,7 +9,7 @@ and `lib/enrichment-mapping.ts` / `lib/types.ts` (consume it).
 
 Reuses the existing `GET /api/stream` SSE connection — not a new port or
 endpoint. `connection_enrichment` lines are interleaved with
-`connection_update`/`packet`/`layer_update`/`connection_status` lines on the
+`tick_begin`/`connections_snapshot`/`packet`/`layer_update`/`connection_status` lines on the
 same stream.
 
 ## `connection_enrichment`

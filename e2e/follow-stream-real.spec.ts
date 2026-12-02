@@ -86,7 +86,7 @@ for (const speed of ['fast', 'realtime'] as const) {
         let observerUpdates = 0;
         let leaked = false;
         cdp.on('Network.eventSourceMessageReceived', ({ data }) => {
-          if (data.includes('"type":"connection_update"') && data.includes(connectionId(51000))) observerUpdates++;
+          if (data.includes('"type":"connections_snapshot"') && data.includes(connectionId(51000))) observerUpdates++;
           if (data.includes('"stream_data"') || data.includes('"dataBase64"') || data.includes('fixture-markup')) leaked = true;
         });
         await observer.goto(server.url);

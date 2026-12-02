@@ -38,11 +38,10 @@ test('real browser sees live agent data flow through the whole relay pipeline', 
   // socket/relay/SSE chain is broken anywhere, this never happens.
   await expect(page.getByText(/capture agent not connected/i)).toBeHidden({ timeout: 15_000 });
 
-  // A connection_update event, sent over the real socket, should reach the
-  // real DOM inside the Connections view.
-  agent.send({
-    type: 'connection_update',
-    connection: {
+  // A tick listing one connection, sent over the real socket, should reach
+  // the real DOM inside the Connections view.
+  agent.sendConnections([
+    {
       id: 'Tcp-192.168.1.10:51000-203.0.113.55:443',
       protocol: 'HTTPS/TLS',
       appLayerProtocol: 'HTTPS/TLS',
@@ -64,7 +63,7 @@ test('real browser sees live agent data flow through the whole relay pipeline', 
       encryption: 'TLS',
       sparkline: [],
     },
-  });
+  ]);
 
   await page.getByRole('button', { name: /F3: SOCKETS/ }).click();
   await expect(page.getByText('203.0.113.55:443')).toBeVisible({ timeout: 10_000 });

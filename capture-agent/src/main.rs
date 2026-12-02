@@ -3474,7 +3474,7 @@ async fn main() -> std::io::Result<()> {
 
                         // JAM-12 Expert Info: connection-reset. Not gated by
                         // packet_event_limiter below — a flow's
-                        // connection_update has its own independent
+                        // snapshot row has its own independent
                         // tick-based cadence, unrelated to per-packet
                         // event limiting, so this finding is emitted
                         // immediately rather than deferred to the
@@ -3710,7 +3710,8 @@ async fn main() -> std::io::Result<()> {
         });
     }
 
-    // Periodic emitter: every 1s, snapshot the flow table and broadcast connection_update events.
+    // Periodic emitter: every 1s, snapshot the flow table and publish one
+    // framed tick, its connections as connections_snapshot parts (KAN-314).
     {
         let flow_table = flow_table.clone();
         let replay_flow_clock = replay_flow_clock.clone();
@@ -3765,12 +3766,14 @@ async fn main() -> std::io::Result<()> {
             loop {
                 interval.tick().await;
                 // KAN-314: this tick's state events, published together at
-                // the end; see `TickState`.
+                // the end; see `TickState`. Numbered first, because the
+                // connections snapshot carries the number too.
+                tick += 1;
                 let mut state: Vec<String> = Vec::new();
                 let agent_now_ms = start.elapsed().as_millis() as u64;
                 // Evict first so a flow that goes stale this tick emits only
-                // a ConnectionClosed event, not also a now-stale
-                // connection_update in the same pass.
+                // a ConnectionClosed event, and is not in this tick's
+                // connections snapshot.
                 let (
                     evicted,
                     snapshots,
@@ -3930,6 +3933,7 @@ async fn main() -> std::io::Result<()> {
                 let mut loss_sum = 0.0_f64;
                 let mut loss_count = 0u32;
 
+                let mut connections = Vec::with_capacity(snapshots.len());
                 for snap in snapshots {
                     l3_l4_rx += snap.rx_speed;
                     l3_l4_tx += snap.tx_speed;
@@ -3973,11 +3977,11 @@ async fn main() -> std::io::Result<()> {
                         ja3_fingerprint: snap.ja3_fingerprint.clone(),
                         ja3_label: snap.ja3_label.map(|s| s.to_string()),
                     };
-                    let event = wire::AgentEvent::ConnectionUpdate {
-                        connection: Box::new(connection),
-                    };
-                    state.push(wire::encode_event(&event));
+                    connections.push(connection);
                 }
+                // KAN-314: the whole list, in parts, instead of one
+                // connection_update per flow.
+                state.extend(wire::connections_snapshot_lines(tick, connections));
 
                 for key in evicted.iter() {
                     let connection_id = key.connection_id();
@@ -4196,7 +4200,6 @@ async fn main() -> std::io::Result<()> {
                 state.push(conversation_rollup);
                 // KAN-314: one framed tick, replacing any a slow client
                 // hasn't started yet.
-                tick += 1;
                 state_tx.send_replace(Some(Arc::new(frame_tick(
                     tick,
                     interface_epoch,
@@ -7936,9 +7939,13 @@ mod delivery_tests {
             ja3_fingerprint: None,
             ja3_label: None,
         };
-        wire::encode_event(&wire::AgentEvent::ConnectionUpdate {
-            connection: Box::new(connection),
-        })
+        // A connection-sized filler state line. The writer never looks at
+        // a line's type, and 10,000 of them per tick (rather than ten
+        // connections_snapshot parts) is what makes a reader slow.
+        format!(
+            "{{\"type\":\"test_state_row\",\"row\":{}}}\n",
+            serde_json::to_string(&connection).unwrap()
+        )
     }
 
     fn tick_of(tick: u64, rows: usize) -> Arc<TickState> {
@@ -8024,7 +8031,7 @@ mod delivery_tests {
                     group.complete = true;
                     open = false;
                 }
-                "connection_update" if open => {
+                "test_state_row" if open => {
                     out.last_mut().unwrap().state_lines += 1;
                     run = 0;
                 }

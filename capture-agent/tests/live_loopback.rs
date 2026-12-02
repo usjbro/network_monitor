@@ -132,7 +132,7 @@ fn captures_real_loopback_traffic_and_emits_matching_wire_events() {
     }
     accept_thread.join().unwrap();
 
-    let mut saw_matching_connection_update = false;
+    let mut saw_matching_connection = false;
     let mut saw_system_stats = false;
     let mut saw_capture_stats = false;
     let mut seen_lines: Vec<String> = Vec::new();
@@ -140,7 +140,7 @@ fn captures_real_loopback_traffic_and_emits_matching_wire_events() {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut line = String::new();
     while Instant::now() < deadline
-        && !(saw_matching_connection_update && saw_system_stats && saw_capture_stats)
+        && !(saw_matching_connection && saw_system_stats && saw_capture_stats)
     {
         line.clear();
         match wire_reader.read_line(&mut line) {
@@ -155,15 +155,14 @@ fn captures_real_loopback_traffic_and_emits_matching_wire_events() {
                     continue;
                 };
                 match event.get("type").and_then(|t| t.as_str()) {
-                    Some("connection_update") => {
-                        let conn = &event["connection"];
-                        let local_port = conn.get("localPort").and_then(|v| v.as_u64());
-                        let remote_port = conn.get("remotePort").and_then(|v| v.as_u64());
-                        if local_port == Some(traffic_port as u64)
-                            || remote_port == Some(traffic_port as u64)
-                        {
-                            saw_matching_connection_update = true;
-                        }
+                    // KAN-314: connections arrive as snapshot parts.
+                    Some("connections_snapshot") => {
+                        let port = Some(traffic_port as u64);
+                        let rows = event["connections"].as_array().into_iter().flatten();
+                        saw_matching_connection |= rows.into_iter().any(|conn| {
+                            conn["localPort"].as_u64() == port
+                                || conn["remotePort"].as_u64() == port
+                        });
                     }
                     Some("system_stats") => saw_system_stats = true,
                     Some("capture_stats") => saw_capture_stats = true,
@@ -180,9 +179,9 @@ fn captures_real_loopback_traffic_and_emits_matching_wire_events() {
         }
     }
 
-    if !(saw_matching_connection_update && saw_system_stats && saw_capture_stats) {
+    if !(saw_matching_connection && saw_system_stats && saw_capture_stats) {
         panic!(
-            "{}\nlocal traffic port was {traffic_port}\nsaw_matching_connection_update={saw_matching_connection_update} saw_system_stats={saw_system_stats} saw_capture_stats={saw_capture_stats}\n{} wire lines seen:\n{}",
+            "{}\nlocal traffic port was {traffic_port}\nsaw_matching_connection={saw_matching_connection} saw_system_stats={saw_system_stats} saw_capture_stats={saw_capture_stats}\n{} wire lines seen:\n{}",
             diagnostics("did not observe the expected wire events within the timeout", &stdout_rx, &stderr_rx),
             seen_lines.len(),
             seen_lines.join("\n"),

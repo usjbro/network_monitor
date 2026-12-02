@@ -11,7 +11,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import TerminalApp from '@/app/page';
-import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
+import { asAgent, FakeEventSource, setupPageEventSource } from './helpers/page-harness';
 
 const captureDocuments = [
   ['docs/analysis-guide.md', { type: 'start_capture_file', path: '/tmp/network-monitor-captures/incident.pcapng' }],
@@ -153,14 +153,14 @@ describe('command bar: capture / buffer verbs', () => {
     });
 
     act(() => {
-      FakeEventSource.instances[0].onmessage!({
+      asAgent(FakeEventSource.instances[0]).onmessage({
         data: JSON.stringify({ type: 'capture_file_error', message: { unexpected: true } }),
       } as MessageEvent);
     });
     expect(screen.queryByText(/capture file rejected/)).not.toBeInTheDocument();
 
     act(() => {
-      FakeEventSource.instances[0].onmessage!({
+      asAgent(FakeEventSource.instances[0]).onmessage({
         data: JSON.stringify({
           type: 'capture_file_error',
           message: 'permission denied',
@@ -174,7 +174,7 @@ describe('command bar: capture / buffer verbs', () => {
     expect(screen.queryByText('capture file rejected — permission denied')).not.toBeInTheDocument();
 
     act(() => {
-      FakeEventSource.instances[0].onmessage!({
+      asAgent(FakeEventSource.instances[0]).onmessage({
         data: JSON.stringify({ type: 'capture_file_error', message: 'permission denied again' }),
       } as MessageEvent);
     });
@@ -224,9 +224,9 @@ describe('command bar: capture / buffer verbs', () => {
 
   it('buffer packets <n> changes how many packets the view keeps, with no agent round-trip', () => {
     render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
 
-    const emitPacket = (id: number) => source.onmessage!(packetEvent(id));
+    const emitPacket = (id: number) => source.onmessage(packetEvent(id));
 
     // Default cap is 100: 120 frames in, 100 retained.
     act(() => {
@@ -248,10 +248,10 @@ describe('command bar: capture / buffer verbs', () => {
 
   it('lowering a buffer limit re-caps what is already held, without waiting for the next event', () => {
     render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
 
     act(() => {
-      for (let i = 0; i < 50; i++) source.onmessage!(packetEvent(i));
+      for (let i = 0; i < 50; i++) source.onmessage(packetEvent(i));
     });
     runCommand('pcap');
     expect(screen.getByText(/PACKET CAPTURE FEED/)).toHaveTextContent('50 FRAMES');
@@ -264,10 +264,10 @@ describe('command bar: capture / buffer verbs', () => {
 
   it('ignores a buffer command with a non-positive or unparseable count', () => {
     render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
 
     act(() => {
-      for (let i = 0; i < 20; i++) source.onmessage!(packetEvent(i));
+      for (let i = 0; i < 20; i++) source.onmessage(packetEvent(i));
     });
     runCommand('pcap');
 
@@ -284,11 +284,11 @@ describe('command bar: capture / buffer verbs', () => {
     // — so the packet view must NOT claim "showing last 25 of 0 observed".
     // It still states the retention cap, which is always true.
     render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
 
     act(() => {
-      for (let i = 0; i < 25; i++) source.onmessage!(packetEvent(i));
-      source.onmessage!({
+      for (let i = 0; i < 25; i++) source.onmessage(packetEvent(i));
+      source.onmessage({
         data: JSON.stringify({
           type: 'capture_stats',
           stats: {
@@ -314,11 +314,11 @@ describe('command bar: capture / buffer verbs', () => {
 
   it('renders an honest "showing N of M observed" horizon once capture_stats arrives', () => {
     render(<TerminalApp />);
-    const source = FakeEventSource.instances[0];
+    const source = asAgent(FakeEventSource.instances[0]);
 
     act(() => {
-      source.onmessage!(packetEvent(1));
-      source.onmessage!({
+      source.onmessage(packetEvent(1));
+      source.onmessage({
         data: JSON.stringify({
           type: 'capture_stats',
           stats: {
