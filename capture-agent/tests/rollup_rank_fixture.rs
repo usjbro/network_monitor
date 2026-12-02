@@ -7,6 +7,7 @@
 //! `ConversationJson::from_snapshot`.
 
 use capture_agent::flow::{ConversationSnapshot, EndpointSnapshot};
+use capture_agent::process_lookup::MAX_PROCESS_NAME_BYTES;
 use capture_agent::rollup::{Bounds, Traffic};
 use capture_agent::wire::{encode_event, AgentEvent, ConversationJson, EndpointJson};
 use serde_json::{json, Value};
@@ -455,16 +456,15 @@ fn rank_fixture_matches() {
 /// Size of a very large rollup line: N=1,000 so 4,000 rows, IPv6 addresses
 /// (45 bytes at most, the IPv4-mapped form), 253-byte observed names, a
 /// 64-byte JA3 label (the label table is empty today, so this is a
-/// stand-in), u64-max counters and f64::MAX speeds. The process name is 9
-/// backslashes, which JSON escapes to 18 bytes. The 9-byte length comes from
-/// `lsof`'s default COMMAND truncation (our parser takes that field as is),
-/// not from any limit in this code, so a different lister could send more.
+/// stand-in), u64-max counters and f64::MAX speeds. The process name is
+/// `MAX_PROCESS_NAME_BYTES` control bytes, the widest JSON escape (six bytes
+/// each), at the limit the agent applies to every name (KAN-313).
 #[test]
 fn worst_case_line_length() {
     const LIMIT: usize = 4 * 1024 * 1024;
     const MAPPED_V6: &str = "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255";
     let label: &'static str = Box::leak("L".repeat(64).into_boxed_str());
-    const PROCESS: &str = "\\\\\\\\\\\\\\\\\\";
+    let process = "\u{1}".repeat(MAX_PROCESS_NAME_BYTES);
     let name = "a".repeat(253);
     let rows = 4_000u64;
     let bounds = Bounds {
@@ -506,7 +506,7 @@ fn worst_case_line_length() {
                     history_complete: false,
                     observed_name: Some(name.clone()),
                 },
-                PROCESS.to_string(),
+                process.clone(),
                 u32::MAX,
             )
         })
@@ -530,7 +530,7 @@ fn worst_case_line_length() {
                     ja3_label: Some(label),
                     history_complete: false,
                 },
-                PROCESS.to_string(),
+                process.clone(),
                 u32::MAX,
             )
         })
