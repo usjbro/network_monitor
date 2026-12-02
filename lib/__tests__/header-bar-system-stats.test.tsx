@@ -60,6 +60,14 @@ describe('HeaderBar system_stats rendering', () => {
     expect(screen.getByText('en0')).toBeInTheDocument();
   });
 
+  // KAN-283: the agent's decimal Mbps was shown as if it were MiB/s.
+  it('shows the measured rates in decimal Mbps, as the dashboard does', () => {
+    render(<HeaderBar {...baseProps} stats={liveStats} />);
+    expect(screen.getByText('4.68 Mbps')).toBeInTheDocument();
+    expect(screen.getByText('3.7 Mbps')).toBeInTheDocument();
+    expect(screen.queryByText(/MB\/s/)).not.toBeInTheDocument();
+  });
+
   it('never renders a fabricated interface speed or duplex mode', () => {
     render(<HeaderBar {...baseProps} stats={liveStats} />);
     // The old placeholder shape rendered "[10G]" next to the interface name

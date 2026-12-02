@@ -12,7 +12,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { OSILayerInfo, SystemStats, ThemeConfig, OSILayerNumber } from '@/lib/types';
-import { formatBytes, formatSpeed } from '@/lib/osi-engine';
+import { formatMbps, formatSpeed } from '@/lib/osi-engine';
 
 interface DashboardViewProps {
   layers: OSILayerInfo[];
@@ -70,11 +70,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
           </div>
           <div className="text-lg font-bold text-emerald-400 tracking-tight">
-            {stats ? formatSpeed(stats.rxTotalMbps * 1024 * 1024) : '—'}
+            {stats ? formatMbps(stats.rxTotalMbps) : '—'}
           </div>
           <div className="flex justify-between items-center text-[10px] text-slate-400 pt-1 border-t border-slate-800">
             <span>Packets: {stats ? stats.rxPpsTotal.toLocaleString() : '—'} pps</span>
-            <span>Total: {stats ? formatBytes(stats.rxTotalMbps * 1024 * 1024 * 60) : '—'}</span>
           </div>
         </div>
 
@@ -87,11 +86,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
           </div>
           <div className="text-lg font-bold text-sky-400 tracking-tight">
-            {stats ? formatSpeed(stats.txTotalMbps * 1024 * 1024) : '—'}
+            {stats ? formatMbps(stats.txTotalMbps) : '—'}
           </div>
           <div className="flex justify-between items-center text-[10px] text-slate-400 pt-1 border-t border-slate-800">
             <span>Packets: {stats ? stats.txPpsTotal.toLocaleString() : '—'} pps</span>
-            <span>Total: {stats ? formatBytes(stats.txTotalMbps * 1024 * 1024 * 60) : '—'}</span>
           </div>
         </div>
 
@@ -182,8 +180,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
                 {/* Hover Tooltip */}
                 <div className="hidden group-hover:block absolute bottom-full mb-1 bg-slate-900 border border-slate-700 text-[10px] text-slate-200 p-1.5 rounded shadow-xl z-20 whitespace-nowrap">
-                  <div>RX: {Number(rxVal.toFixed(2))} Mbps</div>
-                  <div>TX: {Number(txVal.toFixed(2))} Mbps</div>
+                  <div>RX: {formatMbps(rxVal)}</div>
+                  <div>TX: {formatMbps(txVal)}</div>
                 </div>
               </div>
             );
