@@ -144,10 +144,19 @@ it('rejects overload before forwarding and keeps one slot per connection', async
   let release!: () => void;
   const barrier = new Promise<void>(r => { release = r; });
   agent.requestStream.mockImplementation(async (input, options) => { await barrier; return respond(input, options); });
-  const inFlight = Array.from({ length: 20 }, (_, i) => send(JSON.stringify({ ...query, connectionId: String(i) })));
+  // KAN-359: count each reply as it lands, and free the four slots only
+  // once the other sixteen have been turned away. A request that reached
+  // admission after release() would be admitted, not rejected.
+  let rejected = 0;
+  const inFlight = Array.from({ length: 20 }, (_, i) =>
+    send(JSON.stringify({ ...query, connectionId: String(i) })).then(reply => {
+      if (reply.status === 429) rejected += 1;
+      return reply;
+    }));
   await vi.waitFor(() => expect(agent.requestStream).toHaveBeenCalledTimes(4));
   expect(admission.reservedBytes()).toBe(786432);
   expect((await send(JSON.stringify(agent.requestStream.mock.calls[0][0]))).status).toBe(429);
+  await vi.waitFor(() => expect(rejected).toBe(16));
   release();
   const replies = await Promise.all(inFlight);
   expect(replies.filter(r => r.status === 429)).toHaveLength(16);
