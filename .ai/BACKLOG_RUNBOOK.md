@@ -35,7 +35,7 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | 1 | KAN-177 cargo fmt + CI check | ✅ #365 | Merged as `05f0299`, now in `.git-blame-ignore-revs`. James dismissed the re-fingerprinted test-only CodeQL alerts #33–#36. |
 | 2 | KAN-182 Dependabot alerts (minimatch, postcss-selector-parser) | ✅ #366 | Removed the unused `@tailwindcss/typography`: it pins `postcss-selector-parser` 6.0.10 exactly (alert #31). Re-adding it brings the alert back; use an `overrides` entry then. | Ask first if a fix means adding or bumping a dependency beyond a patch. |
 | 3 | KAN-290 eight unchecked fetches in `app/page.tsx` | ✅ #367 | Added before KAN-58 (James, 2026-11-30). |
-| — | npm advisory GHSA-25mm-r35j-6hgm (`tar`), no Jira issue | 🔄 #377 | Broke the Web job's audit step on every PR (first seen on #376), 2026-12-01. James chose Tailwind 4.1.11 → 4.3.5 (oxide no longer uses `tar`) over a `tar` 8 override. Computed styles of 6,646 class tokens compared: 3 invisible differences. |
+| — | npm advisory GHSA-25mm-r35j-6hgm (`tar`), no Jira issue | ✅ #377 | Broke the Web job's audit step on every PR (first seen on #376), 2026-12-01. James chose Tailwind 4.1.11 → 4.3.5 (oxide no longer uses `tar`) over a `tar` 8 override. Computed styles of 6,646 class tokens compared: 3 invisible differences. |
 | 4 | KAN-58 last S9383 finding (`bin/osi-inspect.js` `main()`) | ✅ #368 | S9383 on main confirmed after merge (see KAN-58 comment). |
 | 5 | KAN-281 shared page EventSource test helper | ✅ #369 | Test-only. 11 files, not 10: page-rollup-handling was added after the issue was filed. |
 | 6 | KAN-45 SonarCloud cleanup | ⏸ #370 | Code fixes merged (`e4d56ad`). Waiting on James to mark the 14 no-code findings in SonarCloud (list in #370); then move KAN-45 to Done. |
@@ -47,8 +47,8 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | # | Issue | Status | Notes |
 |---|---|---|---|
 | 9 | KAN-356 geoip.test.ts temp files | ✅ #374 | Test-only. Locally on macOS, `follow-replay-audit.test.ts` fails 5 tests on main too (`/var` → `/private/var` symlink trips its realpath check); CI on Linux is unaffected. |
-| 10 | KAN-337 reverse-DNS timer never cleared | 🔄 #375 | Cleared in `finally` and unref'd. Shared helper with `clear()` skipped (resolve vs reject shapes). |
-| 11 | KAN-324 wrong-shaped bootstrap cache file | | Same pattern as KAN-322. |
+| 10 | KAN-337 reverse-DNS timer never cleared | ✅ #375 | Cleared in `finally` and unref'd. Shared helper with `clear()` skipped (resolve vs reject shapes). |
+| 11 | KAN-324 wrong-shaped bootstrap cache file | 🔄 #376 | Same pattern as KAN-322. Cached URLs are re-checked against the host allowlist too. |
 | 12 | KAN-323 `enrich clear` leaves results on screen | | UI: check in a real browser. |
 
 ### KAN-18 Analysis surfaces

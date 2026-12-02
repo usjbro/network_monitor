@@ -1,6 +1,7 @@
 // lib/enrichment/bootstrap.ts
 import { cidrContains } from './scope-filter';
-import { readJsonIfExists } from './cache';
+import { hasOnlyFields, readJsonIfExists } from './cache';
+import { rmSync } from 'node:fs';
 import { atomicWriteJson } from './fs-util';
 
 export interface BootstrapService {
@@ -21,6 +22,86 @@ const KNOWN_RIR_HOSTS = new Set([
   'rdap.afrinic.net',
 ]);
 
+function isAllowedUrl(url: unknown, hosts: ReadonlySet<string>): url is string {
+  if (typeof url !== 'string' || !url.startsWith('https://')) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.username === '' && parsed.password === '' && hosts.has(parsed.host);
+  } catch {
+    return false;
+  }
+}
+
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+interface BootstrapCacheFile<S> {
+  fetchedAt: number;
+  services: S[];
+}
+
+const BOOTSTRAP_CACHE_FIELDS: readonly (keyof BootstrapCacheFile<unknown>)[] = ['fetchedAt', 'services'];
+
+function isUsableCacheFile<S>(value: unknown, isService: (s: unknown) => s is S): value is BootstrapCacheFile<S> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const file = value as Partial<Record<keyof BootstrapCacheFile<S>, unknown>>;
+  return (
+    hasOnlyFields(value, BOOTSTRAP_CACHE_FIELDS) &&
+    typeof file.fetchedAt === 'number' &&
+    Number.isFinite(file.fetchedAt) &&
+    file.fetchedAt <= Date.now() &&
+    Array.isArray(file.services) &&
+    file.services.length > 0 &&
+    file.services.every(isService)
+  );
+}
+
+// KAN-324: the cache file is checked before it's trusted, as cache.json is
+// (KAN-322). An unusable one (wrong shape, a host the parser would have
+// dropped, no services, or a date ahead of the clock) is a cache miss: it
+// is removed, so a failed refetch doesn't meet it again, then refetched.
+// The log line names none of its contents.
+function readBootstrapCache<S>(
+  cachePath: string,
+  ttlMs: number,
+  isService: (value: unknown) => value is S,
+): S[] | undefined {
+  const cached = readJsonIfExists<unknown>(cachePath);
+  if (cached === undefined) return undefined;
+  if (!isUsableCacheFile(cached, isService)) {
+    console.error('[enrichment] ignored an unusable RDAP bootstrap cache file');
+    rmSync(cachePath, { force: true });
+    return undefined;
+  }
+  return Date.now() - cached.fetchedAt < ttlMs ? cached.services : undefined;
+}
+
+// An empty list is not saved: the next start fetches again rather than
+// trusting a bootstrap with no services for the whole TTL.
+async function saveBootstrapCache<S>(cachePath: string, services: S[]): Promise<void> {
+  if (services.length === 0) return;
+  await atomicWriteJson(cachePath, { fetchedAt: Date.now(), services } satisfies BootstrapCacheFile<S>);
+}
+
+function isServiceRecord(value: unknown, list: string, hosts: ReadonlySet<string>): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const service = value as Record<string, unknown>;
+  return hasOnlyFields(service, [list, 'url']) && isStringList(service[list]) && isAllowedUrl(service.url, hosts);
+}
+
+function isIpService(value: unknown): value is BootstrapService {
+  return isServiceRecord(value, 'prefixes', KNOWN_RIR_HOSTS);
+}
+
+// The parser lowercases TLDs and lookups compare lowercase.
+function isDomainService(value: unknown): value is DomainBootstrapService {
+  return (
+    isServiceRecord(value, 'tlds', KNOWN_DOMAIN_REGISTRY_HOSTS) &&
+    (value as DomainBootstrapService).tlds.every((tld) => tld === tld.toLowerCase())
+  );
+}
+
 export function parseIpBootstrap(json: unknown): BootstrapService[] {
   const obj = json as { services?: unknown } | null;
   if (!obj || !Array.isArray(obj.services)) return [];
@@ -30,14 +111,7 @@ export function parseIpBootstrap(json: unknown): BootstrapService[] {
     const [prefixes, urls] = entry;
     if (!Array.isArray(prefixes) || !Array.isArray(urls)) continue;
     const url = urls.find((u: unknown): u is string => typeof u === 'string' && u.startsWith('https://'));
-    if (!url) continue;
-    let host: string;
-    try {
-      host = new URL(url).host;
-    } catch {
-      continue;
-    }
-    if (!KNOWN_RIR_HOSTS.has(host)) continue;
+    if (!isAllowedUrl(url, KNOWN_RIR_HOSTS)) continue;
     out.push({ prefixes: prefixes.filter((p: unknown): p is string => typeof p === 'string'), url });
   }
   return out;
@@ -97,11 +171,6 @@ export function resolveRdapBaseForIp(ip: string, services: BootstrapService[]): 
   return null;
 }
 
-interface BootstrapCacheFile {
-  fetchedAt: number;
-  services: BootstrapService[];
-}
-
 const IANA_IPV4_BOOTSTRAP_URL = 'https://data.iana.org/rdap/ipv4.json';
 
 // Only the IPv4 bootstrap file is fetched. `cidrContains` (Task 1's
@@ -116,14 +185,12 @@ export async function loadIpBootstrap(
   fetchImpl: typeof fetch,
   ttlMs: number = 30 * 24 * 60 * 60 * 1000,
 ): Promise<BootstrapService[]> {
-  const cached = readJsonIfExists<BootstrapCacheFile>(cachePath);
-  if (cached && Date.now() - cached.fetchedAt < ttlMs) {
-    return cached.services;
-  }
+  const cached = readBootstrapCache(cachePath, ttlMs, isIpService);
+  if (cached) return cached;
 
   const json = await fetchBootstrapJson(IANA_IPV4_BOOTSTRAP_URL, fetchImpl);
   const services = parseIpBootstrap(json);
-  await atomicWriteJson(cachePath, { fetchedAt: Date.now(), services } satisfies BootstrapCacheFile);
+  await saveBootstrapCache(cachePath, services);
   return services;
 }
 
@@ -153,14 +220,7 @@ export function parseDomainBootstrap(json: unknown): DomainBootstrapService[] {
     const [tlds, urls] = entry;
     if (!Array.isArray(tlds) || !Array.isArray(urls)) continue;
     const url = urls.find((u: unknown): u is string => typeof u === 'string' && u.startsWith('https://'));
-    if (!url) continue;
-    let host: string;
-    try {
-      host = new URL(url).host;
-    } catch {
-      continue;
-    }
-    if (!KNOWN_DOMAIN_REGISTRY_HOSTS.has(host)) continue;
+    if (!isAllowedUrl(url, KNOWN_DOMAIN_REGISTRY_HOSTS)) continue;
     out.push({ tlds: tlds.filter((t: unknown): t is string => typeof t === 'string').map((t) => t.toLowerCase()), url });
   }
   return out;
@@ -174,11 +234,6 @@ export function resolveRdapBaseForDomain(domain: string, services: DomainBootstr
   return null;
 }
 
-interface DomainBootstrapCacheFile {
-  fetchedAt: number;
-  services: DomainBootstrapService[];
-}
-
 const IANA_DNS_BOOTSTRAP_URL = 'https://data.iana.org/rdap/dns.json';
 
 export async function loadDomainBootstrap(
@@ -186,13 +241,11 @@ export async function loadDomainBootstrap(
   fetchImpl: typeof fetch,
   ttlMs: number = 30 * 24 * 60 * 60 * 1000,
 ): Promise<DomainBootstrapService[]> {
-  const cached = readJsonIfExists<DomainBootstrapCacheFile>(cachePath);
-  if (cached && Date.now() - cached.fetchedAt < ttlMs) {
-    return cached.services;
-  }
+  const cached = readBootstrapCache(cachePath, ttlMs, isDomainService);
+  if (cached) return cached;
 
   const json = await fetchBootstrapJson(IANA_DNS_BOOTSTRAP_URL, fetchImpl);
   const services = parseDomainBootstrap(json);
-  await atomicWriteJson(cachePath, { fetchedAt: Date.now(), services } satisfies DomainBootstrapCacheFile);
+  await saveBootstrapCache(cachePath, services);
   return services;
 }

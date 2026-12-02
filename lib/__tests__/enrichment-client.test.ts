@@ -540,6 +540,30 @@ describe('EnrichmentClient', () => {
     expect(ianaCalls).toBe(2);
   }, 15_000);
 
+  // KAN-324: the issue's case. A recent bootstrap file whose services is
+  // not an array used to make every ownership lookup throw.
+  it('looks up ownership past a wrong-shaped bootstrap cache file, refetching it', async () => {
+    writeFileSync(join(dir, 'bootstrap-ipv4.json'), JSON.stringify({ fetchedAt: Date.now(), services: {} }));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let ianaCalls = 0;
+    const base = fakeFetch();
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (new URL(url).hostname === 'data.iana.org') ianaCalls += 1;
+      return (base as unknown as (u: string) => Promise<Response>)(url);
+    }) as unknown as typeof fetch;
+    try {
+      const client = new TrackedClient({ dataDir: dir, fetchImpl, reverseDnsFn: NO_PTR });
+      client.enable();
+      const result = new Promise((resolve) => client.once('result', resolve));
+      client.requestLookup('conn-1', '93.184.216.34');
+      expect(((await result) as { enrichment: { org?: string } }).enrichment.org).toBe('EXAMPLE-ORG');
+      expect(ianaCalls).toBe(1);
+      expect(error).toHaveBeenCalledWith('[enrichment] ignored an unusable RDAP bootstrap cache file');
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it('is idle only once a started lookup and its cache write are done', async () => {
     let release = () => {};
     const held = new Promise<void>((r) => { release = r; });

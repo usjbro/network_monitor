@@ -1,6 +1,6 @@
 // lib/__tests__/enrichment-bootstrap.test.ts
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadIpBootstrap, parseIpBootstrap, resolveRdapBaseForIp, loadDomainBootstrap, parseDomainBootstrap, resolveRdapBaseForDomain } from '../enrichment/bootstrap';
@@ -154,4 +154,93 @@ describe('domain bootstrap (extended tier)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+// KAN-324: a bootstrap cache file of the wrong shape is treated as missing:
+// refetched and rewritten, with one log line that names none of its contents.
+describe('a wrong-shaped bootstrap cache file', () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const MARKER = 'KAN-324-MARKER';
+  const ipService = { prefixes: ['93.184.216.0/24'], url: 'https://rdap.arin.net/registry/' };
+  const domainService = { tlds: ['com'], url: 'https://rdap.verisign.com/com/v1/' };
+  const loaders = [
+    { name: 'IP', load: loadIpBootstrap, fixture: FIXTURE_IPV4_BOOTSTRAP, service: ipService, list: 'prefixes', extra: [] },
+    {
+      name: 'domain', load: loadDomainBootstrap, fixture: FIXTURE_DNS_BOOTSTRAP, service: domainService, list: 'tlds',
+      // The parser lowercases TLDs and lookups compare lowercase, so an
+      // uppercase one could never match.
+      extra: [['a TLD is not lowercase', { fetchedAt: Date.now(), services: [{ ...domainService, tlds: ['COM'] }] }]],
+    },
+  ] as const;
+  const shapes = (service: Record<string, unknown>, list: string): [string, unknown][] => [
+    ['services is not an array', { fetchedAt: Date.now(), services: { [MARKER]: 1 } }],
+    ['an entry is not an object', { fetchedAt: Date.now(), services: [MARKER] }],
+    ['an entry has no url', { fetchedAt: Date.now(), services: [{ ...service, url: undefined }] }],
+    [`an entry's ${list} are not strings`, { fetchedAt: Date.now(), services: [{ ...service, [list]: [1, MARKER] }] }],
+    [`an entry's ${list} is not an array`, { fetchedAt: Date.now(), services: [{ ...service, [list]: MARKER }] }],
+    ['an entry points at a host off the allowlist', { fetchedAt: Date.now(), services: [{ ...service, url: `https://${MARKER}.example/` }] }],
+    ['an entry has an extra field', { fetchedAt: Date.now(), services: [{ ...service, [MARKER]: 1 }] }],
+    ['fetchedAt is not a number', { fetchedAt: String(Date.now()), services: [service] }],
+    ['fetchedAt is in the future', { fetchedAt: Date.now() + DAY_MS, services: [service] }],
+    ['the file is not an object', [MARKER]],
+    ['the file has an extra field', { fetchedAt: Date.now(), services: [service], [MARKER]: 1 }],
+    ['fetchedAt is missing', { services: [service] }],
+    ['services is missing', { fetchedAt: Date.now() }],
+    ['services is empty', { fetchedAt: Date.now(), services: [] }],
+    ['an entry\'s url is not https', { fetchedAt: Date.now(), services: [{ ...service, url: String(service.url).replace('https:', 'http:') }] }],
+    ['an entry\'s url names a port', { fetchedAt: Date.now(), services: [{ ...service, url: String(service.url).replace(/(https:\/\/[^/]+)/, '$1:8443') }] }],
+    ['an entry\'s url carries credentials', { fetchedAt: Date.now(), services: [{ ...service, url: String(service.url).replace('https://', `https://${MARKER}@`) }] }],
+  ];
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'bootstrap-shape-')); });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); vi.restoreAllMocks(); });
+
+  for (const { name, load, fixture, service, list, extra } of loaders) {
+    it.each([...shapes(service, list), ...extra])(`${name}: is refetched when %s`, async (_shape, file) => {
+      const cachePath = join(dir, 'bootstrap.json');
+      writeFileSync(cachePath, JSON.stringify(file));
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const fetchImpl = vi.fn(async () => new Response(JSON.stringify(fixture), { status: 200 })) as unknown as typeof fetch;
+
+      const services = await load(cachePath, fetchImpl, 30 * DAY_MS);
+
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(services.length).toBeGreaterThan(0);
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(String(error.mock.calls[0])).toContain('ignored');
+      expect(String(error.mock.calls[0])).not.toContain(MARKER);
+      // Rewritten, so the next start reads a good file without fetching.
+      const again = vi.fn() as unknown as typeof fetch;
+      expect(await load(cachePath, again, 30 * DAY_MS)).toEqual(services);
+      expect(again).not.toHaveBeenCalled();
+    });
+
+    it(`${name}: is removed when ignored, so a failed refetch doesn't log it again`, async () => {
+      const cachePath = join(dir, 'bootstrap.json');
+      writeFileSync(cachePath, JSON.stringify({ fetchedAt: Date.now(), services: {} }));
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const offline = vi.fn(async () => { throw new Error('offline'); }) as unknown as typeof fetch;
+      await expect(load(cachePath, offline, 30 * DAY_MS)).rejects.toThrow('offline');
+      await expect(load(cachePath, offline, 30 * DAY_MS)).rejects.toThrow('offline');
+      expect(existsSync(cachePath)).toBe(false);
+      expect(error).toHaveBeenCalledTimes(1);
+    });
+
+    it(`${name}: an empty fetch is not saved, so the next start fetches again`, async () => {
+      const cachePath = join(dir, 'bootstrap.json');
+      const empty = vi.fn(async () => new Response(JSON.stringify({ services: [] }), { status: 200 })) as unknown as typeof fetch;
+      expect(await load(cachePath, empty, 30 * DAY_MS)).toEqual([]);
+      expect(existsSync(cachePath)).toBe(false);
+    });
+
+    it(`${name}: a well-formed cache file is used without a fetch or a log line`, async () => {
+      const cachePath = join(dir, 'bootstrap.json');
+      writeFileSync(cachePath, JSON.stringify({ fetchedAt: Date.now(), services: [service] }));
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const fetchImpl = vi.fn() as unknown as typeof fetch;
+      expect(await load(cachePath, fetchImpl, 30 * DAY_MS)).toEqual([service]);
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    });
+  }
 });
