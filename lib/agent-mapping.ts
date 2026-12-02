@@ -587,6 +587,43 @@ export function mapInterfaceListEvent(json: unknown): NetworkInterface[] {
   });
 }
 
+// KAN-314: the state events one tick carries, between tick_begin and
+// tick_end (docs/wire-protocol.md "Delivery"). Anything else inside a tick is
+// a stream event and is not part of it.
+export const TICK_STATE_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'service_time_update', 'connection_update', 'layer_update', 'protocol_hierarchy_update',
+  'capture_stats', 'system_stats', 'capture_file_status', 'agent_status',
+  'endpoint_rollup', 'conversation_rollup',
+]);
+
+export interface TickBegin {
+  tick: number;
+  interfaceEpoch: number;
+  agentTimeMs: number;
+}
+
+function tickCounter(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`malformed tick event: "${field}" is not a counter`);
+  }
+  return value;
+}
+
+export function mapTickBeginEvent(json: unknown): TickBegin {
+  const w = json as Record<string, unknown>;
+  return {
+    tick: tickCounter(w.tick, 'tick'),
+    interfaceEpoch: tickCounter(w.interfaceEpoch, 'interfaceEpoch'),
+    agentTimeMs: tickCounter(w.agentTimeMs, 'agentTimeMs'),
+  };
+}
+
+// KAN-314: an agent that predates the epoch sends none; treat it as 0.
+export function mapInterfaceChangedEpoch(json: unknown): number {
+  const epoch = (json as Record<string, unknown>).interfaceEpoch;
+  return epoch === undefined ? 0 : tickCounter(epoch, 'interfaceEpoch');
+}
+
 // interface_error is flat, same shape as capture_config_error above.
 export function mapInterfaceErrorEvent(json: unknown): string {
   const w = json as Record<string, unknown>;

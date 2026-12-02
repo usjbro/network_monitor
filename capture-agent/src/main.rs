@@ -27,7 +27,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 const MAX_TLS_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TLS_ACTIVE_DIRECTIONS: usize = 1024;
@@ -2514,7 +2514,8 @@ fn apply_interface_switch_request(
     // stopped being captured — reset rather than let them linger with a
     // now-wrong local-address frame of reference (see this fn's doc
     // comment).
-    let closed_ids: Vec<String> = {
+    // KAN-314: `reset` raises the interface epoch; read under the same lock.
+    let (closed_ids, interface_epoch): (Vec<String>, u64) = {
         let mut ft = flow_table.lock().unwrap();
         // KAN-110: retained bytes are keyed by the old interface's flows
         // too; emptied under the same lock, so no tick sees one without the
@@ -2522,10 +2523,12 @@ fn apply_interface_switch_request(
         if let Some(store) = follow_store {
             store.lock().unwrap().reset();
         }
-        ft.reset(new_local_addrs.clone())
+        let closed = ft
+            .reset(new_local_addrs.clone())
             .into_iter()
             .map(|k| k.connection_id())
-            .collect()
+            .collect();
+        (closed, ft.interface_epoch())
     };
     for id in closed_ids {
         let _ = tx.send(wire::encode_event(&wire::AgentEvent::ConnectionClosed {
@@ -2550,10 +2553,7 @@ fn apply_interface_switch_request(
     // A filter/snaplen tuned for the previous interface may not even be
     // meaningful on this one — reset to defaults rather than carry it
     // forward silently.
-    *capture_config_state.lock().unwrap() = wire::CaptureConfigJson {
-        filter: None,
-        snaplen: DEFAULT_SNAPLEN as u32,
-    };
+    reset_capture_config_for_switch(capture_config_state, tx);
 
     println!("capture-agent: switched capture interface to {name}");
     let _ = tx.send(wire::encode_event(&wire::AgentEvent::InterfaceChanged {
@@ -2561,8 +2561,25 @@ fn apply_interface_switch_request(
             name: name.to_string(),
             ip_address: new_ip_address,
         },
+        interface_epoch,
     }));
     true
+}
+
+/// Resets the filter and snap length after an interface switch, and tells
+/// every client (KAN-314: no tick carries `capture_config` any more).
+fn reset_capture_config_for_switch(
+    capture_config_state: &Mutex<wire::CaptureConfigJson>,
+    tx: &broadcast::Sender<String>,
+) {
+    let config = wire::CaptureConfigJson {
+        filter: None,
+        snaplen: DEFAULT_SNAPLEN as u32,
+    };
+    *capture_config_state.lock().unwrap() = config.clone();
+    let _ = tx.send(wire::encode_event(&wire::AgentEvent::CaptureConfig {
+        config,
+    }));
 }
 
 /// Builds the `capture_stats` wire event from the latest kernel-side
@@ -2854,6 +2871,9 @@ async fn main() -> std::io::Result<()> {
     let current_link_type = Arc::new(Mutex::new(link_type));
 
     let (tx, _rx) = broadcast::channel::<String>(1024);
+    // KAN-314: each tick's framed state lines, latest value only; see
+    // `TickState`.
+    let state_tx: TickSlot = watch::Sender::new(None);
 
     // JAM-18 IO graph (spec docs/superpowers/specs/2026-11-10-io-graph-design.md):
     // one shared series set, replaced by compare-and-swap from the control
@@ -3700,6 +3720,7 @@ async fn main() -> std::io::Result<()> {
         let decrypt_state = decrypt_state.clone();
         let keylog_watcher = keylog_watcher.clone();
         let tx = tx.clone();
+        let state_tx = state_tx.clone();
         let capture_stats = capture_stats.clone();
         let relay_lagged_events = relay_lagged_events.clone();
         let unparseable_frames = unparseable_frames.clone();
@@ -3709,7 +3730,6 @@ async fn main() -> std::io::Result<()> {
         let total_tx_packets = total_tx_packets.clone();
         let hostname = hostname.clone();
         let current_interface = current_interface.clone();
-        let capture_config_state = capture_config_state.clone();
         let writer_active = writer_active.clone();
         let writer_bytes_written = writer_bytes_written.clone();
         let writer_path = writer_path.clone();
@@ -3740,8 +3760,13 @@ async fn main() -> std::io::Result<()> {
             let mut prev_tx_packets = 0u64;
             // Wall-clock monotonic baseline for throughput rate denominators.
             let mut prev_tick_at = Instant::now();
+            // KAN-314: numbers each published tick, from 1.
+            let mut tick = 0u64;
             loop {
                 interval.tick().await;
+                // KAN-314: this tick's state events, published together at
+                // the end; see `TickState`.
+                let mut state: Vec<String> = Vec::new();
                 let agent_now_ms = start.elapsed().as_millis() as u64;
                 // Evict first so a flow that goes stale this tick emits only
                 // a ConnectionClosed event, not also a now-stale
@@ -3758,6 +3783,7 @@ async fn main() -> std::io::Result<()> {
                     direction_attribution_unavailable,
                     protocol_hierarchy,
                     tcp_sample_cost,
+                    interface_epoch,
                 ) = {
                     let mut ft = flow_table.lock().unwrap();
                     // Read under the same lock that protects replay-clock
@@ -3804,6 +3830,9 @@ async fn main() -> std::io::Result<()> {
                         // and lets the JSON conversion happen after release.
                         ft.protocol_hierarchy().clone(),
                         wire::TcpSampleCostJson::of(ft.tcp_sample_store()),
+                        // KAN-314: the epoch of the interface these flows
+                        // came from, read with them.
+                        ft.interface_epoch(),
                     )
                 };
                 let processes = process_map.lock().unwrap();
@@ -3861,7 +3890,7 @@ async fn main() -> std::io::Result<()> {
                     bounds: endpoint_bounds.into(),
                 });
                 let summaries = service_time_stats.lock().unwrap().snapshot();
-                let _ = tx.send(wire::encode_event(&wire::AgentEvent::ServiceTimeUpdate {
+                state.push(wire::encode_event(&wire::AgentEvent::ServiceTimeUpdate {
                     summaries,
                 }));
 
@@ -3947,7 +3976,7 @@ async fn main() -> std::io::Result<()> {
                     let event = wire::AgentEvent::ConnectionUpdate {
                         connection: Box::new(connection),
                     };
-                    let _ = tx.send(wire::encode_event(&event));
+                    state.push(wire::encode_event(&event));
                 }
 
                 for key in evicted.iter() {
@@ -4017,7 +4046,7 @@ async fn main() -> std::io::Result<()> {
                         sparkline: vec![],
                     },
                 ];
-                let _ = tx.send(wire::encode_event(&wire::AgentEvent::LayerUpdate {
+                state.push(wire::encode_event(&wire::AgentEvent::LayerUpdate {
                     layers,
                 }));
 
@@ -4025,7 +4054,7 @@ async fn main() -> std::io::Result<()> {
                 // capture start — see flow::ProtocolNode's doc comment for
                 // why this is never derived from `snapshots` above.
                 let hierarchy_json = protocol_node_to_json("Capture", &protocol_hierarchy);
-                let _ = tx.send(wire::encode_event(
+                state.push(wire::encode_event(
                     &wire::AgentEvent::ProtocolHierarchyUpdate {
                         hierarchy: Box::new(hierarchy_json),
                     },
@@ -4045,7 +4074,7 @@ async fn main() -> std::io::Result<()> {
                 );
                 stats_json.replay_waiting = io_shared.replay_waiting();
                 stats_json.tcp_sample_cost = tcp_sample_cost;
-                let _ = tx.send(wire::encode_event(&wire::AgentEvent::CaptureStats {
+                state.push(wire::encode_event(&wire::AgentEvent::CaptureStats {
                     stats: stats_json,
                 }));
 
@@ -4113,19 +4142,15 @@ async fn main() -> std::io::Result<()> {
                 prev_tx_bytes = tx_bytes_now;
                 prev_rx_packets = rx_packets_now;
                 prev_tx_packets = tx_packets_now;
-                let _ = tx.send(wire::encode_event(&wire::AgentEvent::SystemStats {
+                state.push(wire::encode_event(&wire::AgentEvent::SystemStats {
                     stats: system_stats_json,
                 }));
 
-                // Active capture filter/snap length (issue #68) — sent every
-                // tick, same as capture_stats/system_stats above, so a
-                // client that only just (re)connected sees the current
-                // values immediately rather than only a client that was
-                // connected at the moment a filter/snaplen change happened.
-                let config_snapshot = capture_config_state.lock().unwrap().clone();
-                let _ = tx.send(wire::encode_event(&wire::AgentEvent::CaptureConfig {
-                    config: config_snapshot,
-                }));
+                // KAN-314: capture_config (issue #68) is no longer sent per
+                // tick. A tick built before a filter change but written
+                // after it would put the old filter back, so it's sent on
+                // change, and by `serve_connection` on connect and after
+                // lag.
 
                 // Capture-to-file status (epic #55, JAM-132/GitHub #70) —
                 // same "sent every tick, always current" pattern as
@@ -4140,7 +4165,7 @@ async fn main() -> std::io::Result<()> {
                     autostop_reason: writer_autostop_reason.lock().unwrap().clone(),
                     backpressure_drops: writer_backpressure_drops.load(Ordering::Relaxed),
                 };
-                let _ = tx.send(wire::encode_event(&wire::AgentEvent::CaptureFileStatus {
+                state.push(wire::encode_event(&wire::AgentEvent::CaptureFileStatus {
                     status: capture_file_status,
                 }));
 
@@ -4158,19 +4183,26 @@ async fn main() -> std::io::Result<()> {
                     replay_source: replay_source.clone(),
                     direction_attribution_unavailable,
                 };
-                let _ = tx.send(wire::encode_event(&wire::AgentEvent::AgentStatus {
+                state.push(wire::encode_event(&wire::AgentEvent::AgentStatus {
                     status: agent_status,
                 }));
 
-                // KAN-131: the rollups go last. A client's queue drops its
-                // oldest events, so with more live flows than it holds,
-                // anything sent before the per-flow events is lost every
-                // tick. Released first, so these sends hold no lock longer.
+                // KAN-131: the rollups go last, as before. Released first, so
+                // publishing holds no lock longer.
                 drop(decrypt_state);
                 drop(keylog_watcher);
                 drop(processes);
-                let _ = tx.send(endpoint_rollup);
-                let _ = tx.send(conversation_rollup);
+                state.push(endpoint_rollup);
+                state.push(conversation_rollup);
+                // KAN-314: one framed tick, replacing any a slow client
+                // hasn't started yet.
+                tick += 1;
+                state_tx.send_replace(Some(Arc::new(frame_tick(
+                    tick,
+                    interface_epoch,
+                    wall_clock_ms(),
+                    state,
+                ))));
             }
         });
     }
@@ -4214,6 +4246,7 @@ async fn main() -> std::io::Result<()> {
         let keylog_watcher = keylog_watcher.clone();
         let decrypt_state = decrypt_state.clone();
         let trace_tx = tx.clone();
+        let state_tx = state_tx.clone();
         let relay_lagged_events = relay_lagged_events.clone();
         let capture_config_tx = capture_config_tx.clone();
         let writer_tx = writer_tx.clone();
@@ -4248,6 +4281,7 @@ async fn main() -> std::io::Result<()> {
                 keylog_watcher,
                 decrypt_state,
                 trace_tx,
+                state_tx,
                 relay_lagged_events,
                 capture_config_tx,
                 writer_tx,
@@ -4269,12 +4303,60 @@ async fn main() -> std::io::Result<()> {
     }
 }
 
+/// KAN-314: one tick's state events, framed by `tick_begin`/`tick_end`,
+/// encoded once and shared by every client. Each is a whole replaceable
+/// snapshot (spec §1), so a slow client may skip ticks but never gets part
+/// of one.
+pub(crate) struct TickState {
+    pub tick: u64,
+    pub lines: Vec<String>,
+}
+
+/// KAN-314: the latest published tick. A client still writing an older tick
+/// holds it by `Arc`, so the agent keeps at most two per client.
+type TickSlot = watch::Sender<Option<Arc<TickState>>>;
+
+/// KAN-314: at most this many stream lines go out between two state lines,
+/// so a constant stream (packets, findings) can't hold a tick back.
+const MAX_STREAM_LINES_BETWEEN_STATE_LINES: usize = 64;
+
+/// KAN-314: a client's `delivery_status` goes out at most this often, and
+/// only when a count changed.
+const DELIVERY_STATUS_INTERVAL: Duration = Duration::from_secs(1);
+
+fn frame_tick(
+    tick: u64,
+    interface_epoch: u64,
+    agent_time_ms: u64,
+    state_lines: Vec<String>,
+) -> TickState {
+    let mut lines = Vec::with_capacity(state_lines.len() + 2);
+    lines.push(wire::encode_event(&wire::AgentEvent::TickBegin {
+        tick,
+        interface_epoch,
+        agent_time_ms,
+    }));
+    lines.extend(state_lines);
+    lines.push(wire::encode_event(&wire::AgentEvent::TickEnd { tick }));
+    TickState { tick, lines }
+}
+
+fn wall_clock_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
 /// What one relay connection's task shares with the rest of the agent.
 struct ConnectionShared {
     paused: Arc<AtomicBool>,
     keylog_watcher: Arc<Mutex<KeyLogWatcher>>,
     decrypt_state: Arc<Mutex<DecryptState>>,
     trace_tx: broadcast::Sender<String>,
+    /// KAN-314: the latest tick's state lines, written in the gaps between
+    /// stream events.
+    state_tx: TickSlot,
     relay_lagged_events: Arc<AtomicU64>,
     capture_config_tx: mpsc::Sender<CaptureConfigRequest>,
     writer_tx: mpsc::SyncSender<WriterCommand>,
@@ -4317,6 +4399,33 @@ impl Drop for StreamReply<'_> {
     }
 }
 
+/// KAN-314: writes the current capture filter and snap length (issue #68) to
+/// one client, on connect and after it lagged.
+async fn write_capture_config<W>(
+    write_half: &mut W,
+    capture_config_state: &Mutex<wire::CaptureConfigJson>,
+) -> std::io::Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let config = capture_config_state.lock().unwrap().clone();
+    let line = wire::encode_event(&wire::AgentEvent::CaptureConfig { config });
+    write_half.write_all(line.as_bytes()).await
+}
+
+/// KAN-314: makes `state` the tick being written, counting any ticks
+/// between it and the last one written as skipped.
+fn adopt_tick(
+    state: Arc<TickState>,
+    last_written_tick: u64,
+    ticks_skipped: &mut u64,
+) -> Option<(Arc<TickState>, usize)> {
+    if last_written_tick > 0 {
+        *ticks_skipped += state.tick.saturating_sub(last_written_tick + 1);
+    }
+    Some((state, 0))
+}
+
 /// One authenticated relay connection: the IO-series bootstrap, then
 /// control lines in and broadcast events out until either side closes.
 /// Generic over its reader and writer so tests can drive it through
@@ -4331,6 +4440,7 @@ where
         keylog_watcher,
         decrypt_state,
         trace_tx,
+        state_tx,
         relay_lagged_events,
         capture_config_tx,
         writer_tx,
@@ -4348,12 +4458,34 @@ where
         observe_stream_wipe,
     } = shared;
     let mut rx = trace_tx.subscribe();
+    // KAN-314: the newest tick is picked up whenever no tick is being
+    // written; `state_rx.changed()` fires only for ticks published after
+    // the one already seen here.
+    let mut state_rx = state_tx.subscribe();
+    let mut current: Option<(Arc<TickState>, usize)> =
+        state_rx.borrow_and_update().clone().map(|state| (state, 0));
+    let mut last_written_tick = 0u64;
+    let mut stream_since_state = 0usize;
+    // This client's own losses, cumulative since it connected.
+    let since_ms = wall_clock_ms();
+    let mut ticks_skipped = 0u64;
+    let mut stream_dropped = 0u64;
+    let mut reported = (0u64, 0u64);
+    let mut status_timer = tokio::time::interval(DELIVERY_STATUS_INTERVAL);
+    status_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // JAM-18: tell this (re)connected relay the current IO-graph
     // series set directly, rather than broadcasting it to everyone.
     let bootstrap = wire::encode_event(&wire::AgentEvent::IoSeriesStatus {
         status: Box::new(io_shared.status()),
     });
     if write_half.write_all(bootstrap.as_bytes()).await.is_err() {
+        return;
+    }
+    // KAN-314: the capture filter and snap length, which no tick carries.
+    if write_capture_config(&mut write_half, capture_config_state)
+        .await
+        .is_err()
+    {
         return;
     }
     // KAN-110 Task 3a: lines are capped before the buffer grows.
@@ -4363,7 +4495,19 @@ where
     let mut stream_output: Option<zeroize::Zeroizing<Vec<u8>>> = None;
 
     loop {
+        // KAN-314: a waiting tick is picked up here, not only when the
+        // select finds nothing else to do: a constant stream would
+        // otherwise keep it from ever starting.
+        if current.is_none() && state_rx.has_changed().unwrap_or(false) {
+            if let Some(state) = state_rx.borrow_and_update().clone() {
+                current = adopt_tick(state, last_written_tick, &mut ticks_skipped);
+            }
+        }
+        // KAN-314: every write happens in a branch body, never as a select
+        // future, so a line is always written whole: a body runs to
+        // completion. The select only picks which line goes next.
         tokio::select! {
+            biased;
             line = reader.next_line() => {
                 match line {
                     Ok(capture_agent::control_line::ControlRead::TooLong) => {
@@ -4605,9 +4749,26 @@ where
                     _ => break,
                 }
             }
-            event = rx.recv() => {
+            _ = status_timer.tick() => {
+                if (ticks_skipped, stream_dropped) != reported {
+                    reported = (ticks_skipped, stream_dropped);
+                    stream_since_state += 1;
+                    let status = wire::encode_event(&wire::AgentEvent::DeliveryStatus {
+                        state_ticks_skipped: ticks_skipped,
+                        stream_events_dropped: stream_dropped,
+                        since_ms,
+                    });
+                    if write_half.write_all(status.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            // Stream events first, but at most
+            // MAX_STREAM_LINES_BETWEEN_STATE_LINES between two state lines.
+            event = rx.recv(), if current.is_none() || stream_since_state < MAX_STREAM_LINES_BETWEEN_STATE_LINES => {
                 match event {
                     Ok(line) => {
+                        stream_since_state += 1;
                         if write_half.write_all(line.as_bytes()).await.is_err() {
                             break;
                         }
@@ -4615,9 +4776,35 @@ where
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
                         eprintln!("capture-agent: client lagged, dropped {skipped} events");
                         relay_lagged_events.fetch_add(skipped, Ordering::Relaxed);
+                        stream_dropped += skipped;
+                        stream_since_state += 1;
+                        // A lost capture_config change is sent again here.
+                        if write_capture_config(&mut write_half, capture_config_state).await.is_err() {
+                            break;
+                        }
                         continue;
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            _ = std::future::ready(()), if current.is_some() => {
+                let (state, index) = current.as_mut().expect("guarded by current.is_some()");
+                stream_since_state = 0;
+                if write_half.write_all(state.lines[*index].as_bytes()).await.is_err() {
+                    break;
+                }
+                *index += 1;
+                if *index == state.lines.len() {
+                    last_written_tick = state.tick;
+                    current = None;
+                }
+            }
+            changed = state_rx.changed(), if current.is_none() => {
+                if changed.is_err() {
+                    break;
+                }
+                if let Some(state) = state_rx.borrow_and_update().clone() {
+                    current = adopt_tick(state, last_written_tick, &mut ticks_skipped);
                 }
             }
         }
@@ -6882,6 +7069,7 @@ mod tcp_samples_reply_path_tests {
             keylog_watcher: Arc::new(Mutex::new(KeyLogWatcher::new())),
             decrypt_state: Arc::new(Mutex::new(HashMap::new())),
             trace_tx: trace_tx.clone(),
+            state_tx: watch::Sender::new(None),
             relay_lagged_events: Arc::new(AtomicU64::new(0)),
             capture_config_tx,
             writer_tx,
@@ -6900,6 +7088,14 @@ mod tcp_samples_reply_path_tests {
             relay_port: None,
             observe_stream_wipe: None,
         }
+    }
+
+    /// KAN-314: `connect` for `delivery_tests`, which need no flows.
+    pub(super) fn connect_for_delivery(
+        trace_tx: &broadcast::Sender<String>,
+        buffer: usize,
+    ) -> (DuplexStream, Arc<ConnectionShared>) {
+        connect(trace_tx, &flow_table_with_samples(0), buffer)
     }
 
     /// Starts `serve_connection` on one end of a duplex pipe with an
@@ -6957,6 +7153,8 @@ mod tcp_samples_reply_path_tests {
         let (read, mut write) = tokio::io::split(peer);
         let mut lines = BufReader::new(read).lines();
         assert_eq!(next_line(&mut lines).await["type"], "io_series_status");
+        // KAN-314: the capture filter and snap length follow on connect.
+        assert_eq!(next_line(&mut lines).await["type"], "capture_config");
         let max = capture_agent::control_line::MAX_CONTROL_LINE_BYTES;
         write.write_all(&padded_pause(max + 1)).await.unwrap();
         // Were it parsed, this would be answered.
@@ -6979,6 +7177,8 @@ mod tcp_samples_reply_path_tests {
         let (read, mut write) = tokio::io::split(peer);
         let mut lines = BufReader::new(read).lines();
         assert_eq!(next_line(&mut lines).await["type"], "io_series_status");
+        // KAN-314: the capture filter and snap length follow on connect.
+        assert_eq!(next_line(&mut lines).await["type"], "capture_config");
         write
             .write_all(b"{\"type\":\"pause\",\"x\":\"\xff\"}\n")
             .await
@@ -6999,6 +7199,8 @@ mod tcp_samples_reply_path_tests {
         let (read, mut write) = tokio::io::split(peer);
         let mut lines = BufReader::new(read).lines();
         assert_eq!(next_line(&mut lines).await["type"], "io_series_status");
+        // KAN-314: the capture filter and snap length follow on connect.
+        assert_eq!(next_line(&mut lines).await["type"], "capture_config");
         write
             .write_all(&padded_pause(
                 capture_agent::control_line::MAX_CONTROL_LINE_BYTES,
@@ -7036,6 +7238,8 @@ mod tcp_samples_reply_path_tests {
         let (bystander, _bystander_state) = connect(&trace_tx, &flow_table, 64 * 1024);
         let mut bystander = BufReader::new(bystander).lines();
         assert_eq!(next_line(&mut bystander).await["type"], "io_series_status");
+        // KAN-314: the capture filter and snap length follow on connect.
+        assert_eq!(next_line(&mut bystander).await["type"], "capture_config");
 
         // Two requests with a `pause` between them; the requester reads
         // nothing, so the first reply fills the pipe and parks its task.
@@ -7075,7 +7279,9 @@ mod tcp_samples_reply_path_tests {
         // the 4-slot channel; the six it overwrote are counted as lag.
         let mut requester = BufReader::new(requester).lines();
         assert_eq!(next_line(&mut requester).await["type"], "io_series_status");
-        let (mut replies, mut events) = (Vec::new(), Vec::new());
+        // KAN-314: the capture filter and snap length follow on connect.
+        assert_eq!(next_line(&mut requester).await["type"], "capture_config");
+        let (mut replies, mut events, mut configs) = (Vec::new(), Vec::new(), 0);
         while replies.len() < 2 || events.len() < 4 {
             let line = next_line(&mut requester).await;
             match line["type"].as_str() {
@@ -7083,11 +7289,14 @@ mod tcp_samples_reply_path_tests {
                     replies.push(line["requestId"].as_str().unwrap().to_string())
                 }
                 Some("test_event") => events.push(line["n"].as_u64().unwrap()),
+                // KAN-314: sent again after the lag.
+                Some("capture_config") => configs += 1,
                 other => panic!("unexpected {other:?}"),
             }
         }
         assert_eq!(replies, vec![format!("{:032x}", 1), format!("{:032x}", 2)]);
         assert_eq!(events, vec![6, 7, 8, 9]);
+        assert_eq!(configs, 1);
         assert_eq!(
             requester_state.relay_lagged_events.load(Ordering::Relaxed),
             6
@@ -7230,6 +7439,13 @@ mod tcp_samples_reply_path_tests {
             .unwrap()
             .unwrap();
         assert!(bootstrap.contains("\"io_series_status\""));
+        // KAN-314: the capture filter and snap length follow on connect.
+        let mut config = String::new();
+        timeout(Duration::from_secs(5), peer.read_line(&mut config))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(config.contains("\"capture_config\""));
         let request = get_stream(1, FOLLOW_RELAY);
         timeout(
             Duration::from_secs(5),
@@ -7315,7 +7531,10 @@ mod tcp_samples_reply_path_tests {
                 _: &mut Context<'_>,
                 bytes: &[u8],
             ) -> Poll<io::Result<usize>> {
-                if bytes.starts_with(b"{\"type\":\"io_series_status\"") {
+                // KAN-314: the two connect lines are written as usual.
+                if bytes.starts_with(b"{\"type\":\"io_series_status\"")
+                    || bytes.starts_with(b"{\"type\":\"capture_config\"")
+                {
                     return Poll::Ready(Ok(bytes.len()));
                 }
                 assert!(bytes.starts_with(b"{\"type\":\"stream_data\""));
@@ -7349,6 +7568,8 @@ mod tcp_samples_reply_path_tests {
         let (read, mut write) = tokio::io::split(peer);
         let mut lines = BufReader::new(read).lines();
         assert_eq!(next_line(&mut lines).await["type"], "io_series_status");
+        // KAN-314: the capture filter and snap length follow on connect.
+        assert_eq!(next_line(&mut lines).await["type"], "capture_config");
         // Sent while replies are read, as the relay does: through a small
         // pipe, writing everything first would wait on the agent's replies.
         let requests_text = requests.concat();
@@ -7519,6 +7740,8 @@ mod tcp_samples_reply_path_tests {
         let (read, write) = tokio::io::split(peer);
         let mut lines = BufReader::new(read).lines();
         assert_eq!(next_line(&mut lines).await["type"], "io_series_status");
+        // KAN-314: the capture filter and snap length follow on connect.
+        assert_eq!(next_line(&mut lines).await["type"], "capture_config");
         (lines, write)
     }
 
@@ -7674,6 +7897,390 @@ mod tcp_samples_reply_path_tests {
             "{event}"
         );
         assert!(queued.is_empty());
+    }
+}
+
+// KAN-314: state events as whole ticks through a latest-value slot, stream
+// events first but capped, and each client's own loss counts.
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, DuplexStream, WriteHalf};
+    use tokio::time::timeout;
+
+    const ROWS: usize = 10_000;
+    const SLOW: Duration = Duration::from_micros(5);
+
+    fn connection_line(i: usize) -> String {
+        let connection = wire::ConnectionJson {
+            id: format!("Tcp-192.168.1.10:{}-93.184.216.34:443", 10_000 + i),
+            protocol: "HTTPS/TLS".into(),
+            app_layer_protocol: "HTTPS/TLS".into(),
+            transport_protocol: "TCP".into(),
+            osi_stack: "L4:Tcp -> L3:IP".into(),
+            local_addr: "192.168.1.10".into(),
+            local_port: (10_000 + i) as u16,
+            remote_addr: "93.184.216.34".into(),
+            remote_port: 443,
+            process_name: "Safari".into(),
+            pid: 1234,
+            rx_speed: 1234.5,
+            tx_speed: 678.9,
+            rx_bytes_total: 123_456_789,
+            tx_bytes_total: 9_876_543,
+            latency_ms: Some(23.4),
+            packet_loss: 0.0,
+            status: "ESTABLISHED".into(),
+            encryption: "TLS".into(),
+            sparkline: vec![],
+            ja3_fingerprint: None,
+            ja3_label: None,
+        };
+        wire::encode_event(&wire::AgentEvent::ConnectionUpdate {
+            connection: Box::new(connection),
+        })
+    }
+
+    fn tick_of(tick: u64, rows: usize) -> Arc<TickState> {
+        Arc::new(frame_tick(
+            tick,
+            0,
+            0,
+            (0..rows).map(connection_line).collect(),
+        ))
+    }
+
+    fn json(line: &str) -> serde_json::Value {
+        serde_json::from_str(line).expect("every line is whole JSON")
+    }
+
+    fn type_of(line: &str) -> String {
+        json(line)["type"].as_str().unwrap_or_default().to_string()
+    }
+
+    type Lines = Arc<Mutex<Vec<String>>>;
+
+    /// Reads every line, spinning `per_line` on each. The write half is
+    /// returned so the agent doesn't see the connection close.
+    fn spawn_reader(peer: DuplexStream, per_line: Duration) -> (Lines, WriteHalf<DuplexStream>) {
+        let (read, write) = tokio::io::split(peer);
+        let lines: Lines = Arc::default();
+        let sink = lines.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(read).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                let spin = Instant::now();
+                while spin.elapsed() < per_line {}
+                sink.lock().unwrap().push(line);
+            }
+        });
+        (lines, write)
+    }
+
+    async fn wait_for(lines: &Lines, done: impl Fn(&[String]) -> bool) {
+        timeout(Duration::from_secs(60), async {
+            while !done(&lines.lock().unwrap()) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("condition reached in time");
+    }
+
+    fn saw_tick_end(lines: &[String], tick: u64) -> bool {
+        let end = format!("{{\"type\":\"tick_end\",\"tick\":{tick}}}");
+        lines.iter().rev().any(|l| *l == end)
+    }
+
+    struct Group {
+        tick: u64,
+        state_lines: usize,
+        complete: bool,
+        max_stream_run: usize,
+    }
+
+    /// The ticks a client received, with any stream lines between two of
+    /// a tick's state lines counted as runs.
+    fn groups(lines: &[String]) -> Vec<Group> {
+        let mut out: Vec<Group> = Vec::new();
+        let mut open = false;
+        let mut run = 0;
+        for line in lines {
+            let value = json(line);
+            match value["type"].as_str().unwrap_or_default() {
+                "tick_begin" => {
+                    open = true;
+                    run = 0;
+                    out.push(Group {
+                        tick: value["tick"].as_u64().unwrap(),
+                        state_lines: 0,
+                        complete: false,
+                        max_stream_run: 0,
+                    });
+                }
+                "tick_end" => {
+                    let group = out.last_mut().expect("tick_end after tick_begin");
+                    assert_eq!(Some(group.tick), value["tick"].as_u64());
+                    group.complete = true;
+                    open = false;
+                }
+                "connection_update" if open => {
+                    out.last_mut().unwrap().state_lines += 1;
+                    run = 0;
+                }
+                _ if open => {
+                    run += 1;
+                    let group = out.last_mut().unwrap();
+                    group.max_stream_run = group.max_stream_run.max(run);
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn last_delivery_status(lines: &[String]) -> Option<serde_json::Value> {
+        lines
+            .iter()
+            .rev()
+            .find(|l| type_of(l) == "delivery_status")
+            .map(|l| json(l))
+    }
+
+    // Review of #384: the per-tick copy used to announce the reset.
+    #[test]
+    fn an_interface_switch_announces_the_reset_capture_config() {
+        let (tx, mut rx) = broadcast::channel::<String>(8);
+        let state = Mutex::new(wire::CaptureConfigJson {
+            filter: Some("tcp port 443".into()),
+            snaplen: 128,
+        });
+        reset_capture_config_for_switch(&state, &tx);
+        let line = rx.try_recv().expect("capture_config sent");
+        let event = json(&line);
+        assert_eq!(event["type"], "capture_config");
+        assert!(event["config"]["filter"].is_null());
+        assert_eq!(event["config"]["snaplen"], DEFAULT_SNAPLEN);
+        assert_eq!(state.lock().unwrap().filter, None);
+    }
+
+    #[test]
+    fn a_tick_is_published_whole_and_framed() {
+        let state = frame_tick(7, 2, 1_790_400_000_000, vec!["a\n".into(), "b\n".into()]);
+        assert_eq!(state.tick, 7);
+        assert_eq!(state.lines.len(), 4);
+        assert_eq!(
+            state.lines[0],
+            "{\"type\":\"tick_begin\",\"tick\":7,\"interfaceEpoch\":2,\"agentTimeMs\":1790400000000}\n"
+        );
+        assert_eq!(&state.lines[1..3], &["a\n".to_string(), "b\n".to_string()]);
+        assert_eq!(state.lines[3], "{\"type\":\"tick_end\",\"tick\":7}\n");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_new_client_gets_the_capture_config_at_once() {
+        let (tx, _keep) = broadcast::channel::<String>(1024);
+        let (peer, _shared) = tcp_samples_reply_path_tests::connect_for_delivery(&tx, 64 * 1024);
+        let (lines, _write) = spawn_reader(peer, Duration::ZERO);
+        wait_for(&lines, |l| l.len() >= 2).await;
+        let lines = lines.lock().unwrap();
+        assert_eq!(type_of(&lines[0]), "io_series_status");
+        assert_eq!(type_of(&lines[1]), "capture_config");
+        assert_eq!(json(&lines[1])["config"]["snaplen"], 65535);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_reader_that_keeps_up_gets_every_tick_whole() {
+        let (tx, _keep) = broadcast::channel::<String>(1024);
+        let (peer, shared) = tcp_samples_reply_path_tests::connect_for_delivery(&tx, 64 * 1024);
+        let (lines, _write) = spawn_reader(peer, Duration::ZERO);
+        for tick in 1..=5 {
+            shared.state_tx.send_replace(Some(tick_of(tick, ROWS)));
+            wait_for(&lines, |l| saw_tick_end(l, tick)).await;
+        }
+        let groups = groups(&lines.lock().unwrap());
+        assert_eq!(
+            groups.iter().map(|g| g.tick).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5]
+        );
+        assert!(groups.iter().all(|g| g.complete && g.state_lines == ROWS));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_slow_reader_gets_only_whole_ticks_the_newest_last_and_control_events() {
+        let (tx, _keep) = broadcast::channel::<String>(1024);
+        let (peer, shared) = tcp_samples_reply_path_tests::connect_for_delivery(&tx, 64 * 1024);
+        let (lines, _write) = spawn_reader(peer, SLOW);
+        // Built first: a debug build takes longer to encode a tick than a
+        // 5 µs reader takes to read one.
+        let ticks: Vec<_> = (1..=5).map(|tick| tick_of(tick, ROWS)).collect();
+        for state in ticks {
+            let tick = state.tick;
+            shared.state_tx.send_replace(Some(state));
+            if tick == 3 {
+                let _ = tx.send(wire::encode_event(&wire::AgentEvent::InterfaceChanged {
+                    interface: wire::InterfaceChangedJson {
+                        name: "en1".into(),
+                        ip_address: "10.0.0.5".into(),
+                    },
+                    interface_epoch: 1,
+                }));
+                let _ = tx.send(wire::encode_event(&wire::AgentEvent::CaptureConfigError {
+                    message: "bad filter".into(),
+                }));
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        wait_for(&lines, |l| saw_tick_end(l, 5)).await;
+        // The status is rate-limited to one a second.
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        let lines = lines.lock().unwrap();
+        let groups = groups(&lines);
+        assert!(groups.iter().all(|g| g.complete && g.state_lines == ROWS));
+        assert_eq!(groups.last().unwrap().tick, 5);
+        assert!(
+            groups.len() < 5,
+            "a 5 µs reader should skip ticks: {:?}",
+            groups.iter().map(|g| g.tick).collect::<Vec<_>>()
+        );
+        let status = last_delivery_status(&lines).expect("a delivery_status");
+        assert_eq!(
+            status["stateTicksSkipped"].as_u64(),
+            Some(5 - groups.len() as u64)
+        );
+        for control in ["interface_changed", "capture_config_error"] {
+            assert!(
+                lines.iter().any(|l| type_of(l) == control),
+                "{control} arrived"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stuck_reader_holds_at_most_two_ticks() {
+        let (tx, _keep) = broadcast::channel::<String>(1024);
+        let (_peer, shared) = tcp_samples_reply_path_tests::connect_for_delivery(&tx, 64 * 1024);
+        let mut published = Vec::new();
+        for tick in 1..=10 {
+            let state = tick_of(tick, 1_000);
+            published.push(Arc::downgrade(&state));
+            shared.state_tx.send_replace(Some(state));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let alive = published
+            .iter()
+            .filter(|weak| weak.upgrade().is_some())
+            .count();
+        assert!(alive <= 2, "{alive} ticks still held");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn stream_loss_is_reported_only_to_the_client_that_lost() {
+        let (tx, _keep) = broadcast::channel::<String>(16);
+        let (stuck_peer, _a) = tcp_samples_reply_path_tests::connect_for_delivery(&tx, 4 * 1024);
+        let (reading_peer, _b) = tcp_samples_reply_path_tests::connect_for_delivery(&tx, 64 * 1024);
+        let (reading, _w) = spawn_reader(reading_peer, Duration::ZERO);
+        let event = format!(
+            "{{\"type\":\"finding_m\",\"pad\":\"{}\"}}\n",
+            "x".repeat(1_000)
+        );
+        for _ in 0..200 {
+            let _ = tx.send(event.clone());
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let (stuck, _w2) = spawn_reader(stuck_peer, Duration::ZERO);
+        wait_for(&stuck, |l| {
+            l.iter().any(|x| type_of(x) == "delivery_status")
+        })
+        .await;
+        let status = last_delivery_status(&stuck.lock().unwrap()).unwrap();
+        assert!(status["streamEventsDropped"].as_u64().unwrap() > 0);
+        assert_eq!(status["stateTicksSkipped"].as_u64(), Some(0));
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        assert!(last_delivery_status(&reading.lock().unwrap()).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn lines_are_never_split() {
+        let (tx, _keep) = broadcast::channel::<String>(1024);
+        let (peer, shared) = tcp_samples_reply_path_tests::connect_for_delivery(&tx, 64 * 1024);
+        let (lines, _write) = spawn_reader(peer, SLOW);
+        let stop = Arc::new(AtomicBool::new(false));
+        let injector = {
+            let (tx, stop) = (tx.clone(), stop.clone());
+            tokio::spawn(async move {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = tx.send("{\"type\":\"packet_m\"}\n".to_string());
+                    tokio::time::sleep(Duration::from_micros(100)).await;
+                }
+            })
+        };
+        for tick in 1..=3 {
+            shared.state_tx.send_replace(Some(tick_of(tick, ROWS)));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        wait_for(&lines, |l| saw_tick_end(l, 3)).await;
+        stop.store(true, Ordering::Relaxed);
+        injector.await.unwrap();
+        // `json` panics on any line that isn't whole.
+        let groups = groups(&lines.lock().unwrap());
+        assert!(groups.iter().all(|g| g.complete));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn ticks_still_complete_under_constant_stream_load() {
+        let (tx, _keep) = broadcast::channel::<String>(1024);
+        let (peer, shared) = tcp_samples_reply_path_tests::connect_for_delivery(&tx, 64 * 1024);
+        let (lines, _write) = spawn_reader(peer, Duration::ZERO);
+        let stop = Arc::new(AtomicBool::new(false));
+        let flood = {
+            let (tx, stop) = (tx.clone(), stop.clone());
+            tokio::spawn(async move {
+                while !stop.load(Ordering::Relaxed) {
+                    for _ in 0..512 {
+                        let _ = tx.send("{\"type\":\"packet_m\"}\n".to_string());
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
+        wait_for(&lines, |l| l.iter().any(|x| x.contains("packet_m"))).await;
+        for tick in 1..=3 {
+            shared.state_tx.send_replace(Some(tick_of(tick, 200)));
+            wait_for(&lines, |l| saw_tick_end(l, tick)).await;
+        }
+        stop.store(true, Ordering::Relaxed);
+        flood.await.unwrap();
+        let groups = groups(&lines.lock().unwrap());
+        assert_eq!(groups.len(), 3);
+        assert!(groups.iter().all(|g| g.complete && g.state_lines == 200));
+        let max_run = groups.iter().map(|g| g.max_stream_run).max().unwrap();
+        assert!(max_run > 0, "the flood reached the client");
+        assert!(max_run <= MAX_STREAM_LINES_BETWEEN_STATE_LINES, "{max_run}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_filter_change_is_not_undone_by_an_older_tick() {
+        let (tx, _keep) = broadcast::channel::<String>(1024);
+        let (peer, shared) = tcp_samples_reply_path_tests::connect_for_delivery(&tx, 64 * 1024);
+        let (lines, _write) = spawn_reader(peer, SLOW);
+        // A tick built before the change, still being written after it.
+        shared.state_tx.send_replace(Some(tick_of(1, ROWS)));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let _ = tx.send(wire::encode_event(&wire::AgentEvent::CaptureConfig {
+            config: wire::CaptureConfigJson {
+                filter: Some("tcp port 443".into()),
+                snaplen: 65535,
+            },
+        }));
+        wait_for(&lines, |l| saw_tick_end(l, 1)).await;
+        let lines = lines.lock().unwrap();
+        let last = lines
+            .iter()
+            .rev()
+            .find(|l| type_of(l) == "capture_config")
+            .unwrap();
+        assert_eq!(json(last)["config"]["filter"], "tcp port 443");
     }
 }
 

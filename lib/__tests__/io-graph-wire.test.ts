@@ -1,7 +1,8 @@
 // JAM-18 IO graph wire contract on the TypeScript side: the mappers, the
 // control route's set_io_series allowlist entry and validation, and the
 // relay's cached io_series_status for tabs opened on an already-connected
-// relay. The agent's real output is pinned separately in
+// relay (and, KAN-314, its cached capture_config, which no tick carries
+// any more). The agent's real output is pinned separately in
 // agent-wire-contract.test.ts; these cases cover what a single capture
 // cannot (rejections, every notObserved reason, malformed input, limits).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -178,13 +179,19 @@ describe('POST /api/control — set_io_series', () => {
 class FakeAgentClient extends EventEmitter implements StreamAgentClient {
   connected = true;
   cached: unknown = undefined;
+  captureConfig: unknown = undefined;
   isConnected(): boolean {
     return this.connected;
   }
   latestIoSeriesStatus(): unknown {
     return this.cached;
   }
+  latestCaptureConfig(): unknown {
+    return this.captureConfig;
+  }
 }
+
+const configExample = { type: 'capture_config', config: { filter: 'tcp port 443', snaplen: 65535 } };
 class FakeEnrichmentClient extends EventEmitter implements StreamEnrichmentClient {
   getMode(): 'off' | 'on-demand' | 'background' {
     return 'off';
@@ -226,11 +233,24 @@ describe('relay replays the cached io_series_status to a new subscriber', () => 
     await reader.cancel();
   });
 
+  it('sends the cached capture_config next, alone or after the status', async () => {
+    for (const cached of [undefined, statusExample]) {
+      const agent = new FakeAgentClient();
+      agent.cached = cached;
+      agent.captureConfig = configExample;
+      const reader = subscribe(agent);
+      const events = await readEvents(reader, cached ? 3 : 2);
+      expect(events).toEqual([{ type: 'connection_status', connected: true }, ...(cached ? [cached] : []), configExample]);
+      await reader.cancel();
+    }
+  });
+
   it('sends nothing extra when there is no cached status or the agent is disconnected', async () => {
     for (const [connected, cached] of [[true, undefined], [false, statusExample]] as const) {
       const agent = new FakeAgentClient();
       agent.connected = connected;
       agent.cached = cached;
+      agent.captureConfig = cached && configExample;
       const reader = subscribe(agent);
       expect((await readEvents(reader, 1))[0]).toEqual({ type: 'connection_status', connected });
       agent.emit('event', { type: 'capture_stats', stats: {} });

@@ -31,28 +31,44 @@ describe('AgentClient', () => {
     client.stop();
   });
 
-  // JAM-18: the relay's cache of the shared IO graph series set.
-  it('keeps the latest io_series_status for later subscribers and forgets it on disconnect', async () => {
+  // JAM-18 and KAN-314: the relay caches the shared IO graph series set and
+  // the capture_config (sent on change and on connect, not per tick).
+  it.each([
+    {
+      name: 'io_series_status',
+      lines: [
+        '{"type":"io_series_status","revision":0,"epoch":"4be1a07c","replayWaiting":false,"series":[]}',
+        '{"type":"io_series_status","revision":1,"epoch":"4be1a07c","replayWaiting":false,"series":[{"id":"all","filter":"","ok":true}]}',
+      ],
+      latest: (client: AgentClient) => client.latestIoSeriesStatus(),
+      expected: { type: 'io_series_status', revision: 1, epoch: '4be1a07c', replayWaiting: false, series: [{ id: 'all', filter: '', ok: true }] },
+    },
+    {
+      name: 'capture_config',
+      lines: ['{"type":"capture_config","config":{"snaplen":65535}}', '{"type":"capture_config","config":{"filter":"tcp","snaplen":65535}}'],
+      latest: (client: AgentClient) => client.latestCaptureConfig(),
+      expected: { type: 'capture_config', config: { filter: 'tcp', snaplen: 65535 } },
+    },
+  ])('keeps the latest $name for later subscribers and forgets it on disconnect', async ({ lines, latest, expected }) => {
     let agentSocket: net.Socket | undefined;
     server = auth.createServer((socket) => {
       agentSocket = socket;
-      socket.write('{"type":"io_series_status","revision":0,"epoch":"4be1a07c","replayWaiting":false,"series":[]}\n');
-      socket.write('{"type":"io_series_status","revision":1,"epoch":"4be1a07c","replayWaiting":false,"series":[{"id":"all","filter":"","ok":true}]}\n');
+      for (const line of lines) socket.write(`${line}\n`);
       socket.write('{"type":"capture_stats","stats":{}}\n');
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     port = (server.address() as net.AddressInfo).port;
     const client = new AgentClient('127.0.0.1', port, auth.file);
-    expect(client.latestIoSeriesStatus()).toBeUndefined();
+    expect(latest(client)).toBeUndefined();
     await new Promise<void>((resolve) => {
       client.on('event', (e: { type?: string }) => { if (e.type === 'capture_stats') resolve(); });
       client.start();
     });
-    expect(client.latestIoSeriesStatus()).toMatchObject({ type: 'io_series_status', revision: 1 });
+    expect(latest(client)).toEqual(expected);
     const disconnected = new Promise((resolve) => client.once('status', resolve));
     agentSocket!.destroy();
     expect(await disconnected).toEqual({ connected: false });
-    expect(client.latestIoSeriesStatus()).toBeUndefined();
+    expect(latest(client)).toBeUndefined();
     client.stop();
   });
 

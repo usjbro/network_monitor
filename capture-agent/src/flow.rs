@@ -228,6 +228,10 @@ pub struct FlowTable {
     /// KAN-129: TCP sample rings. Each flow's `RingHandle` lives in its
     /// `FlowState`; this owns the rings themselves (plan P1).
     tcp_samples: TcpSampleStore,
+    /// KAN-314: how many interface switches (`reset`s) this table has seen.
+    /// Kept here so it changes, and the tick reads it, under the same lock
+    /// as the flows it describes.
+    interface_epoch: u64,
 }
 
 /// `evict_stale`'s result, split by eviction reason so a caller (the
@@ -466,6 +470,7 @@ impl FlowTable {
             last_conversation_snapshot_ms: 0,
             observed_names: ObservedDnsNames::new(DEFAULT_MAX_OBSERVED_DNS_NAMES),
             tcp_samples: TcpSampleStore::new(random_epoch()),
+            interface_epoch: 0,
         }
     }
 
@@ -549,6 +554,11 @@ impl FlowTable {
     /// caching the value computed at process start.
     pub fn direction_attribution_unavailable(&self) -> bool {
         self.local_addrs.is_empty()
+    }
+
+    /// KAN-314: see the `interface_epoch` field.
+    pub fn interface_epoch(&self) -> u64 {
+        self.interface_epoch
     }
 
     /// `key_for` always orders (local, remote) so both packet directions of
@@ -1233,6 +1243,7 @@ impl FlowTable {
     /// removed flow — same contract as `evict_stale`.
     pub fn reset(&mut self, local_addrs: Vec<String>) -> Vec<FlowKey> {
         self.local_addrs = local_addrs;
+        self.interface_epoch += 1;
         self.observed_names.clear();
         self.tcp_samples.clear();
         self.endpoint_rollups.clear();
@@ -1896,6 +1907,18 @@ mod tests {
             table.snapshot(0).is_empty(),
             "reset must leave no flows behind"
         );
+    }
+
+    // KAN-314: the interface epoch lives in the table, so it changes and
+    // is read under the same lock as the flows it describes.
+    #[test]
+    fn each_reset_raises_the_interface_epoch() {
+        let mut table = FlowTable::new(vec!["192.168.1.10".to_string()]);
+        assert_eq!(table.interface_epoch(), 0);
+        table.reset(vec!["10.0.0.5".to_string()]);
+        assert_eq!(table.interface_epoch(), 1);
+        table.reset(vec![]);
+        assert_eq!(table.interface_epoch(), 2);
     }
 
     #[test]
