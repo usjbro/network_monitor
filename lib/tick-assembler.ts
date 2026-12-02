@@ -36,6 +36,11 @@ export class TickAssembler {
     return {};
   }
 
+  /** Whether a tick has begun and not yet ended. */
+  get isOpen(): boolean {
+    return this.open !== null;
+  }
+
   /** Drops a tick in progress, e.g. when the agent connection drops. */
   reset(): void {
     this.open = null;

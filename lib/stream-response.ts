@@ -228,6 +228,14 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
         offer({ type: 'connection_status', ...status });
       };
       onResult = (event: unknown) => {
+        // A background lookup's cached result is emitted when the fastest
+        // tab is written a tick, so this tab may not have that tick's row
+        // yet: it waits for the tick held or being assembled now.
+        if ((event as { type?: unknown } | null)?.type === 'connection_enrichment') {
+          delivery.offerAfterTick(event, { tickOpen: ticks.isOpen });
+          pump();
+          return;
+        }
         offer(event);
       };
 

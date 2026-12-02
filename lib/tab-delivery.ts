@@ -1,8 +1,10 @@
 // KAN-314: what one SSE tab holds and sends, the relay's half of the agent's
 // two delivery classes (docs/wire-protocol.md "Delivery"). A tab holds at
 // most the newest complete tick not yet started, the tick it is sending, and
-// MAX_TAB_STREAM_EVENTS stream events, so a tab that stops reading costs the
-// relay a bounded amount. Ticks are shared by reference with other tabs.
+// MAX_TAB_STREAM_EVENTS stream events (plus as many results waiting for their
+// tick), so a tab that stops reading costs the relay a bounded amount. Each
+// tab assembles its own ticks, but the event objects in them are the ones
+// every tab received, held by reference.
 //
 // Its losses are its own: every held tick a newer one replaces is skipped,
 // every stream event over the cap is dropped (oldest first), and its
@@ -13,6 +15,8 @@ export const MAX_TAB_STREAM_EVENTS = 1024;
 // At most this many stream events go out between two events of a tick, so a
 // constant stream can't hold a tick back (the agent's own writer does the same).
 export const MAX_STREAM_EVENTS_BETWEEN_TICK_EVENTS = 64;
+// Like the agent's, a tab's delivery_status goes out at most once a second.
+export const DELIVERY_STATUS_INTERVAL_MS = 1_000;
 
 export interface DeliveryCounts {
   stateTicksSkipped: number;
@@ -34,17 +38,74 @@ const minus = (a: DeliveryCounts, b: DeliveryCounts): DeliveryCounts => ({
   streamEventsDropped: Math.max(0, a.streamEventsDropped - b.streamEventsDropped),
 });
 
-// A connection_status is never dropped: a tab that missed a disconnect would
-// keep the old agent's interface epoch and tick state. There are few of them.
+// A connection_status is never dropped, and no new tick goes out ahead of
+// one: a tab that missed a disconnect, or saw the new connection's tick
+// first, would mix two agent connections' tick and epoch state. There are few.
 const isStatus = (event: unknown) => (event as { type?: unknown } | null)?.type === 'connection_status';
+
+// A FIFO whose sent and dropped slots are cleared at once, compacted whenever
+// it empties or its consumed prefix reaches the cap.
+class Queue {
+  private items: unknown[] = [];
+  private head = 0;
+  statuses = 0;
+
+  get size(): number { return this.items.length - this.head; }
+  peek(): unknown { return this.items[this.head]; }
+
+  push(event: unknown): void {
+    this.items.push(event);
+    if (isStatus(event)) this.statuses++;
+  }
+
+  shift(): unknown {
+    const event = this.items[this.head];
+    this.items[this.head++] = undefined;
+    if (isStatus(event)) this.statuses--;
+    this.compact();
+    return event;
+  }
+
+  /** Drops the oldest event that isn't a connection_status; false if there is none. */
+  dropOldest(): boolean {
+    if (!isStatus(this.items[this.head])) {
+      this.items[this.head++] = undefined;
+      this.compact();
+      return true;
+    }
+    for (let i = this.head + 1; i < this.items.length; i++) {
+      if (!isStatus(this.items[i])) {
+        this.items.splice(i, 1);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private compact(): void {
+    if (this.head === this.items.length) {
+      this.items = [];
+      this.head = 0;
+    } else if (this.head >= MAX_TAB_STREAM_EVENTS) {
+      this.items = this.items.slice(this.head);
+      this.head = 0;
+    }
+  }
+}
 
 export class TabDelivery {
   private readonly sinceMs: number;
-  private stream: unknown[] = [];
-  private head = 0;
+  private readonly now: () => number;
+  private stream = new Queue();
   private held: CompleteTick | null = null;
-  private sending: { events: unknown[]; next: number } | null = null;
+  private sending: { events: unknown[]; next: number; id: number } | null = null;
   private streamSinceTickEvent = 0;
+  // Ticks are numbered as offered; a waiting result names the tick after
+  // which it may go out.
+  private offered = 0;
+  private heldId = 0;
+  private finished = 0;
+  private waiting: Array<{ event: unknown; after: number }> = [];
   private own: DeliveryCounts = { ...ZERO };
   // The agent's counts are per agent connection: `agentBase` is where this
   // tab started counting on the current one, `agentOffset` what earlier
@@ -53,11 +114,14 @@ export class TabDelivery {
   private agentLast: DeliveryCounts;
   private agentOffset: DeliveryCounts = { ...ZERO };
   private sent: DeliveryCounts = { ...ZERO };
+  private changed = false;
+  private statusSentAt = -Infinity;
 
   constructor(
     private readonly send: (event: unknown) => void,
     { agentBaseline = ZERO, now = Date.now }: { agentBaseline?: DeliveryCounts; now?: () => number } = {},
   ) {
+    this.now = now;
     this.sinceMs = now();
     this.agentBase = { ...agentBaseline };
     this.agentLast = { ...agentBaseline };
@@ -65,28 +129,40 @@ export class TabDelivery {
 
   /** A complete tick. Replaces, and counts as skipped, a held one not yet started. */
   offerTick(tick: CompleteTick): void {
-    if (this.held) this.own.stateTicksSkipped++;
+    if (this.held) this.lost('stateTicksSkipped');
     this.held = tick;
+    this.heldId = ++this.offered;
   }
 
   /** A stream event. Over the cap, the oldest one that isn't a connection_status is dropped. */
   offerStream(event: unknown): void {
     this.stream.push(event);
-    if (this.stream.length - this.head <= MAX_TAB_STREAM_EVENTS) return;
-    let oldest = this.head;
-    while (oldest < this.stream.length && isStatus(this.stream[oldest])) oldest++;
-    if (oldest === this.head) this.head++;
-    else this.stream.splice(oldest, 1);
-    this.own.streamEventsDropped++;
-    if (this.head > MAX_TAB_STREAM_EVENTS) {
-      this.stream = this.stream.slice(this.head);
-      this.head = 0;
+    if (this.stream.size > MAX_TAB_STREAM_EVENTS && this.stream.dropOldest()) this.lost('streamEventsDropped');
+  }
+
+  /**
+   * A result about a row (connection_enrichment). It goes out only after the
+   * tick that lists the row, so the page has the row to put it on: the tick
+   * held now, or with `tickOpen` the one being assembled. With neither, it
+   * goes out as a stream event.
+   */
+  offerAfterTick(event: unknown, { tickOpen = false }: { tickOpen?: boolean } = {}): void {
+    const after = this.offered + (tickOpen ? 1 : 0);
+    if (after <= this.finished || (!tickOpen && !this.held && !this.sending)) {
+      this.offerStream(event);
+      return;
+    }
+    this.waiting.push({ event, after });
+    if (this.waiting.length > MAX_TAB_STREAM_EVENTS) {
+      this.waiting.shift();
+      this.lost('streamEventsDropped');
     }
   }
 
   /** The agent's delivery_status for the relay's connection: cumulative counts on that connection. */
   agentStatus(counts: DeliveryCounts): void {
     this.agentLast = { stateTicksSkipped: counts.stateTicksSkipped, streamEventsDropped: counts.streamEventsDropped };
+    this.changed = true;
   }
 
   /**
@@ -106,45 +182,68 @@ export class TabDelivery {
     return { type: 'delivery_status', ...total, sinceMs: this.sinceMs };
   }
 
-  /** Sends up to `room` events: the status if it changed, then stream events and tick events. */
+  /** Sends up to `room` events: the status if due, then stream events and tick events. */
   pump(room: number): void {
     while (room > 0) {
-      const status = this.status();
-      if (status.stateTicksSkipped !== this.sent.stateTicksSkipped || status.streamEventsDropped !== this.sent.streamEventsDropped) {
+      if (this.statusDue()) {
+        const status = this.status();
         this.sent = { stateTicksSkipped: status.stateTicksSkipped, streamEventsDropped: status.streamEventsDropped };
         this.send(status);
         room--;
         continue;
       }
-      const hasStream = this.head < this.stream.length;
-      const hasTick = this.sending !== null || this.held !== null;
-      // A connection_status waits only for a tick already being sent: the
-      // page resets its tick state on a disconnect, and that tick came first.
-      const streamFirst = hasStream && (!hasTick || (isStatus(this.stream[this.head])
-        ? this.sending === null
-        : this.streamSinceTickEvent < MAX_STREAM_EVENTS_BETWEEN_TICK_EVENTS));
-      if (!streamFirst && !this.sending && this.held) {
-        const { tick, interfaceEpoch, agentTimeMs, events } = this.held;
-        this.held = null;
-        this.sending = { events: [{ type: 'tick_begin', tick, interfaceEpoch, agentTimeMs }, ...events, { type: 'tick_end', tick }], next: 0 };
-      }
-      if (streamFirst) {
-        const event = this.stream[this.head];
-        this.stream[this.head++] = undefined;
-        if (this.head === this.stream.length) {
-          this.stream = [];
-          this.head = 0;
-        }
+      if (this.streamFirst()) {
         this.streamSinceTickEvent++;
-        this.send(event);
-      } else if (this.sending) {
-        this.send(this.sending.events[this.sending.next++]);
-        this.streamSinceTickEvent = 0;
-        if (this.sending.next === this.sending.events.length) this.sending = null;
+        this.send(this.stream.shift());
+      } else if (this.sending || this.held) {
+        this.sendTickEvent();
       } else {
         return;
       }
       room--;
     }
+  }
+
+  private streamFirst(): boolean {
+    if (this.stream.size === 0) return false;
+    if (!this.sending && !this.held) return true;
+    // A tick already being sent is finished before a connection_status.
+    if (this.sending) return !isStatus(this.stream.peek()) && this.streamSinceTickEvent < MAX_STREAM_EVENTS_BETWEEN_TICK_EVENTS;
+    // A new tick never starts while a connection_status is queued.
+    return this.stream.statuses > 0 || this.streamSinceTickEvent < MAX_STREAM_EVENTS_BETWEEN_TICK_EVENTS;
+  }
+
+  private sendTickEvent(): void {
+    if (!this.sending) {
+      const { tick, interfaceEpoch, agentTimeMs, events } = this.held!;
+      this.sending = { events: [{ type: 'tick_begin', tick, interfaceEpoch, agentTimeMs }, ...events, { type: 'tick_end', tick }], next: 0, id: this.heldId };
+      this.held = null;
+    }
+    this.send(this.sending.events[this.sending.next++]);
+    this.streamSinceTickEvent = 0;
+    if (this.sending.next < this.sending.events.length) return;
+    this.finished = this.sending.id;
+    this.sending = null;
+    // Results waiting for this tick, or an earlier one, join the stream.
+    while (this.waiting.length > 0 && this.waiting[0].after <= this.finished) this.offerStream(this.waiting.shift()!.event);
+  }
+
+  private lost(what: keyof DeliveryCounts): void {
+    this.own[what]++;
+    this.changed = true;
+  }
+
+  // Only when a count changed, and at most once a second.
+  private statusDue(): boolean {
+    if (!this.changed) return false;
+    const status = this.status();
+    if (status.stateTicksSkipped === this.sent.stateTicksSkipped && status.streamEventsDropped === this.sent.streamEventsDropped) {
+      this.changed = false;
+      return false;
+    }
+    const now = this.now();
+    if (now - this.statusSentAt < DELIVERY_STATUS_INTERVAL_MS) return false;
+    this.statusSentAt = now;
+    return true;
   }
 }

@@ -96,4 +96,30 @@ describe('per-tab delivery in the relay', () => {
     expect(slowEvents.find((e) => e.type === 'delivery_status')).toMatchObject({ stateTicksSkipped: 9 });
     await Promise.all([slow.cancel(), fast.cancel()]);
   });
+
+  it('a slower tab gets a cached ownership result only after the tick that lists its row', async () => {
+    const agent = new FakeAgent();
+    // A cache hit: the result comes back inside notifyObservedConnections.
+    const enrichment = Object.assign(new EventEmitter(), {
+      getMode: () => 'background' as const,
+      notifyObservedConnections(conns: Array<{ id: string; remoteAddr: string }>) {
+        for (const c of conns) enrichment.emit('result', { type: 'connection_enrichment', connectionId: c.id, remoteAddr: c.remoteAddr });
+      },
+    });
+    const geoip = Object.assign(new EventEmitter(), { getMode: () => 'off' as const, lookup() {} });
+    const tab = () => buildStreamResponse({
+      agent,
+      enrichment: enrichment as unknown as StreamEnrichmentClient,
+      geoip: geoip as unknown as StreamGeoIpClient,
+    }).body!.getReader();
+    const fast = tab();
+    const slow = tab();
+    await read(fast, 1);
+    agent.emit('event', { type: 'tick_begin', tick: 1, interfaceEpoch: 0, agentTimeMs: 0 });
+    agent.emit('event', { type: 'connections_snapshot', tick: 1, part: 1, parts: 1, connections: [{ id: 'a', remoteAddr: '93.184.216.34' }] });
+    agent.emit('event', { type: 'tick_end', tick: 1 });
+    expect((await read(fast, 4)).map((e) => e.type)).toEqual(['tick_begin', 'connections_snapshot', 'tick_end', 'connection_enrichment']);
+    expect((await read(slow, 5)).map((e) => e.type)).toEqual(['connection_status', 'tick_begin', 'connections_snapshot', 'tick_end', 'connection_enrichment']);
+    await Promise.all([fast.cancel(), slow.cancel()]);
+  });
 });

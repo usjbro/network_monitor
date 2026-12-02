@@ -13,9 +13,16 @@ const tick = (n: number, parts = 1): CompleteTick => ({
 });
 const packet = (n: number) => ({ type: 'packet', n });
 
-function tab(baseline?: { stateTicksSkipped: number; streamEventsDropped: number }) {
+// The clock moves a second per read, so the once-a-second status limit
+// doesn't hide a status a test expects; the limit has its own test.
+function tab(baseline?: { stateTicksSkipped: number; streamEventsDropped: number }, clock = { now: 1_000, step: 1_000 }) {
   const sent: Array<{ type: string; [k: string]: unknown }> = [];
-  const delivery = new TabDelivery((event) => sent.push(event as { type: string }), { agentBaseline: baseline, now: () => 1_000 });
+  let first = true;
+  const now = () => {
+    if (first) { first = false; return clock.now; }
+    return (clock.now += clock.step);
+  };
+  const delivery = new TabDelivery((event: unknown) => sent.push(event as { type: string }), { agentBaseline: baseline, now });
   return { sent, delivery };
 }
 const types = (sent: Array<{ type: string }>) => sent.map((e) => e.type);
@@ -122,5 +129,81 @@ describe('TabDelivery', () => {
     slow.delivery.pump(Infinity);
     expect(statuses(fast.sent)).toEqual([]);
     expect(statuses(slow.sent)).toEqual([expect.objectContaining({ stateTicksSkipped: 9 })]);
+  });
+
+  it('sends a disconnect before any tick from the new agent connection', () => {
+    const { sent, delivery } = tab();
+    for (let n = 0; n < 200; n++) delivery.offerStream(packet(n));
+    delivery.agentDisconnected();
+    delivery.offerStream({ type: 'connection_status', connected: false });
+    delivery.offerStream({ type: 'connection_status', connected: true });
+    delivery.offerTick(tick(1));
+    delivery.pump(Infinity);
+    const order = types(sent);
+    expect(order.lastIndexOf('connection_status')).toBeLessThan(order.indexOf('tick_begin'));
+  });
+
+  it('holds a result for a row until the tick that lists the row has been sent', () => {
+    const { sent, delivery } = tab();
+    delivery.offerTick(tick(1));
+    delivery.offerAfterTick({ type: 'connection_enrichment', connectionId: 'a' });
+    delivery.pump(Infinity);
+    expect(types(sent)).toEqual(['tick_begin', 'connections_snapshot', 'tick_end', 'connection_enrichment']);
+  });
+
+  it('holds a result while a tick is still being assembled, until that tick has been sent', () => {
+    const { sent, delivery } = tab();
+    delivery.offerAfterTick({ type: 'connection_enrichment', connectionId: 'a' }, { tickOpen: true });
+    delivery.pump(Infinity);
+    expect(sent).toEqual([]);
+    delivery.offerTick(tick(1));
+    delivery.pump(Infinity);
+    expect(types(sent)).toEqual(['tick_begin', 'connections_snapshot', 'tick_end', 'connection_enrichment']);
+  });
+
+  it('sends a result at once when no tick is waiting or being assembled', () => {
+    const { sent, delivery } = tab();
+    delivery.offerAfterTick({ type: 'connection_enrichment', connectionId: 'a' });
+    delivery.pump(Infinity);
+    expect(types(sent)).toEqual(['connection_enrichment']);
+  });
+
+  it('sends its delivery_status at most once a second', () => {
+    const clock = { now: 1_000, step: 0 };
+    const { sent, delivery } = tab(undefined, clock);
+    for (let n = 0; n < MAX_TAB_STREAM_EVENTS; n++) delivery.offerStream(packet(n));
+    for (let n = 0; n < 50; n++) {
+      delivery.offerStream(packet(n));
+      delivery.pump(1);
+    }
+    expect(statuses(sent)).toHaveLength(1);
+    clock.now += 1_000;
+    delivery.offerStream(packet(0));
+    delivery.pump(1);
+    expect(statuses(sent)).toHaveLength(2);
+  });
+
+  it('counts no drop when every queued event is a connection_status', () => {
+    const { sent, delivery } = tab();
+    for (let n = 0; n < MAX_TAB_STREAM_EVENTS + 3; n++) delivery.offerStream({ type: 'connection_status', connected: n % 2 === 0 });
+    delivery.pump(Infinity);
+    expect(statuses(sent)).toEqual([]);
+  });
+
+  it('keeps its queue array bounded for a tab that keeps up but never quite empties it', () => {
+    const { delivery } = tab();
+    delivery.offerStream(packet(0));
+    for (let n = 0; n < 10_000; n++) {
+      delivery.offerStream(packet(n));
+      delivery.pump(1);
+    }
+    expect((delivery as unknown as { stream: { items: unknown[] } }).stream.items.length).toBeLessThanOrEqual(2 * MAX_TAB_STREAM_EVENTS);
+  });
+
+  it('keeps no reference to a dropped event', () => {
+    const { delivery } = tab();
+    for (let n = 0; n < MAX_TAB_STREAM_EVENTS + 10; n++) delivery.offerStream(packet(n));
+    const held = (delivery as unknown as { stream: { items: unknown[] } }).stream.items.filter((e) => e !== undefined);
+    expect(held).toHaveLength(MAX_TAB_STREAM_EVENTS);
   });
 });
