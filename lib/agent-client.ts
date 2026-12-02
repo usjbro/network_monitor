@@ -83,6 +83,9 @@ export class AgentClient extends EventEmitter {
   // shared IO graph series set (the agent only sends it on change and on
   // connect). One message; cleared on disconnect, so it is never stale.
   private ioSeriesStatus: unknown = undefined;
+  // KAN-314: likewise the latest capture_config. The agent sends it on change
+  // and on connect, no longer every tick.
+  private captureConfig: unknown = undefined;
   // KAN-129: requests awaiting a correlated reply (lib/agent-request.ts).
   private requests = new PendingRequests();
   // Set while dropping the rest of an over-ceiling reply line.
@@ -134,6 +137,7 @@ export class AgentClient extends EventEmitter {
       if (!this.authenticated) this.diagnostic('handshake');
       this.authenticated = false;
       this.ioSeriesStatus = undefined;
+      this.captureConfig = undefined;
       this.resetLine();
       this.waitingForDrain = false;
       this.discardingLine = false;
@@ -272,6 +276,7 @@ export class AgentClient extends EventEmitter {
       return;
     }
     if (type === 'io_series_status') this.ioSeriesStatus = event;
+    if (type === 'capture_config') this.captureConfig = event;
     this.emit('event', event);
   }
 
@@ -344,6 +349,10 @@ export class AgentClient extends EventEmitter {
     return this.authenticated ? this.ioSeriesStatus : undefined;
   }
 
+  latestCaptureConfig(): unknown {
+    return this.authenticated ? this.captureConfig : undefined;
+  }
+
   isConnected(): boolean {
     return this.authenticated && this.socket !== null;
   }
@@ -351,6 +360,7 @@ export class AgentClient extends EventEmitter {
   stop(): void {
     this.stopped = true;
     this.ioSeriesStatus = undefined;
+    this.captureConfig = undefined;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     if (this.authTimer) clearTimeout(this.authTimer);

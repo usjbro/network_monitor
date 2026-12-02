@@ -60,6 +60,7 @@ import {
 } from '@/lib/agent-mapping';
 import { mapDecryptedPayloadEvent } from '@/lib/decrypted-mapping';
 import { applyEnrichmentEvent, withoutEnrichment } from '@/lib/enrichment-mapping';
+import { ClosedTombstones } from '@/lib/closed-tombstones';
 import { EnrichmentMap, replaceHostRows, withEnrichment } from '@/lib/rollup-state';
 import { isTraceComplete, mergeGeoHopUpdate, mergeTracerouteHop } from '@/lib/traceroute-state';
 import { HeaderBar } from '@/components/HeaderBar';
@@ -160,13 +161,12 @@ export default function TerminalApp() {
   // anything not yet received.
   const [stats, setStats] = useState<SystemStats | null>(null);
 
-  // Capture-time controls (issue #68) — null until the agent's first
-  // capture_config tick arrives, same "no placeholder" discipline as
-  // `stats` above. `captureConfigError` is a one-off signal (an invalid
-  // filter/snaplen) — dismissed explicitly (see its banner's button), not
-  // auto-cleared by the next capture_config tick, since that tick re-sends
-  // the same still-unchanged config regardless of whether an error just
-  // happened and isn't itself evidence the rejection was resolved.
+  // Capture-time controls (issue #68) — null until the first capture_config
+  // arrives, same "no placeholder" discipline as `stats` above.
+  // `captureConfigError` is a one-off signal (an invalid filter/snaplen) —
+  // dismissed explicitly (see its banner's button), not auto-cleared by the
+  // next capture_config, since a re-send of the same still-unchanged config
+  // isn't evidence the rejection was resolved.
   const [captureConfig, setCaptureConfig] = useState<CaptureConfig | null>(null);
   const [captureConfigError, setCaptureConfigError] = useState<string | null>(null);
   const [displayFilter, setDisplayFilter] = useState<{ expression: string; predicate: CompiledDisplayFilter } | null>(null);
@@ -219,6 +219,10 @@ export default function TerminalApp() {
   // and are the single writer of these refs, kept in sync below.
   const packetBufferLimitRef = useRef(packetBufferLimit);
   const connectionBufferLimitRef = useRef(connectionBufferLimit);
+  // KAN-314: closed flows an older tick must not bring back, and the flows
+  // the tick being received lists (null outside a tick).
+  const closedTombstones = useRef(new ClosedTombstones());
+  const tickConnectionIds = useRef<Set<string> | null>(null);
   const decryptedBufferLimitRef = useRef(decryptedBufferLimit);
   useEffect(() => {
     packetBufferLimitRef.current = packetBufferLimit;
@@ -355,8 +359,22 @@ export default function TerminalApp() {
           setAgentConnected(data.connected);
           return;
         }
+        // KAN-314: track which flows a tick lists, so a close tombstone is
+        // dropped once a complete tick no longer lists that flow.
+        if (data.type === 'tick_begin') {
+          tickConnectionIds.current = new Set();
+          return;
+        }
+        if (data.type === 'tick_end') {
+          if (tickConnectionIds.current) closedTombstones.current.tickComplete(tickConnectionIds.current);
+          tickConnectionIds.current = null;
+          return;
+        }
         if (data.type === 'connection_update') {
           const connection = mapConnectionEvent(data.connection);
+          tickConnectionIds.current?.add(connection.id);
+          // KAN-314: a close may have arrived before this older tick.
+          if (closedTombstones.current.blocks(connection.id)) return;
           setConnections((prev) => {
             const idx = prev.findIndex((c) => c.id === connection.id);
             if (idx === -1) return [connection, ...prev].slice(0, connectionBufferLimitRef.current);
@@ -367,6 +385,7 @@ export default function TerminalApp() {
         }
         if (data.type === 'connection_closed') {
           const id = mapConnectionClosedEvent(data);
+          closedTombstones.current.close(id);
           setConnections((prev) => prev.filter((c) => c.id !== id));
         }
         if (data.type === 'packet') {
@@ -436,13 +455,12 @@ export default function TerminalApp() {
           setCaptureFileError(data.message);
         }
         if (data.type === 'capture_config') {
-          // Sent once per tick regardless of whether anything changed (so a
-          // client that just reconnected sees current values immediately —
-          // issue #68's "always visible" requirement) — never auto-clears
-          // captureConfigError below, since an unrelated periodic re-send
-          // of the same still-unchanged config isn't evidence the earlier
-          // rejection was resolved. The error banner is dismissed
-          // explicitly instead (see its button).
+          // KAN-314: sent on change, and re-sent on (re)connect and after
+          // a drop, so a tab always sees current values (issue #68's
+          // "always visible" requirement). Never auto-clears
+          // captureConfigError below: a re-send of the same unchanged
+          // config isn't evidence the earlier rejection was resolved. The
+          // error banner is dismissed explicitly instead (see its button).
           setCaptureConfig(mapCaptureConfigEvent(data));
         }
         if (data.type === 'capture_config_error') {
@@ -1107,9 +1125,9 @@ export default function TerminalApp() {
       )}
 
       {/* A rejected `filter`/`snaplen` command bar action (issue #68) —
-          dismissible rather than auto-cleared, since the next periodic
-          capture_config tick re-sends the same (unchanged, still rejected)
-          config and isn't itself evidence the operator has fixed it. */}
+          dismissible rather than auto-cleared, since a later capture_config
+          re-send carries the same (unchanged, still rejected) config and
+          isn't itself evidence the operator has fixed it. */}
       {captureConfigError && (
         <div className="w-full bg-red-900/40 border-b border-red-700 text-red-200 text-sm px-4 py-2 flex items-start justify-between gap-3">
           <span>capture config rejected — {captureConfigError}</span>

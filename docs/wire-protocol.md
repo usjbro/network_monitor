@@ -27,6 +27,46 @@ This protects the direct agent socket. Same-UID programs can read the credential
 
 Tagged by `"type"` (snake_case: `#[serde(tag = "type", rename_all = "snake_case")]`).
 
+### Delivery: state ticks and stream events (KAN-314)
+
+Spec: `docs/superpowers/specs/2026-12-02-event-delivery-design.md`. The agent delivers two classes of event differently.
+
+**State events** describe the current state, and each one is a whole snapshot that a later one replaces. Once a second the agent builds one **tick** of them, in this order:
+- `service_time_update`;
+- one `connection_update` per live flow;
+- `layer_update`, `protocol_hierarchy_update`, `capture_stats`, `system_stats`;
+- `capture_file_status`, `agent_status`;
+- `endpoint_rollup`, `conversation_rollup`.
+
+The tick is framed by `tick_begin` and `tick_end` (below) and kept in one latest-value slot shared by every client. A client that falls behind finishes the tick it is receiving, then jumps to the newest; it never receives part of a tick. Each tick it misses is counted in its `delivery_status`. The agent holds at most two ticks per client.
+
+**Stream events** are everything else: `packet`, `finding`, `io_buckets`, `connection_closed`, `capture_config`, the `interface_*` and `capture_*_error` events, `decrypted_payload`, `traceroute_hop` and the rest. They go through a 1,024-event queue per client, oldest dropped first, and each drop is counted (`relayLaggedEvents`, `delivery_status`). They are written before state lines, but at most 64 of them between two state lines, so neither class can hold up the other. Stream events can therefore appear between a tick's `tick_begin` and `tick_end`; they are not part of the tick.
+
+One consequence: a `connection_closed` can arrive before an older tick that still lists that flow. A client should ignore the flow in ticks until one arrives that no longer lists it (`lib/closed-tombstones.ts`).
+
+**On connect** the agent writes `io_series_status`, then `capture_config`, before anything else. After any queue drop it writes `capture_config` again, in case the drop lost a change.
+
+### `tick_begin` / `tick_end` (KAN-314)
+
+```json
+{"type": "tick_begin", "tick": 1234, "interfaceEpoch": 3, "agentTimeMs": 1790400000000}
+{"type": "tick_end", "tick": 1234}
+```
+
+- `tick` — numbers the agent's ticks from 1 since it started. A gap means ticks this client skipped. A restarted agent starts again from 1.
+- `interfaceEpoch` — the number of interface switches before this tick's data was read, taken under the same lock as the flows. After `interface_changed` with epoch E, a client should ignore a tick whose `interfaceEpoch` is below E: it was built from the old interface.
+- `agentTimeMs` — the agent's wall clock when it published the tick, in ms since the Unix epoch.
+
+A tick is complete only when its `tick_end` arrives. A client should discard a tick whose `tick_end` never comes, for example when a new `tick_begin` arrives first.
+
+### `delivery_status` (KAN-314)
+
+```json
+{"type": "delivery_status", "stateTicksSkipped": 3, "streamEventsDropped": 1840, "sinceMs": 1790400000000}
+```
+
+This client's own losses, written only to it. Counts are cumulative since `sinceMs`, the wall-clock start of its connection (ms since the Unix epoch). Sent at most once a second, and only when a count changed. `streamEventsDropped` for this client is also added to the all-clients `relayLaggedEvents` in `capture_stats`.
+
 ### `connection_update`
 
 Sent once per active flow, every ~1 second (the periodic emitter's tick).
@@ -267,7 +307,7 @@ Field notes:
 
 ### `endpoint_rollup` / `conversation_rollup`
 
-Sent once per tick (~1 second), `endpoint_rollup` then `conversation_rollup`, as the last two events of the tick, after `agent_status`. They are last because a client's queue drops its oldest events (see `relayLaggedEvents`): a tick with more per-flow events than the queue holds would lose anything sent before them. Per-remote-host and per-(local,remote)-pair traffic rollups (JAM-14/GitHub #81), bounded since KAN-131. Each event is a full replacement of the rows the client holds, not a delta, but the rows are **a partial list**: the agent tracks a bounded number of keys and sends only those in its top N. `bounds` says exactly what is left out.
+Sent once per tick (~1 second), `endpoint_rollup` then `conversation_rollup`, as the last two events of the tick, after `agent_status`. (They went last so a queue overflow would not drop them. Since KAN-314 a tick is delivered whole or not at all, and the order is unchanged.) Per-remote-host and per-(local,remote)-pair traffic rollups (JAM-14/GitHub #81), bounded since KAN-131. Each event is a full replacement of the rows the client holds, not a delta, but the rows are **a partial list**: the agent tracks a bounded number of keys and sends only those in its top N. `bounds` says exactly what is left out.
 
 The agent keeps the totals itself rather than deriving them from currently-live flows, so a tracked host's total survives its flows closing or being evicted. It does not survive the host's own eviction from the rollup table (`evictions` below) or an interface switch (see "Reset").
 
@@ -365,13 +405,13 @@ Field notes:
 
 Counters are JSON numbers and saturate in the agent. Above 2^53 JavaScript loses precision, so the ranking guarantee and the balance hold only below that. The mapper accepts such values.
 
-**Reset.** An interface switch (`set_interface`) clears both tables and every `bounds` counter, `sinceMs` and `horizonMs` included. `protocol_hierarchy_update` and `service_time_update` are not cleared. One rollup pair built before a switch may arrive after `interface_changed`; the next tick replaces it.
+**Reset.** An interface switch (`set_interface`) clears both tables and every `bounds` counter, `sinceMs` and `horizonMs` included. `protocol_hierarchy_update` and `service_time_update` are not cleared. One tick built before a switch may arrive after `interface_changed`; its `tick_begin.interfaceEpoch` is the old one, so a client can ignore it (see "Delivery" above).
 
 **Validation and version mismatch.** The mapper rejects an event whose `bounds` or rows are missing or malformed, including `tracked` above `cap` or more rows than `min(tracked, 4 x topN)`. `app/page.tsx` then clears that table and says its data could not be read, until the next valid event. These events replace `endpoint_update` and `conversation_update`, which the agent no longer sends; the names changed because a full list became a partial one. A page that receives the old events does not render them and says the running agent must be restarted. A tab opened before the upgrade ignores the new events (see `docs/troubleshooting.md`).
 
 ### `service_time_update`
 
-Sent once per tick (~1 second), before that tick's `connection_update` events, so a tick that overflows a client's queue drops it (see `relayLaggedEvents`). Service response time per protocol (JAM-15), from `transaction::ServiceTimeStats`. Always one entry per protocol (`DNS`, then `HTTP`), so a client can show "0 answered" rather than guess why one is missing.
+Sent once per tick (~1 second), first in the tick, before its `connection_update` events. Service response time per protocol (JAM-15), from `transaction::ServiceTimeStats`. Always one entry per protocol (`DNS`, then `HTTP`), so a client can show "0 answered" rather than guess why one is missing.
 
 ```json
 {
@@ -420,7 +460,7 @@ Note the nesting: fields sit under a `stats` key, not flat on the event — same
 
 Field notes:
 - `received`, `dropped`, `if_dropped` come straight from `pcap::Capture::stats()` (`ps_recv`/`ps_drop`/`ps_ifdrop`) — cumulative since the capture handle opened, not per-tick deltas. `dropped` is the kernel/driver's capture buffer filling up before the agent could read from it; `if_dropped` is the network interface driver dropping frames upstream of that buffer (`0` on platforms that don't report it separately). Both are `0` until the capture thread's first successful poll (roughly one second after the agent starts).
-- `relayLaggedEvents` is unrelated to the three fields above: it's the **agent's** own outbound backlog — a cumulative count (since agent start, not per-tick) of events dropped for a connected client (normally the Next.js relay) that fell behind its 1,024-event broadcast queue, oldest first (see `RecvError::Lagged` in `main.rs`), summed over every connected client. The agent does the counting. Any event type sent on that channel can be dropped, not only `packet`/`decrypted_payload`. A client need not be slow: a tick sends one `connection_update` per live flow and one `connection_closed` per flow evicted that tick in one burst, so a tick of more than about 1,000 of those can overflow the queue by itself. A capture can have `dropped: 0` and still have a nonzero `relayLaggedEvents`.
+- `relayLaggedEvents` is unrelated to the three fields above: it's the **agent's** own outbound backlog — a cumulative count (since agent start, not per-tick) of **stream** events dropped for a connected client (normally the Next.js relay) that fell behind its 1,024-event broadcast queue, oldest first (see `RecvError::Lagged` in `main.rs`), summed over every connected client. The agent does the counting. Any stream event can be dropped, not only `packet`/`decrypted_payload`. Since KAN-314, a tick's state events never go through that queue, so a large tick no longer overflows it; each client's own count, and the ticks it skipped, are in its `delivery_status`. A capture can have `dropped: 0` and still have a nonzero `relayLaggedEvents`.
 - `unparseableFrames` is a fourth, independent signal: a cumulative count of frames the agent *did* receive from the capture handle but couldn't decode (e.g. malformed/truncated input or known encapsulation beyond the decoder nesting limit or opaque MACsec or undecoded PPPoE sessions, MPLS, PBB, E-tag, or IP-over-SNAP). Successfully framed non-IP Ethernet traffic (including ARP and unknown non-IP EtherTypes) is intentionally excluded: it is outside IP flow analysis, not evidence of degraded capture. Unlike `dropped`/`if_dropped`, counted frames did reach this process; unlike `relayLaggedEvents`, this has nothing to do with the relay's outbound side. The dashboard labels these as "frame(s) could not be parsed (non-IP traffic excluded)". The wire field name and shape are unchanged.
 
   Visibility trade-off: excluded ARP, LLDP, and 802.3/LLC traffic (such as STP) produces no packet/flow events and has no dedicated wire counter. This fixes misleading capture-health warnings without expanding the Rust/TypeScript contract; it does not provide non-IP traffic visibility. Ethernet padding on an otherwise decodable ARP frame does not change its classification. Unknown EtherType and LLC payload contents are not validated or certified valid. 802.3 lengths require all declared payload bytes (padding is allowed); reserved type/length values 1501–1535 remain failures. Undecoded PPPoE sessions (`0x8864`), MPLS (`0x8847`/`0x8848`), 802.1ah PBB (`0x88E7`), 802.1BR E-tag (`0x893F`), and 802.3 LLC/SNAP carrying IPv4/IPv6 (OUI `00-00-00` or `00-00-F8`) remain decode failures because they may carry IP (decoding is tracked in JAM-253). This is a fixed list, not proof that every other EtherType or SNAP protocol is IP-free. Encrypted/modified MACsec remains a decode failure because its opaque payload could contain IP; decodable cleartext MACsec follows its inner protocol.
@@ -468,7 +508,7 @@ What this event does **not** carry, and why: the placeholder `SystemStats` shape
 
 ### `agent_status`
 
-Sent once per tick (~1 second), alongside `capture_stats`/`system_stats`/`capture_config` — previously defined but never sent (the relay's `connection_status` event, below, is a separate, TCP-connection-derived signal and still exists independently). Revived by epic #55 (JAM-125) to carry the live/replay mode indicator file-replay needs.
+Sent once per tick (~1 second), alongside `capture_stats`/`system_stats` — previously defined but never sent (the relay's `connection_status` event, below, is a separate, TCP-connection-derived signal and still exists independently). Revived by epic #55 (JAM-125) to carry the live/replay mode indicator file-replay needs.
 
 ```json
 {
@@ -567,7 +607,12 @@ Field notes:
 
 ### `capture_config`
 
-Sent once per tick (~1 second), reporting the capture-time controls currently in effect — issue #68. Unlike `traceroute_hop`, this isn't triggered by a control message arriving; it's a persistent snapshot, resent every tick regardless of whether anything changed, so a browser tab that only just (re)connected sees the current values immediately rather than only a tab that happened to be connected at the moment a `set_capture_filter`/`set_snaplen` control message was applied.
+Reports the capture-time controls currently in effect — issue #68. A stream event since KAN-314, sent:
+- when a `set_capture_filter`/`set_snaplen` change, or an interface switch, changes them;
+- to each client on connect, right after `io_series_status`;
+- to a client again after it dropped stream events, in case the drop lost a change.
+
+It is no longer repeated every tick: a tick built before a filter change but delivered after it would have put the old filter back. The relay keeps the latest one and sends it to a browser tab that opens later (`AgentClient.latestCaptureConfig`), as it does for `io_series_status`.
 
 ```json
 {
@@ -593,11 +638,11 @@ Sent once, immediately, when a `set_capture_filter`/`set_snaplen` control messag
 {"type": "capture_config_error", "message": "invalid capture filter: syntax error"}
 ```
 
-The rejected change never takes effect — the previous, still-active `filter`/`snaplen` keeps running, and the *next* `capture_config` tick reports that unchanged previous state, not anything derived from the rejected request. The UI (`app/page.tsx`) treats this as a dismissible banner rather than auto-clearing it on the next `capture_config` tick, since that tick re-sending the same still-unchanged config isn't evidence the rejection was resolved.
+The rejected change never takes effect — the previous, still-active `filter`/`snaplen` keeps running, and no new `capture_config` is sent for it. The UI (`app/page.tsx`) treats this as a dismissible banner rather than clearing it on the next `capture_config`, since a later re-send of the same unchanged config (on reconnect, or after a drop) isn't evidence the rejection was resolved.
 
 ### `capture_file_status`
 
-Sent once per tick (~1 second), reporting whether the agent is currently writing captured traffic to a pcapng file on disk — capture-to-file (epic #55/JAM-132/GitHub #70), ring rotation (JAM-5/GitHub #72). Like `capture_config`, this is a persistent snapshot resent every tick, not triggered by the `start_capture_file`/`stop_capture_file` control messages (below) arriving.
+Sent once per tick (~1 second), reporting whether the agent is currently writing captured traffic to a pcapng file on disk — capture-to-file (epic #55/JAM-132/GitHub #70), ring rotation (JAM-5/GitHub #72). It is a persistent snapshot resent every tick, not triggered by the `start_capture_file`/`stop_capture_file` control messages (below) arriving.
 
 ```json
 {
@@ -634,7 +679,7 @@ The rejected request never takes effect — if a capture was already running, it
 
 ### `interface_list`
 
-Sent on-demand, once, in response to a `list_interfaces` control message (below) — issue #69. Unlike `capture_config`/`system_stats`, this is not a per-tick snapshot; the header's interface picker requests it lazily (when opened), not automatically.
+Sent on-demand, once, in response to a `list_interfaces` control message (below) — issue #69. Unlike `system_stats`, this is not a per-tick snapshot; the header's interface picker requests it lazily (when opened), not automatically.
 
 ```json
 {
@@ -653,10 +698,10 @@ Only interfaces `is_capturable` accepts (at least one assigned address) are ever
 Sent once, immediately, on a successful `set_interface` — an ack for UI responsiveness (e.g. closing the picker, clearing an earlier `interface_error`) rather than waiting for the next `system_stats` tick, which also carries the same `interfaceName`/`ipAddress` every tick thereafter as the enduring source of truth.
 
 ```json
-{"type": "interface_changed", "interface": {"name": "lo0", "ipAddress": "127.0.0.1"}}
+{"type": "interface_changed", "interface": {"name": "lo0", "ipAddress": "127.0.0.1"}, "interfaceEpoch": 1}
 ```
 
-Note the nesting: fields sit under an `interface` key, same shape as `capture_config`'s `config`/`traceroute_hop`'s `hop` — not flat on the event.
+Note the nesting: fields sit under an `interface` key, same shape as `capture_config`'s `config`/`traceroute_hop`'s `hop` — not flat on the event. `interfaceEpoch` (KAN-314) is top-level: the switch count this interface began, as carried by every later `tick_begin`.
 
 ### `interface_error`
 

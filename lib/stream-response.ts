@@ -45,6 +45,8 @@ export interface StreamAgentClient {
   // JAM-18: the latest io_series_status on the current agent connection, if
   // any. Optional so test doubles that predate it need not implement it.
   latestIoSeriesStatus?(): unknown;
+  // KAN-314: the latest capture_config on the current agent connection.
+  latestCaptureConfig?(): unknown;
 }
 
 export interface StreamEnrichmentClient {
@@ -229,10 +231,12 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
       // JAM-18: then the agent client's cached IO graph series set, before
       // any live event, so a tab opened on an already-connected relay still
       // learns it (AgentClient keeps one message, cleared on disconnect).
-      const ioSeriesStatus = client.isConnected() ? client.latestIoSeriesStatus?.() : undefined;
-      if (ioSeriesStatus !== undefined) {
+      // KAN-314: and the cached capture_config, which no tick carries.
+      const connected = client.isConnected();
+      for (const cached of [client.latestIoSeriesStatus?.(), client.latestCaptureConfig?.()]) {
+        if (!connected || cached === undefined) continue;
         try {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(ioSeriesStatus)}\n\n`));
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(cached)}\n\n`));
         } catch {
           // stream already closed/closing — ignore
         }
