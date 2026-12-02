@@ -37,6 +37,7 @@
 
 ## Review Focus
 
+0. **An agent restart under an open tab.** Its counters start at 0 again; the page and relay must reset at the connection boundary rather than reject its ticks (Tasks 8, 9).
 1. **An interface switch during a tick.** The tick being written or held in the slot was built for the old interface. The page must ignore it once it has seen `interface_changed` with a higher epoch (Task 9).
 2. **A tick whose last line never arrives** (a connection drop, or the relay's line limit). Neither the relay nor the page may apply part of a tick, and stream events sent inside it must still arrive (Tasks 6, 7, 8).
 3. **A stuck client.** It must not hold more than two ticks in the agent or one tick plus 1,024 stream events in the relay, and must not slow the tick or other clients (Tasks 3, 8).
@@ -119,11 +120,13 @@ The state lines keep today's order, and the page ignores the new lines. The writ
   - `a_slow_reader_gets_only_whole_ticks_and_the_newest_last`: the reader spins 5 µs per line. Every group it gets is complete and the last group is tick 5. After the last tick, the test keeps reading for 1.2 s, so the rate-limited status is flushed; the final `delivery_status.stateTicksSkipped` equals 5 minus the number of groups.
   - `control_events_arrive_while_state_is_behind`: under the 5 µs reader, send `interface_changed` and `capture_config_error` on `tx` in the middle of the run. Both arrive.
   - `a_stuck_reader_holds_at_most_two_ticks`: the reader never reads. The test keeps only a `Weak` to each published `TickState`. After 10 ticks, at most 2 of them still upgrade (the slot's and the writer's).
+  - `lines_are_never_split`: inject stream events continuously while a slow reader receives 1,000-row snapshot parts (PR 1: 10,000 `connection_update` lines). Every line the reader gets parses as JSON.
   - `ticks_still_complete_under_constant_stream_load`: keep the stream queue full of `packet` lines for the whole run. Ticks still arrive whole, with at most 64 stream lines between two state lines.
   - `stream_loss_is_reported_to_that_client`: overflow the broadcast queue for one client only. Its `streamEventsDropped` is above 0, and the other client's `delivery_status` never arrives.
 - [ ] **Step 2:** Run the tests. Expect them to fail.
 - [ ] **Step 3: Implement.** Keep `current: Option<(Arc<TickState>, usize)>`, the tick being written and the next line index, plus `last_written_tick: u64`.
-  - Loop on `tokio::select! { biased; ... }` in this order: control input as today; stream `rx.recv()` while fewer than 64 stream lines have been written since the last state line; then, when `current` is set, write one state line (resetting that count); else `state_rx.changed()`.
+  - Loop on `tokio::select! { biased; ... }` in this order: control input as today; stream `rx.recv()` while fewer than 64 stream lines have been written since the last state line; then, when `current` is set, a branch on `std::future::ready(())` that writes one state line (resetting that count); else `state_rx.changed()`.
+  - **Every write happens in a branch body, never as a `select!` future,** as `serve_connection` does today. A body runs to completion, so a line is always written whole with `write_all` and a half-written ~0.5 MB part can't be cancelled and restarted. The select only chooses which line goes next.
   - On picking up a tick T: `skipped += T.saturating_sub(last_written_tick + 1)` when `last_written_tick > 0`.
   - On `Lagged(n)`, add `n` to this client's `dropped` and to the global `relay_lagged_events`.
   - Send `delivery_status` from the same loop, at most once a second, when `(skipped, dropped)` changed.
@@ -252,6 +255,7 @@ The state lines keep today's order, and the page ignores the new lines. The writ
   - **no reads:** a tab that never reads, offered 50 ticks and 5,000 stream events, holds 1 tick and 1,024 stream events. Its status shows 49 ticks skipped and 3,976 stream events dropped;
   - **partly sent:** tick 1 is 4 parts into sending when ticks 2 and 3 arrive. The tab gets all of tick 1, then tick 3, with 1 skipped;
   - **constant stream:** with stream events always queued, ticks still go out, with at most 64 stream events between two tick events;
+  - **reconnect:** a tick half-assembled when the agent disconnects is never sent to the tab;
   - **baseline:** the agent had lost 1,840 events before the tab opened. The tab's first status shows 0. After a relay reconnect, the agent counts restart at 0 and the tab's counts don't go down;
   - **no agent loss:** a reading tab with no agent loss gets a status only when the relay drops something;
   - **independent tabs:** two tabs, one slow, don't affect each other's counts;
@@ -282,12 +286,14 @@ The state lines keep today's order, and the page ignores the new lines. The writ
   - `lastCompleteTickAt`: the browser clock when the last complete tick arrived;
   - `lastTick`: that tick's number;
   - `interfaceEpoch`: the highest epoch seen.
+- **Agent connection boundary.** The relay reconnects to the agent without closing the tab (`lib/agent-client.ts` `disconnect`, then `connection_status`), and a restarted agent starts its epoch and tick counters at 0 again. On `connection_status` with `connected: false`, the page resets `interfaceEpoch`, `lastTick` and its `TickAssembler`, and keeps its close tombstones. The relay resets each tab's `TickAssembler` and held ticks on the same boundary (Task 8 already offsets the loss counts there).
 
 - [ ] **Step 1: Write the failing tests:**
   - **stale marker:** no complete tick for 5,001 ms shows "not updating" on Connections, Hosts and Dashboard. The next complete tick clears it;
   - **slow but live:** a tick arriving every 4 s with skips doesn't show the marker;
   - **interface switch:** `interface_changed` with epoch 1 sets Connections and Hosts to "loading". A later tick with epoch 0 is ignored, and one with epoch 1 is applied;
   - **banner:** a `delivery_status` with new loss shows the per-tab banner, naming the data affected. It clears 10 s after the last increase;
+  - **agent restart:** apply a tick with epoch 1, then `connection_status` disconnected and connected, then a tick with epoch 0 and tick 1: it is applied, and no histogram gap is added for the counter going backwards;
   - **histogram gaps:** tick 5 followed by tick 8 adds two gaps, then the sample; a jump of 10,000 ticks gives 59 gaps and the sample, never a larger array.
 - [ ] **Step 2:** Run the tests. Expect them to fail.
 - [ ] **Step 3:** Implement.
