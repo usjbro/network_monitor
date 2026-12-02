@@ -75,6 +75,12 @@ export class EnrichmentMap {
     this.trimIdle();
   }
 
+  // KAN-323: forgets every result, for `enrich clear`.
+  clear(): void {
+    this.current.clear();
+    this.idle.clear();
+  }
+
   get(host: string): HostEnrichment | undefined {
     return this.current.get(host) ?? this.idle.get(host);
   }

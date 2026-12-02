@@ -143,3 +143,14 @@ export function applyEnrichmentEvent(
   };
   return next;
 }
+
+// KAN-323: after `enrich clear`, no ownership result or looked-up PTR name
+// stays on a connection. Connections without either are kept as they are.
+export function withoutEnrichment(connections: NetworkConnection[]): NetworkConnection[] {
+  if (!connections.some((c) => c.enrichment !== undefined || c.remoteHostname !== undefined)) return connections;
+  return connections.map((c) => {
+    if (c.enrichment === undefined && c.remoteHostname === undefined) return c;
+    const { enrichment: _enrichment, remoteHostname: _remoteHostname, ...rest } = c;
+    return rest;
+  });
+}

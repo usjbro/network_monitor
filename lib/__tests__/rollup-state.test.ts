@@ -200,6 +200,19 @@ describe('EnrichmentMap.record return value', () => {
     remoteAddr: 'h', remoteHostname: 'ptr.example.net', enrichment: full, ...overrides,
   });
 
+  // KAN-323: enrich clear forgets current and idle hosts alike.
+  it('clear forgets every result', () => {
+    const map = new EnrichmentMap();
+    map.setCurrentHosts(['h'], []);
+    map.record(event());
+    map.record(event({ remoteAddr: 'idle-host' }));
+    map.clear();
+    expect(map.size).toBe(0);
+    expect(map.get('h')).toBeUndefined();
+    expect(map.record(event())).toBe(true);
+    expect(map.get('h')).toBeDefined();
+  });
+
   it.each([['current', ['h']], ['idle', []]])('says a first result changed something and a repeat did not (%s host)', (_, current) => {
     const map = new EnrichmentMap();
     map.setCurrentHosts(current, []);

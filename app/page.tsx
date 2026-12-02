@@ -59,7 +59,7 @@ import {
   mapIoSeriesStatusEvent,
 } from '@/lib/agent-mapping';
 import { mapDecryptedPayloadEvent } from '@/lib/decrypted-mapping';
-import { applyEnrichmentEvent } from '@/lib/enrichment-mapping';
+import { applyEnrichmentEvent, withoutEnrichment } from '@/lib/enrichment-mapping';
 import { EnrichmentMap, replaceHostRows, withEnrichment } from '@/lib/rollup-state';
 import { isTraceComplete, mergeGeoHopUpdate, mergeTracerouteHop } from '@/lib/traceroute-state';
 import { HeaderBar } from '@/components/HeaderBar';
@@ -233,6 +233,9 @@ export default function TerminalApp() {
   // server); `disclosureText` drives a dismissible banner shown on every
   // enable per spec §1 ("re-shown on every enable").
   const [enrichmentMode, setEnrichmentMode] = useState<'off' | 'on-demand' | 'background'>('off');
+  // KAN-323: set by a clear, until enrichment is turned on again here. A
+  // result already on its way when the clear ran would otherwise reappear.
+  const enrichmentCleared = useRef(false);
   const [disclosureText, setDisclosureText] = useState<string | null>(null);
   const [lookingUpIds, setLookingUpIds] = useState<Set<string>>(new Set());
   const [unavailableIds, setUnavailableIds] = useState<Set<string>>(new Set());
@@ -460,7 +463,7 @@ export default function TerminalApp() {
         if (data.type === 'interface_error') {
           setInterfaceError(mapInterfaceErrorEvent(data));
         }
-        if (data.type === 'connection_enrichment') {
+        if (data.type === 'connection_enrichment' && !enrichmentCleared.current) {
           setConnections((prev) => applyEnrichmentEvent(prev, data));
           // JAM-14: on-demand lookups use the host as connectionId, while
           // background lookups use a real connection id. Both carry the
@@ -619,12 +622,23 @@ export default function TerminalApp() {
   // cache+log clear — a stale "Looking up…" or "Unavailable" badge left over
   // from before the clear would be misleading once enrichment is off and the
   // cache is gone.
+  // KAN-323: results already on screen go too, and results arriving before
+  // enrichment is turned on again are ignored.
   const resetAfterClear = () => {
+    enrichmentCleared.current = true;
     setEnrichmentMode('off');
     for (const timer of lookupTimers.current.values()) clearTimeout(timer);
     lookupTimers.current.clear();
     setLookingUpIds(new Set());
     setUnavailableIds(new Set());
+    rollupEnrichment.current.clear();
+    setConnections(withoutEnrichment);
+    setEndpoints((prev) =>
+      prev.status === 'ready' ? { ...prev, rows: withEnrichment(endpointRows.current, rollupEnrichment.current) } : prev,
+    );
+    setConversations((prev) =>
+      prev.status === 'ready' ? { ...prev, rows: withEnrichment(conversationRows.current, rollupEnrichment.current) } : prev,
+    );
   };
 
   const enrichmentControl = async (action: string) => {
@@ -654,6 +668,7 @@ export default function TerminalApp() {
       }
       const body = await res.json();
       if (body.disclosureText) setDisclosureText(body.disclosureText); // re-shown on every enable, per spec §1
+      if (action === 'enable' || action === 'enable_background') enrichmentCleared.current = false;
       if (action === 'enable') setEnrichmentMode('on-demand');
       if (action === 'enable_background') setEnrichmentMode('background');
       if (action === 'disable') setEnrichmentMode('off');
