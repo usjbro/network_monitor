@@ -325,10 +325,13 @@ fn exercise(path: &Path, expected_ports: &[u64], expect_failure: bool) {
                     Ok(0) => break,
                     Ok(_) => {
                         if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
-                            if event["type"] == "connection_update" {
-                                if let Some(port) = event["connection"]["localPort"].as_u64() {
-                                    if expected_ports.contains(&port) {
-                                        seen_ports.insert(port);
+                            // KAN-314: connections arrive as snapshot parts.
+                            if event["type"] == "connections_snapshot" {
+                                for conn in event["connections"].as_array().into_iter().flatten() {
+                                    if let Some(port) = conn["localPort"].as_u64() {
+                                        if expected_ports.contains(&port) {
+                                            seen_ports.insert(port);
+                                        }
                                     }
                                 }
                             }
@@ -470,11 +473,12 @@ fn binary_replay_ages_reused_udp_tuple_by_capture_time() {
             Ok(0) => break,
             Ok(_) => {
                 if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
-                    if event["type"] == "connection_update"
-                        && event["connection"]["localPort"] == local_port
-                        && replay_finished
-                    {
-                        final_tx_bytes_after_eof = event["connection"]["txBytesTotal"].as_u64();
+                    if event["type"] == "connections_snapshot" && replay_finished {
+                        for conn in event["connections"].as_array().into_iter().flatten() {
+                            if conn["localPort"] == local_port {
+                                final_tx_bytes_after_eof = conn["txBytesTotal"].as_u64();
+                            }
+                        }
                     }
                 }
             }
