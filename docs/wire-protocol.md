@@ -42,7 +42,9 @@ The tick is framed by `tick_begin` and `tick_end` (below) and kept in one latest
 
 **Stream events** are everything else: `packet`, `finding`, `io_buckets`, `connection_closed`, `capture_config`, the `interface_*` and `capture_*_error` events, `decrypted_payload`, `traceroute_hop` and the rest. They go through a 1,024-event queue per client, oldest dropped first, and each drop is counted (`relayLaggedEvents`, `delivery_status`). They are written before state lines, but at most 64 of them between two state lines, so neither class can hold up the other. Stream events can therefore appear between a tick's `tick_begin` and `tick_end`; they are not part of the tick.
 
-One consequence: a `connection_closed` can arrive before an older tick that still lists that flow. A client should ignore the flow in ticks until one arrives that no longer lists it (`lib/closed-tombstones.ts`).
+Two consequences for a client:
+- A `connection_closed` can arrive before an older tick that still lists that flow. Only the tick in progress when the close arrives, and the first tick to begin after it, can be that old. A client should ignore the flow in those two ticks; any later tick that lists the same id is a new, live flow (`lib/closed-tombstones.ts`).
+- An `interface_changed` can arrive before, or in the middle of, a tick built from the previous interface. A client should ignore the state events of any tick whose `interfaceEpoch` is below the last `interface_changed`'s, while still applying stream events inside it. A restarted agent counts epochs from 0 again, so a client resets its epoch when the agent disconnects.
 
 **On connect** the agent writes `io_series_status`, then `capture_config`, before anything else. After any queue drop it writes `capture_config` again, in case the drop lost a change.
 

@@ -10,8 +10,11 @@ import {
   mapDecryptionStatusEvent,
   mapConversationRollupEvent,
   mapEndpointRollupEvent,
+  mapInterfaceChangedEpoch,
   mapInterfaceErrorEvent,
   mapInterfaceListEvent,
+  mapTickBeginEvent,
+  TICK_STATE_EVENT_TYPES,
   mapPacketEvent,
   mapProtocolHierarchyEvent,
   mapSystemStatsEvent,
@@ -784,6 +787,44 @@ describe.each(ROLLUPS)('$type mapper', ({ type, key, map, row, addresses, number
         expect(() => map(event([{ ...row(), [field]: value }]))).toThrow(field);
       });
     });
+  });
+});
+
+// KAN-314: tick framing and the interface epoch.
+describe('mapTickBeginEvent', () => {
+  it('reads the tick number, epoch and agent time', () => {
+    expect(mapTickBeginEvent({ type: 'tick_begin', tick: 7, interfaceEpoch: 2, agentTimeMs: 1790400000000 }))
+      .toEqual({ tick: 7, interfaceEpoch: 2, agentTimeMs: 1790400000000 });
+  });
+
+  it.each([
+    ['a missing tick', { interfaceEpoch: 0, agentTimeMs: 0 }],
+    ['a fractional epoch', { tick: 1, interfaceEpoch: 0.5, agentTimeMs: 0 }],
+    ['a negative tick', { tick: -1, interfaceEpoch: 0, agentTimeMs: 0 }],
+    ['a string epoch', { tick: 1, interfaceEpoch: '1', agentTimeMs: 0 }],
+  ])('rejects %s', (_what, event) => {
+    expect(() => mapTickBeginEvent({ type: 'tick_begin', ...event })).toThrow();
+  });
+});
+
+describe('mapInterfaceChangedEpoch', () => {
+  it('reads interfaceEpoch, and 0 from an agent that predates it', () => {
+    const interfaceJson = { name: 'en1', ipAddress: '10.0.0.5' };
+    expect(mapInterfaceChangedEpoch({ type: 'interface_changed', interface: interfaceJson, interfaceEpoch: 3 })).toBe(3);
+    expect(mapInterfaceChangedEpoch({ type: 'interface_changed', interface: interfaceJson })).toBe(0);
+  });
+
+  it('rejects a malformed epoch', () => {
+    expect(() => mapInterfaceChangedEpoch({ type: 'interface_changed', interfaceEpoch: -1 })).toThrow();
+  });
+});
+
+describe('TICK_STATE_EVENT_TYPES', () => {
+  it('lists exactly the events a tick carries', () => {
+    expect([...TICK_STATE_EVENT_TYPES].sort()).toEqual([
+      'agent_status', 'capture_file_status', 'capture_stats', 'connection_update', 'conversation_rollup',
+      'endpoint_rollup', 'layer_update', 'protocol_hierarchy_update', 'service_time_update', 'system_stats',
+    ]);
   });
 });
 

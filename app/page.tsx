@@ -57,6 +57,9 @@ import {
   mergeLayerStats,
   mapIoBucketsEvent,
   mapIoSeriesStatusEvent,
+  mapInterfaceChangedEpoch,
+  mapTickBeginEvent,
+  TICK_STATE_EVENT_TYPES,
 } from '@/lib/agent-mapping';
 import { mapDecryptedPayloadEvent } from '@/lib/decrypted-mapping';
 import { applyEnrichmentEvent, withoutEnrichment } from '@/lib/enrichment-mapping';
@@ -219,10 +222,14 @@ export default function TerminalApp() {
   // and are the single writer of these refs, kept in sync below.
   const packetBufferLimitRef = useRef(packetBufferLimit);
   const connectionBufferLimitRef = useRef(connectionBufferLimit);
-  // KAN-314: closed flows an older tick must not bring back, and the flows
-  // the tick being received lists (null outside a tick).
+  // KAN-314: closed flows an older tick must not bring back; the highest
+  // interface epoch seen, and whether the tick being received predates it.
+  // All three restart with the agent connection.
   const closedTombstones = useRef(new ClosedTombstones());
-  const tickConnectionIds = useRef<Set<string> | null>(null);
+  const interfaceEpoch = useRef(0);
+  const staleTick = useRef(false);
+  // The epoch of the tick being received; null outside a tick.
+  const tickEpoch = useRef<number | null>(null);
   const decryptedBufferLimitRef = useRef(decryptedBufferLimit);
   useEffect(() => {
     packetBufferLimitRef.current = packetBufferLimit;
@@ -357,22 +364,31 @@ export default function TerminalApp() {
         const data = JSON.parse(event.data);
         if (data.type === 'connection_status') {
           setAgentConnected(data.connected);
+          if (!data.connected) {
+            closedTombstones.current.clear();
+            interfaceEpoch.current = 0;
+            tickEpoch.current = null;
+            staleTick.current = false;
+          }
           return;
         }
-        // KAN-314: track which flows a tick lists, so a close tombstone is
-        // dropped once a complete tick no longer lists that flow.
+        // KAN-314: a tick built before the last interface switch is skipped,
+        // its state events only; stream events inside it still apply.
         if (data.type === 'tick_begin') {
-          tickConnectionIds.current = new Set();
+          const begin = mapTickBeginEvent(data);
+          closedTombstones.current.tickBegun();
+          tickEpoch.current = begin.interfaceEpoch;
+          staleTick.current = begin.interfaceEpoch < interfaceEpoch.current;
           return;
         }
         if (data.type === 'tick_end') {
-          if (tickConnectionIds.current) closedTombstones.current.tickComplete(tickConnectionIds.current);
-          tickConnectionIds.current = null;
+          tickEpoch.current = null;
+          staleTick.current = false;
           return;
         }
+        if (staleTick.current && TICK_STATE_EVENT_TYPES.has(data.type)) return;
         if (data.type === 'connection_update') {
           const connection = mapConnectionEvent(data.connection);
-          tickConnectionIds.current?.add(connection.id);
           // KAN-314: a close may have arrived before this older tick.
           if (closedTombstones.current.blocks(connection.id)) return;
           setConnections((prev) => {
@@ -470,6 +486,9 @@ export default function TerminalApp() {
           setAvailableInterfaces(mapInterfaceListEvent(data));
         }
         if (data.type === 'interface_changed') {
+          interfaceEpoch.current = Math.max(interfaceEpoch.current, mapInterfaceChangedEpoch(data));
+          // A switch can arrive in the middle of an older tick.
+          if (tickEpoch.current !== null && tickEpoch.current < interfaceEpoch.current) staleTick.current = true;
           setFollowConnection(null);
           // system_stats (above) is the enduring source of truth for the
           // active interfaceName/ipAddress. Clear the previous interface's

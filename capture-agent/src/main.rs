@@ -2553,10 +2553,7 @@ fn apply_interface_switch_request(
     // A filter/snaplen tuned for the previous interface may not even be
     // meaningful on this one — reset to defaults rather than carry it
     // forward silently.
-    *capture_config_state.lock().unwrap() = wire::CaptureConfigJson {
-        filter: None,
-        snaplen: DEFAULT_SNAPLEN as u32,
-    };
+    reset_capture_config_for_switch(capture_config_state, tx);
 
     println!("capture-agent: switched capture interface to {name}");
     let _ = tx.send(wire::encode_event(&wire::AgentEvent::InterfaceChanged {
@@ -2567,6 +2564,22 @@ fn apply_interface_switch_request(
         interface_epoch,
     }));
     true
+}
+
+/// Resets the filter and snap length after an interface switch, and tells
+/// every client (KAN-314: no tick carries `capture_config` any more).
+fn reset_capture_config_for_switch(
+    capture_config_state: &Mutex<wire::CaptureConfigJson>,
+    tx: &broadcast::Sender<String>,
+) {
+    let config = wire::CaptureConfigJson {
+        filter: None,
+        snaplen: DEFAULT_SNAPLEN as u32,
+    };
+    *capture_config_state.lock().unwrap() = config.clone();
+    let _ = tx.send(wire::encode_event(&wire::AgentEvent::CaptureConfig {
+        config,
+    }));
 }
 
 /// Builds the `capture_stats` wire event from the latest kernel-side
@@ -4290,7 +4303,6 @@ async fn main() -> std::io::Result<()> {
     }
 }
 
-/// What one relay connection's task shares with the rest of the agent.
 /// KAN-314: one tick's state events, framed by `tick_begin`/`tick_end`,
 /// encoded once and shared by every client. Each is a whole replaceable
 /// snapshot (spec §1), so a slow client may skip ticks but never gets part
@@ -4336,6 +4348,7 @@ fn wall_clock_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// What one relay connection's task shares with the rest of the agent.
 struct ConnectionShared {
     paused: Arc<AtomicBool>,
     keylog_watcher: Arc<Mutex<KeyLogWatcher>>,
@@ -4386,10 +4399,6 @@ impl Drop for StreamReply<'_> {
     }
 }
 
-/// One authenticated relay connection: the IO-series bootstrap, then
-/// control lines in and broadcast events out until either side closes.
-/// Generic over its reader and writer so tests can drive it through
-/// `tokio::io::duplex` (KAN-129 plan A2).
 /// KAN-314: writes the current capture filter and snap length (issue #68) to
 /// one client, on connect and after it lagged.
 async fn write_capture_config<W>(
@@ -4404,6 +4413,23 @@ where
     write_half.write_all(line.as_bytes()).await
 }
 
+/// KAN-314: makes `state` the tick being written, counting any ticks
+/// between it and the last one written as skipped.
+fn adopt_tick(
+    state: Arc<TickState>,
+    last_written_tick: u64,
+    ticks_skipped: &mut u64,
+) -> Option<(Arc<TickState>, usize)> {
+    if last_written_tick > 0 {
+        *ticks_skipped += state.tick.saturating_sub(last_written_tick + 1);
+    }
+    Some((state, 0))
+}
+
+/// One authenticated relay connection: the IO-series bootstrap, then
+/// control lines in and broadcast events out until either side closes.
+/// Generic over its reader and writer so tests can drive it through
+/// `tokio::io::duplex` (KAN-129 plan A2).
 async fn serve_connection<R, W>(reader: R, mut write_half: W, shared: &ConnectionShared)
 where
     R: tokio::io::AsyncBufRead + Unpin,
@@ -4474,10 +4500,7 @@ where
         // otherwise keep it from ever starting.
         if current.is_none() && state_rx.has_changed().unwrap_or(false) {
             if let Some(state) = state_rx.borrow_and_update().clone() {
-                if last_written_tick > 0 {
-                    ticks_skipped += state.tick.saturating_sub(last_written_tick + 1);
-                }
-                current = Some((state, 0));
+                current = adopt_tick(state, last_written_tick, &mut ticks_skipped);
             }
         }
         // KAN-314: every write happens in a branch body, never as a select
@@ -4781,10 +4804,7 @@ where
                     break;
                 }
                 if let Some(state) = state_rx.borrow_and_update().clone() {
-                    if last_written_tick > 0 {
-                        ticks_skipped += state.tick.saturating_sub(last_written_tick + 1);
-                    }
-                    current = Some((state, 0));
+                    current = adopt_tick(state, last_written_tick, &mut ticks_skipped);
                 }
             }
         }
@@ -8025,6 +8045,23 @@ mod delivery_tests {
             .rev()
             .find(|l| type_of(l) == "delivery_status")
             .map(|l| json(l))
+    }
+
+    // Review of #384: the per-tick copy used to announce the reset.
+    #[test]
+    fn an_interface_switch_announces_the_reset_capture_config() {
+        let (tx, mut rx) = broadcast::channel::<String>(8);
+        let state = Mutex::new(wire::CaptureConfigJson {
+            filter: Some("tcp port 443".into()),
+            snaplen: 128,
+        });
+        reset_capture_config_for_switch(&state, &tx);
+        let line = rx.try_recv().expect("capture_config sent");
+        let event = json(&line);
+        assert_eq!(event["type"], "capture_config");
+        assert!(event["config"]["filter"].is_null());
+        assert_eq!(event["config"]["snaplen"], DEFAULT_SNAPLEN);
+        assert_eq!(state.lock().unwrap().filter, None);
     }
 
     #[test]

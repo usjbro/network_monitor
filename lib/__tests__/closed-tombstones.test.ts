@@ -2,20 +2,30 @@ import { describe, expect, it } from 'vitest';
 import { ClosedTombstones, MAX_CLOSED_TOMBSTONES } from '../closed-tombstones';
 
 // KAN-314: a close can arrive before an older tick that still lists the
-// flow. The tombstone hides it until a complete tick no longer lists it.
+// flow. Only the tick in progress at the close, and the first tick to begin
+// after it, can be that old; every later tick was built after the close.
 describe('ClosedTombstones', () => {
-  it('blocks a closed id until a complete tick without it', () => {
+  it('blocks a closed id for the tick in progress and the next one to begin', () => {
     const tombstones = new ClosedTombstones();
     tombstones.close('X');
     expect(tombstones.blocks('X')).toBe(true);
-    tombstones.tickComplete(new Set(['X', 'Y']));
+    tombstones.tickBegun();
     expect(tombstones.blocks('X')).toBe(true);
-    tombstones.tickComplete(new Set(['Y']));
+    tombstones.tickBegun();
     expect(tombstones.blocks('X')).toBe(false);
   });
 
   it('never blocks an id that was not closed', () => {
     expect(new ClosedTombstones().blocks('X')).toBe(false);
+  });
+
+  it('restarts the count when the same id closes again', () => {
+    const tombstones = new ClosedTombstones();
+    tombstones.close('X');
+    tombstones.tickBegun();
+    tombstones.close('X');
+    tombstones.tickBegun();
+    expect(tombstones.blocks('X')).toBe(true);
   });
 
   it(`keeps at most ${MAX_CLOSED_TOMBSTONES}, dropping the oldest`, () => {
