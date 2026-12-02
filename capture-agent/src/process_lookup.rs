@@ -7,6 +7,20 @@ pub struct ProcessInfo {
     pub pid: u32,
 }
 
+/// KAN-313: the longest process name the agent sends, in bytes, applied
+/// where names enter (`parse_lsof_output`) so no event carries a longer one.
+/// macOS keeps 32 bytes of a process name (2 * MAXCOMLEN) and Linux 15, so a
+/// real name fits. Sized so the worst JSON escape (six bytes per control
+/// byte) keeps every rollup line below 4 MiB; see
+/// `tests/rollup_rank_fixture.rs` `worst_case_line_length`.
+pub const MAX_PROCESS_NAME_BYTES: usize = 32;
+
+/// Cuts `name` to at most `MAX_PROCESS_NAME_BYTES`, at a UTF-8 character
+/// boundary. A name within the limit is returned unchanged.
+pub(crate) fn cap_process_name(name: &str) -> String {
+    name[..name.floor_char_boundary(MAX_PROCESS_NAME_BYTES)].to_string()
+}
+
 /// Parses `lsof -i -n -P` output. Lines look like:
 ///   Safari   1234 jamesb   45u  IPv4 0x123   0t0  TCP 192.168.1.10:51000->93.184.216.34:443 (ESTABLISHED)
 /// Keyed by the *local* port (the number before "->").
@@ -17,7 +31,7 @@ pub fn parse_lsof_output(output: &str) -> HashMap<u16, ProcessInfo> {
         if fields.len() < 9 {
             continue;
         }
-        let name = fields[0].to_string();
+        let name = cap_process_name(fields[0]);
         let Ok(pid) = fields[1].parse::<u32>() else {
             continue;
         };
@@ -78,6 +92,79 @@ Slack    5678 jamesb   12u  IPv4 0x456      0t0  UDP 192.168.1.10:60123->8.8.8.8
         assert_eq!(map.get(&51000).unwrap().pid, 1234);
         assert_eq!(map.get(&60123).unwrap().name, "Slack");
         assert_eq!(map.get(&60123).unwrap().pid, 5678);
+    }
+
+    // KAN-313: the process name is capped here, before any event is built.
+    fn lsof_line(name: &str) -> String {
+        format!(
+            "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n{name} 1234 jamesb 45u IPv4 0x123 0t0 TCP 192.168.1.10:51000->93.184.216.34:443 (ESTABLISHED)\n"
+        )
+    }
+
+    #[test]
+    fn caps_a_long_process_name_at_the_limit() {
+        let map = parse_lsof_output(&lsof_line(&"a".repeat(MAX_PROCESS_NAME_BYTES + 40)));
+        assert_eq!(
+            map.get(&51000).unwrap().name,
+            "a".repeat(MAX_PROCESS_NAME_BYTES)
+        );
+    }
+
+    #[test]
+    fn keeps_a_name_within_the_limit_unchanged() {
+        let name = "b".repeat(MAX_PROCESS_NAME_BYTES);
+        assert_eq!(
+            parse_lsof_output(&lsof_line(&name))
+                .get(&51000)
+                .unwrap()
+                .name,
+            name
+        );
+        assert_eq!(cap_process_name("Safari"), "Safari");
+    }
+
+    #[test]
+    fn cuts_on_a_utf8_character_boundary() {
+        // 2-byte characters land exactly on the limit; an odd prefix moves
+        // the cut back by one byte rather than splitting a character.
+        assert_eq!(
+            cap_process_name(&"é".repeat(40)),
+            "é".repeat(MAX_PROCESS_NAME_BYTES / 2)
+        );
+        let odd = format!("a{}", "é".repeat(40));
+        let capped = cap_process_name(&odd);
+        assert_eq!(
+            capped,
+            format!("a{}", "é".repeat(MAX_PROCESS_NAME_BYTES / 2 - 1))
+        );
+        assert_eq!(capped.len(), MAX_PROCESS_NAME_BYTES - 1);
+        // 4-byte characters, and every cut point from 0 to the limit + 4.
+        assert_eq!(
+            cap_process_name(&"🦀".repeat(20)),
+            "🦀".repeat(MAX_PROCESS_NAME_BYTES / 4)
+        );
+        for prefix in 0..=MAX_PROCESS_NAME_BYTES + 4 {
+            let name = format!("{}{}", "x".repeat(prefix), "🦀".repeat(10));
+            let capped = cap_process_name(&name);
+            assert!(capped.len() <= MAX_PROCESS_NAME_BYTES);
+            assert!(name.starts_with(&capped));
+        }
+    }
+
+    #[test]
+    fn caps_names_that_json_escapes_widely() {
+        // Control bytes escape to six bytes each (\u0001), backslashes and
+        // quotes to two; the cap counts raw bytes, and the rollup size test
+        // (tests/rollup_rank_fixture.rs) sizes the worst case at this limit.
+        for ch in ['\u{1}', '\\', '"'] {
+            let long: String = std::iter::repeat_n(ch, MAX_PROCESS_NAME_BYTES + 10).collect();
+            assert_eq!(cap_process_name(&long).len(), MAX_PROCESS_NAME_BYTES);
+        }
+        let map = parse_lsof_output(&lsof_line(&"\\".repeat(MAX_PROCESS_NAME_BYTES * 2)));
+        assert_eq!(
+            map.get(&51000).unwrap().name,
+            "\\".repeat(MAX_PROCESS_NAME_BYTES)
+        );
     }
 
     #[test]
