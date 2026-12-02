@@ -2561,6 +2561,7 @@ fn apply_interface_switch_request(
             name: name.to_string(),
             ip_address: new_ip_address,
         },
+        interface_epoch: 0,
     }));
     true
 }

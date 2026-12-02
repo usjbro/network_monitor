@@ -411,8 +411,12 @@ pub enum AgentEvent {
     InterfaceList {
         interfaces: Vec<InterfaceJson>,
     },
+    /// KAN-314: `interface_epoch` is the switch count that produced this
+    /// interface; ticks from an older epoch are stale (see `TickBegin`).
+    #[serde(rename_all = "camelCase")]
     InterfaceChanged {
         interface: InterfaceChangedJson,
+        interface_epoch: u64,
     },
     InterfaceError {
         message: String,
@@ -477,6 +481,25 @@ pub enum AgentEvent {
     TcpSamples {
         #[serde(flatten)]
         reply: Box<TcpSamplesJson>,
+    },
+    /// KAN-314: opens one tick's state events. A client applies the tick
+    /// only once the matching `TickEnd` arrives, and ignores a tick whose
+    /// `interface_epoch` is older than the last `InterfaceChanged`.
+    #[serde(rename_all = "camelCase")]
+    TickBegin {
+        tick: u64,
+        interface_epoch: u64,
+        agent_time_ms: u64,
+    },
+    /// KAN-314: closes the tick `TickBegin` opened.
+    TickEnd { tick: u64 },
+    /// KAN-314: this client's own delivery losses, cumulative since
+    /// `since_ms` (the start of its connection). Never broadcast.
+    #[serde(rename_all = "camelCase")]
+    DeliveryStatus {
+        state_ticks_skipped: u64,
+        stream_events_dropped: u64,
+        since_ms: u64,
     },
 }
 
@@ -1902,11 +1925,38 @@ mod tests {
                 name: "en1".to_string(),
                 ip_address: "10.0.0.5".to_string(),
             },
+            interface_epoch: 1,
         };
         let line = encode_event(&event);
         assert!(line.contains("\"type\":\"interface_changed\""));
         assert!(line.contains("\"name\":\"en1\""));
         assert!(line.contains("\"ipAddress\":\"10.0.0.5\""));
+        assert!(line.contains("\"interfaceEpoch\":1"));
+    }
+
+    // KAN-314: tick framing and per-client loss counts, exact shapes.
+    #[test]
+    fn encodes_tick_framing_and_delivery_status() {
+        assert_eq!(
+            encode_event(&AgentEvent::TickBegin {
+                tick: 7,
+                interface_epoch: 2,
+                agent_time_ms: 1_790_400_000_000,
+            }),
+            "{\"type\":\"tick_begin\",\"tick\":7,\"interfaceEpoch\":2,\"agentTimeMs\":1790400000000}\n"
+        );
+        assert_eq!(
+            encode_event(&AgentEvent::TickEnd { tick: 7 }),
+            "{\"type\":\"tick_end\",\"tick\":7}\n"
+        );
+        assert_eq!(
+            encode_event(&AgentEvent::DeliveryStatus {
+                state_ticks_skipped: 3,
+                stream_events_dropped: 1840,
+                since_ms: 1_790_400_000_000,
+            }),
+            "{\"type\":\"delivery_status\",\"stateTicksSkipped\":3,\"streamEventsDropped\":1840,\"sinceMs\":1790400000000}\n"
+        );
     }
 
     #[test]
