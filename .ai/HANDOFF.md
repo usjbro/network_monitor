@@ -1,3 +1,23 @@
+# KAN-314 and KAN-361 done; KAN-105 Task 1 started — 2026-12-03
+
+**Shipped**
+- KAN-314 PR 4 (#388, `1138ddc`) was the last plan task; KAN-314 is closed out and Done.
+- KAN-105: spec #389 (`c3144c5`) and plan #390 (`97b9fc3`) merged. James chose option A and approved every decision; Claude implements. The plan has seven tasks, one PR each.
+- KAN-361 (#391, `dc232be`): the rollup_replay line-reader test drops from 74 s to 0.5 s. It had timed out the Rust CI job twice.
+
+**Checks**
+- Main CI on `1138ddc`: passed. Main CI on `dc232be`: running when this was written.
+- SonarCloud and CodeQL: 0 open on #390 and #391.
+
+**Left open**
+- KAN-45 and KAN-38 still wait on James marking findings in SonarCloud (see the queue).
+- This session posted to Slack against the 2026-11-30 rule; it has stopped.
+
+**Next**
+- KAN-105 Task 1 (auth core) in `.worktrees/relay-auth-core`, branch `KAN-105-relay-auth-core`. First command: `npx vitest run lib/__tests__/relay-auth-` (expect failures until Task 1 Step 3).
+
+---
+
 # KAN-105 spec merged; plan written — 2026-12-03
 
 **Shipped**

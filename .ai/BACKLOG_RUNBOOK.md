@@ -50,6 +50,8 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | 6 | KAN-45 SonarCloud cleanup | ⏸ #370 | Code fixes merged (`e4d56ad`). Waiting on James to mark the 14 no-code findings in SonarCloud (list in #370); then move KAN-45 to Done. |
 | 7 | KAN-38 keyboard accessibility (S6848) | ✅ #371 | Merged `cd60323`; S6848 is 0 on main. S6845 ×2 (graph panels) wait for James to mark Accepted (list in #371). #372 fixed the cross-spawn npm advisory that had broken CI. |
 | 8 | KAN-287 blocking `SyncSender::send` in the relay task | ✅ #373 | Merged `9524a71`. Stop is never dropped and only one is in flight; Start answers "busy" on a full queue. CI's newer toolchain deprecates `fetch_update` (warnings are errors). |
+| 9 | KAN-105 relay caller authentication | 🔄 Task 1 | James chose option A (authenticate loopback callers) and approved the spec's decisions in chat (2026-12-03), and chose Claude to implement. Spec merged #389 (`c3144c5`); plan merged #390 (`97b9fc3`), seven tasks, one PR each. Task 5 edits `deploy/Caddyfile`: ask James first. Task 7 (agent capture exclusion, spec D9) must merge before Task 6. |
+| — | KAN-361 slow rollup_replay line-reader test | ✅ #391 | Filed 2026-12-03 after it timed out #390's Rust job twice. Test-only; merged `dc232be` (74 s → 0.5 s). |
 
 ### KAN-6 Internet path, ASN and GeoIP (enrichment follow-ups)
 
@@ -66,7 +68,7 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 |---|---|---|---|
 | 13 | KAN-283 dashboard KPI cards ~8.4× too high | ✅ #379 | Header bar had the same bug; fixed in the same PR. Total removed (no measured producer). |
 | 14 | KAN-313 cap process-name length | ✅ #380 | 32 bytes; worst-case rollup line 3,896,501 B with 32 control bytes. |
-| 15 | KAN-314 agent event queue drops on busy links | 🔄 PR 4 | Spec approved by James in chat (2026-12-02, all six decisions), merged #381. Plan merged #383; James approved its two spec departures (capture_config stream-only, two ticks per tab). PR 1 (agent delivery) merged #384 (`55e1eac`). PR 2 (connections_snapshot, Tasks 5-7) merged #385 (`0ea86ef`). PR 3 (per-tab relay delivery, Task 8) merged #387 (`1f79946`). PR 4 (UI and docs, Tasks 9-10) in progress. |
+| 15 | KAN-314 agent event queue drops on busy links | ✅ #388 | Spec approved by James in chat (2026-12-02, all six decisions), merged #381. Plan merged #383; James approved its two spec departures (capture_config stream-only, two ticks per tab). PR 1 (agent delivery) merged #384 (`55e1eac`). PR 2 (connections_snapshot, Tasks 5-7) merged #385 (`0ea86ef`). PR 3 (per-tab relay delivery, Task 8) merged #387 (`1f79946`). PR 4 (UI and docs, Tasks 9-10) merged #388 (`1138ddc`). Closed out 2026-12-03. |
 | — | KAN-359 flaky follow-stream-route overload test | ✅ #382 | Filed at James's request (2026-12-02) after it failed #381's CI. Test-only; merged `822210e`. |
 | — | KAN-360 flaky query-log-stall unheld-clear test | ✅ #386 | Filed at James's request (2026-12-02) after it failed #384's CI. Test-only: the unheld clear's timeout goes from 50 ms to 5 s. |
 
@@ -76,7 +78,6 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 |---|---|
 | KAN-315 IO graph frame-budget flake | An approved timing method (with KAN-284's 20-run and deliberate-regression criteria). |
 | KAN-308 control-connection timeouts | Which timeout(s) and their defaults. |
-| KAN-105 relay caller authentication | Security design. |
 | KAN-106 agent socket auth follow-ups | Security design. |
 | KAN-336 unlogged enrichment queries | Which queries are logged, and pre-send vs post-send. |
 | KAN-295 and children | Scope (frozen 2026-11-30). |
@@ -86,3 +87,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 ## Log
 
 - 2026-11-30: KAN-110 merged (#363) and closed out (#364, merged); KAN-110 Done. KAN-177 merged (#365); KAN-177 Done. KAN-358 (CodeQL advanced setup) dropped by James; test-only CodeQL alerts are dismissed in the GitHub UI instead. KAN-357 Done. Backlog links reviewed; parents set for 14 issues; KAN-284 closed as a duplicate; KAN-315 back to To Do. KAN-310/311/312 (Project-Mercury, not this project) deleted by James. James removed the KAN-221 → KAN-265 Blocks link; a Relates link replaces it.
+- 2026-12-03: KAN-314 closed out (all four PRs merged; Done). KAN-105 decided by James and moved into the queue: spec #389 and plan #390 merged; Task 1 started. KAN-361 filed and merged (#391). This session posted to Slack against the 2026-11-30 rule; it has stopped.

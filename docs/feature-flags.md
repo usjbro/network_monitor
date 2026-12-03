@@ -5,6 +5,7 @@ Standing Rule 6 (`CLAUDE.md` / `AGENTS.md`): new features start behind a flag th
 | Feature | How it's enabled | Default | Where | Status |
 |---|---|---|---|---|
 | Follow Stream (KAN-110) | `FOLLOW_STREAM=1` env var for the capture agent | off | `capture-agent/src/follow_config.rs`, `main.rs` | shipped (agent side in #327–#346, relay, renderer and browser UI in #363); stays off by default; don't enable on a LAN deployment before KAN-105 caller authentication (`docs/security.md`) |
+| Relay caller authentication (KAN-105) | `RELAY_CALLER_AUTH=1` env var for the relay | off | `lib/relay-auth/` | in progress: Task 1 adds the core; routes are guarded from Task 2. Until Task 5 (Caddy proxy secret), turning it on breaks LAN and macOS-app access. Settings: `RELAY_TOKEN_FILE`, `RELAY_PROXY_SECRET_FILE` |
 | TLS decrypted-content visibility | launch a process via `npx osi-inspect <cmd>` (`bin/osi-inspect.js`); a browser needs `--yes-decrypt-entire-browser` | off (per process, explicit) | `bin/osi-inspect.js`, `capture-agent/src/tls_decrypt.rs` | shipped |
 | Ownership enrichment (WHOIS/RDAP) | `enrich on` / background mode via `app/api/enrichment/control` | off (`mode = 'off'`) | `lib/enrichment.ts` | shipped |
 | GeoIP for traceroute hops | `geoip enable` via `app/api/geoip/control` | off (`mode = 'off'`) | `lib/geoip.ts` | shipped |
