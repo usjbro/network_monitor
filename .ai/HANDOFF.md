@@ -1,3 +1,32 @@
+# KAN-314 PR 3 merged; PR 4 started — 2026-12-02
+
+**Shipped**
+- KAN-314 PR 3 (per-tab delivery in the relay): #387, merged `1f79946`.
+  - A tab that falls behind holds at most the newest complete tick it hasn't started, the tick it is sending, and 1,024 stream events (`lib/tab-delivery.ts`). It writes only while its SSE stream has room.
+  - Each tab gets its own `delivery_status`, at most once a second; the agent's is no longer forwarded.
+  - `connection_status`, `capture_config` and `io_series_status` are never dropped. `connection_enrichment` and `connection_closed` wait for the ticks the tab holds or is assembling.
+  - The runbook now says to write a handoff like this one after each completed issue and merged PR (per-issue cycle step 9).
+- Earlier: #384 (`55e1eac`) and #385 (`0ea86ef`), KAN-314 PRs 1 and 2; #386 (`f07cffa`), KAN-360.
+
+**Checks on #387's last commit (`ec071f3`)**
+- CI: all passed. CodeQL and SonarCloud: 0 open. Snyk: passed.
+- Local: Vitest passed except the 5 macOS `follow-replay-audit` tests that also fail on `main`. `tsc` and lint clean. Playwright: 10 passed, 1 skipped. Real-agent follow-stream suite: 18 passed.
+- `main`'s CI on `1f79946` was still running when this was written.
+
+**Left open**
+- The page still ignores `delivery_status`; that is PR 4.
+- Code-review finding 7 on #387 is documented, not fixed: a new tab's baseline can include up to a second of earlier agent loss.
+- Never touch James's agent on 127.0.0.1:9990 or his dev server on :3000. Ask before stopping his agent for the 10,000-flow check.
+
+**Next: KAN-314 PR 4 (plan Tasks 9-10)**
+- Branch `KAN-314-event-delivery-ui`, worktree `.worktrees/event-delivery-ui`.
+- Task 9: per-tab banner, stale marker after 5 s, Connections and Hosts "loading" on `interface_changed`, histogram gaps.
+- Task 10: docs, and the 10,000-flow real-agent check.
+- First command: `cd .worktrees/event-delivery-ui && grep -n "^### Task 9" -A40 docs/superpowers/plans/2026-12-02-event-delivery.md`.
+- After PR 4 merges, close KAN-314 in Jira with links to all four PRs.
+
+---
+
 # KAN-360 done; KAN-314 PR 3 open — 2026-12-02
 
 **Shipped**
