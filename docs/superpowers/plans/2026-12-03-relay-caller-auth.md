@@ -22,6 +22,7 @@
 - Task 5 edits `deploy/Caddyfile`. Ask James in chat before that edit, even though the spec approves it in principle.
 - Every task ends with `npx vitest run && ./node_modules/.bin/tsc --noEmit && npm run lint` passing.
 - Each task is its own PR: gate, worktree and PR per task, with James merging. Tasks 3 and 5 depend only on Tasks 1–2.
+- Until Task 5 merges, the flag works on loopback only. Guard rule 2 rejects every request carrying `X-Mtls-Verified` when no proxy secret is set, and today's Caddyfile sends that header on every proxied request. So LAN and the macOS app get 401. The `docs/feature-flags.md` row Task 2 adds says so.
 
 ## Review Focus
 
@@ -29,7 +30,7 @@
 2. **Bad sign-in link:** the page is opened with `#auth=` holding a used, expired or malformed code. It should strip the fragment and show "This sign-in link has expired or was already used. Run `npm run open` again." (test in Task 4).
 3. **A valid bearer together with a forged `X-Mtls-Verified`:** must get `401`. Downstream checks treat that header as proof of mTLS (test in Task 1).
 4. **Unsafe token directory:** `~/.network-monitor` exists with mode 0755, perhaps from an older agent run. The relay should answer `503 {"error":"relay_auth_unavailable"}` on every guarded route and log the path, never a token (test in Task 1).
-5. **`Authorization` formatting:** the scheme in any case (`bearer`), extra spaces before the token, or a token still carrying the file's trailing `\n` should be handled as follows: the scheme matches case-insensitively, the token must match exactly, and a trailing newline is rejected (test in Task 1). Clients trim what they read (Task 3).
+5. **`Authorization` formatting:** the scheme in any case (`bearer`) or extra spaces before the token. Expected: the scheme matches case-insensitively and the token must match exactly (test in Task 1). A trailing `\n` can't reach the guard through `Headers` or a real request, because both strip surrounding whitespace, so it is tested only with a plain `HeaderReader` stub. Clients still trim what they read (Task 3).
 
 ---
 
@@ -46,7 +47,7 @@
   - `writeRelayToken(file: string, token: string): void`. Creates the parent with mode 0700 if it is missing, then validates it as `readAgentToken` does. Writes `<file>.<8 random hex>.tmp` with `O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW` and mode 0600, fsyncs it, and renames it over `file`. Throws `Error('unsafe or unavailable relay credential')`, which carries no path or token.
   - `class OneTimeCodes { constructor(now?: () => number); issue(): string; redeem(code: string): boolean }`, with `MAX_CODES = 4` and `CODE_TTL_MS = 60_000` exported.
   - `type RelayAuth = { status: 'disabled' } | { status: 'failed' } | { status: 'ready'; relayToken: string; sessionToken: string; proxySecret: string | null; codes: OneTimeCodes }`
-  - `getRelayAuth(): RelayAuth`. Created once and kept on `globalThis.__relayAuth`, because App Router and Pages API are separate bundles (see `lib/agent-client-singleton.ts`). When the flag is on it generates both tokens, writes the relay token, and reads the proxy secret file if it exists (`null` if missing; `failed` if present but unsafe). On a write failure it logs `[relay-auth] cannot write relay token file <path>` and returns `failed`.
+  - `getRelayAuth(): RelayAuth`. Created once and kept on `globalThis.__relayAuth`, because App Router and Pages API are separate bundles (see `lib/agent-client-singleton.ts`). When the flag is on it generates both tokens, writes the relay token, and reads the proxy secret file. `readAgentToken` throws the same error for a missing file and an unsafe one, so first check the path with `fs.lstatSync`: `ENOENT` gives `proxySecret: null`, and only then call `readAgentToken`, where a throw gives `failed`. On a write failure it logs `[relay-auth] cannot write relay token file <path>` and returns `failed`.
   - `resetRelayAuthForTests(): void`
   - `type HeaderReader = { get(name: string): string | null }`
   - `type CallerResult = { ok: true; via: 'disabled' | 'relay-token' | 'session' | 'proxy' } | { ok: false; status: 401 | 503 }`
@@ -67,10 +68,11 @@ Guard rules, in order (flag on):
     - the token in the file accepted as `relay-token`;
     - the session token accepted as `session`;
     - `relayTokenOnly` rejects the session token;
-    - wrong, missing, `Basic`, 63-character and trailing-`\n` values give 401;
+    - wrong, missing, `Basic`, 63-character and trailing-`\n` values give 401 (the trailing-`\n` case through a plain `HeaderReader` stub, since `Headers` strips it);
     - lowercase `bearer` with two spaces is OK;
     - valid bearer plus `X-Mtls-Verified: true` gives 401 (Review Focus 3);
     - a correct proxy secret is OK as `proxy`, and with no secret file it gives 401;
+    - a missing proxy-secret file still gives `ready`, with the relay token accepted;
     - a 0755 parent gives 503, and a spy on `console.error` never sees the token (Review Focus 4);
     - `rejectUnlessRelayCaller` gives a 401 with `WWW-Authenticate: Bearer`.
 - [ ] **Step 2: Run** `npx vitest run lib/__tests__/relay-auth-` and expect failures from the missing modules.
@@ -109,7 +111,7 @@ Spec correction, to record in the PR: the spec's route table lists `/api/follow-
 - [ ] **Step 5: Run** both new tests, then the full web check. Existing route tests must still pass unchanged; they run with the flag off.
 - [ ] **Step 6: Check against a real relay.** Run `RELAY_CALLER_AUTH=1 RELAY_TOKEN_FILE=<tmp>/t/relay-token npm run dev`, with a 0700 `<tmp>/t`. Then:
   - `curl -s -o /dev/null -w '%{http_code}' -X POST 127.0.0.1:3000/api/control` gives `401`;
-  - with `-H "Authorization: Bearer $(cat <tmp>/t/relay-token)"` and a `pause` body it gives `200`;
+  - with `-H "Authorization: Bearer $(cat <tmp>/t/relay-token)"` and a `pause` body it gives `503 {"error":"agent not connected"}`, because no agent is running and nothing has opened `/api/stream`. Any status other than 401 proves the request got past the guard;
   - `/api/tcp-samples` without a token gives `401`, which proves the token is shared across the Pages bundle.
 
   Record the output in the PR. `git checkout next-env.d.ts` afterwards.
@@ -154,8 +156,8 @@ Spec correction, to record in the PR: the spec's route table lists `/api/follow-
 - Produces:
   - `relay-session.ts`: `STORAGE_KEY = 'network-monitor.relay-session'`; `type SignInState = 'signed-in' | 'signed-out' | 'link-invalid' | 'not-required'`; `completeSignInFromFragment(win?: Window): Promise<SignInState>`; `relayFetch(input: string, init?: RequestInit): Promise<Response>`; `onSignInStateChange(listener: (s: SignInState) => void): () => void`.
     - `completeSignInFromFragment` strips `#auth=…` with `history.replaceState` before any network call. It posts the code, then stores the token on 200; a 401 gives `link-invalid` and a 404 gives `not-required`, since the flag is off.
-    - `relayFetch` adds the stored bearer. On a 401 it removes the key and emits `signed-out`.
-  - `sse-reader.ts`: `openEventStream(url: string, handlers: { onMessage(data: string): void; onUnauthorized(): void }, options?: { fetchImpl?: typeof fetch; reconnectMs?: number }): { close(): void }`. `reconnectMs` defaults to 3000. Parsing follows the HTML SSE rules: `data:` lines are joined with `\n` and dispatched on a blank line; comment lines are ignored; events with an `event:` field other than `message` are ignored (`EventSource.onmessage` ignores them today); 1 MiB is the most held between chunks. It reconnects after a network error or a clean end. On a 401 it calls `onUnauthorized` and stops (Review Focus 1). `close()` aborts and stops reconnecting.
+    - `relayFetch` adds the stored bearer. On a 401 it removes the key only if the key still holds the token that request sent, then emits `signed-out`. That way a late 401 from an old token can't sign out a session another tab just stored.
+  - `sse-reader.ts`: `openEventStream(url: string, handlers: { onMessage(data: string): void; onUnauthorized(): void; onFailed(status: number): void }, options?: { fetchImpl?: typeof fetch; reconnectMs?: number }): { close(): void }`. `reconnectMs` defaults to 3000. Parsing follows the HTML SSE rules: `data:` lines are joined with `\n` and dispatched on a blank line; comment lines are ignored; events with an `event:` field other than `message` are ignored (`EventSource.onmessage` ignores them today); 1 MiB is the most held between chunks. It reconnects after a network error or a clean end. On a 401 it calls `onUnauthorized` and stops (Review Focus 1). Any other non-200 response, or a 200 without `text/event-stream`, calls `onFailed(status)` and stops, as `EventSource` does; the page logs it with `console.error`. `close()` aborts and stops reconnecting.
   - `SignInNotice` copy:
     - `signed-out`: "Not signed in. Run `npm run open` on this computer to sign in."
     - `link-invalid`: "This sign-in link has expired or was already used. Run `npm run open` again." (Review Focus 2)
@@ -167,13 +169,15 @@ Spec correction, to record in the PR: the spec's route table lists `/api/follow-
     - `event: other` is skipped;
     - after the body ends, a second fetch starts after `reconnectMs` (fake timers);
     - a 401 calls `onUnauthorized` and never refetches;
+    - a 403, a 503 and a 200 `text/html` each call `onFailed` once and never refetch;
     - `close()` during a pending reconnect prevents the refetch;
     - a 1 MiB + 1 chunk without a newline drops the buffer and reconnects.
   - `relay-session.test.ts`:
     - the fragment is stripped even when the exchange fails;
     - 200 stores the token;
     - 401 gives `link-invalid`, 404 gives `not-required`;
-    - `relayFetch` adds the header and on a 401 clears storage and emits `signed-out`.
+    - `relayFetch` adds the header and on a 401 clears storage and emits `signed-out`;
+    - a 401 for an old token, after storage already holds a new one, leaves the new token in place.
   - `page-sign-in.test.tsx`: following `page-control-errors.test.tsx`'s harness, a 401 from the stream shows the signed-out copy and opens no second stream.
 - [ ] **Step 2: Run** them and expect failures.
 - [ ] **Step 3: Implement.** `onMessage` receives exactly what `source.onmessage` received as `event.data`, so the parsing and tick/banner logic in `page.tsx` stays unchanged. KAN-314 detects a reconnect from a new `sinceMs`, so that behaviour carries over.
@@ -199,7 +203,7 @@ Spec correction, to record in the PR: the spec's route table lists `/api/follow-
   - (5) `curl` straight to `127.0.0.1:${RELAY_PORT:-3000}/api/stream -H 'X-Mtls-Verified: true'` gives 401;
   - (6) the same with the relay token as bearer and no forged header gives 200 and `text/event-stream`.
 
-  The script skips 4–6 with a printed `SKIP: relay not running with RELAY_CALLER_AUTH=1` when `/api/session/exchange` returns 404.
+  `/api/stream` never closes, so checks 4 and 6 read only the response headers (`curl -sk -D - -o /dev/null --max-time 3`) and treat exit 28 as success once a status line arrived. Then they check the status and `Content-Type` from the captured headers. The script skips 4–6 with a printed `SKIP: relay not running with RELAY_CALLER_AUTH=1` when `/api/session/exchange` returns 404.
 - [ ] **Step 3: Run it** before the Caddyfile change, with Caddy and a flag-on relay up. Check 4 fails, because there is no proxy secret yet.
 - [ ] **Step 4: Make the edits.** Confirm that the installed `caddy version` supports `{env.*}` in `header_up`, and that `caddy adapt` shows the header. Confirm the access log doesn't print upstream request headers by grepping the log for the secret after a request.
 - [ ] **Step 5: Run** `deploy/test-mtls-rejection.sh`. All six pass. Build `macos-app` with `CODE_SIGNING_ALLOWED=NO` and load the feed through Caddy with the flag on, or record why that couldn't run.
