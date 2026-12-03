@@ -12,7 +12,8 @@
     "lint": "eslint . --max-warnings 0",
     "clean": "node -e \"require('fs').rmSync('.next',{recursive:true,force:true})\"",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "open": "node bin/open-ui.js"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.1",
