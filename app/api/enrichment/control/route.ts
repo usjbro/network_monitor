@@ -2,13 +2,18 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getEnrichmentClient } from '@/lib/stream-response';
 import { clearFailureLabels, isClearTimeout } from '@/lib/enrichment';
 import { rejectIfCrossSite } from '@/lib/same-origin';
+import { rejectUnlessRelayCaller } from '@/lib/relay-auth/guard';
 
 const VALID_ACTIONS = ['enable', 'enable_background', 'disable', 'disable_background', 'clear'] as const;
 
 export async function POST(request: NextRequest) {
-  // Cross-site rejection first, before the body is even parsed — none of
-  // these routes are authenticated, so a page the operator visits must not
-  // be able to drive them through the operator's own browser (JAM-151).
+  // KAN-105: caller authentication first, before any body, agent or stream.
+  const denied = rejectUnlessRelayCaller(request);
+  if (denied) return denied;
+  // Cross-site rejection next, before the body is even parsed: a page the
+  // operator visits must not drive this route through the operator's own
+  // browser (JAM-151). With RELAY_CALLER_AUTH off it is the only check;
+  // with it on, a second layer behind the caller guard above.
   const crossSite = rejectIfCrossSite(request);
   if (crossSite) return crossSite;
 

@@ -29,7 +29,7 @@ Inventory taken 2026-11-21. Rules are numbered as in the Standing Rules.
 - [ ] **Budget gate.** Define tiers. Add a budgets file (proposed: `config/budgets.toml`) and a check that fails when a cap exceeds its tier.
 - [ ] **Retention.** Make 3 days the default. Decide the fate of the 14-day enrichment cache (`lib/enrichment.ts` `CACHE_TTL_MS`) and the 30-day GeoIP cache (`lib/geoip.ts` `CACHE_TTL_MS`): conform each or record an explicit exception. Behavior is unchanged until decided.
 - [ ] **Outbound and probe limits.** GeoIP makes one uncapped provider fetch per uncached hop. Each `trace_route` control spawns an independent traceroute task (up to 45 s), with no cap on concurrent runs (`capture-agent/src/main.rs`). Add a rate limit and a concurrency cap under the budget work.
-- [ ] **Policy files.** Proposed location: `policy/`. Move the hard-coded authorization checks there and add policy tests.
+- [ ] **Policy files.** Proposed location: `policy/`. Move the hard-coded authorization checks there and add policy tests. This includes KAN-105's relay caller guard (`lib/relay-auth/guard.ts`, including bootstrap's relay-token-only rule), which is hard-coded like the existing checks until the policy format exists.
 - [ ] **Exposure check.** Automate the manual bind grep in `CLAUDE.md` §4 as a CI job (fail on non-loopback binds outside `deploy/`).
 - [ ] **Settings manifest and staleness check.** Proposed: `config/settings-manifest.toml`, listing every env var and setting. CI fails when code reads a name the manifest (and `.env.example`) lacks.
 - [ ] **Operational-action plan format** (who/what/target/reason/rollback) as a `slack-notify.sh` status or template, plus a dedicated `alert` status.

@@ -1,3 +1,21 @@
+# KAN-105 Task 1 merged; Task 2 started — 2026-12-03
+
+**Shipped**
+- KAN-105 Task 1, #392 (`5d8067a`): `lib/relay-auth/` (flag, token file, one-time codes, state, guard) behind `RELAY_CALLER_AUTH=1`. No route calls the guard yet. Also registered the flag in `docs/feature-flags.md` and the names in `.env.example`.
+
+**Checks**
+- On #392's last commit (`df075b1`): CI all passed; SonarCloud gate passed with 0 issues; CodeQL 0 open; Snyk passed; Codex found nothing. Security review: no findings. All six code-review findings fixed.
+- Locally: 39 relay-auth tests pass; `tsc` and lint clean. The 5 macOS `follow-replay-audit` failures are known and fail on `main` too.
+- Main CI on `5d8067a`: running when this was written.
+
+**Left open**
+- KAN-45 and KAN-38 still wait on James in SonarCloud.
+
+**Next**
+- KAN-105 Task 2 (guard every route, plus `/api/session/{bootstrap,exchange}`) in `.worktrees/relay-auth-routes`, branch `KAN-105-relay-auth-routes`. First command: `npx vitest run lib/__tests__/relay-auth-route-coverage.test.ts`.
+
+---
+
 # KAN-314 and KAN-361 done; KAN-105 Task 1 started — 2026-12-03
 
 **Shipped**

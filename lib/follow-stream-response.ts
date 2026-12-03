@@ -7,6 +7,7 @@ import { getFollowAdmission, type FollowAdmission } from './follow-stream-admiss
 import { rejectIfCrossSite } from './same-origin';
 import { isStreamContentAllowed } from './stream-content-gate';
 import { FOLLOW_LIMITS, type FollowDirectionPage, type FollowRequest, type FollowResponse } from './types';
+import { rejectUnlessRelayCallerNode } from './relay-auth/guard';
 
 export interface FollowRouteDeps {
   agent?: { requestStream(input: FollowRequest, options: { signal: AbortSignal; relayPort: number }): Promise<FollowResponse> };
@@ -156,6 +157,8 @@ function writeReply(res: ServerResponse, reply: FollowResponse, query: FollowReq
 }
 
 export async function buildFollowStreamResponse(req: IncomingMessage, res: ServerResponse, deps: FollowRouteDeps = {}): Promise<void> {
+  // KAN-105: caller authentication first, before any body, agent or stream.
+  if (rejectUnlessRelayCallerNode(req, res)) return;
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   if (req.method !== 'POST') return sendError(res, 405);
