@@ -18,7 +18,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const readline = require('node:readline');
-const { readRelayToken, resolveRelayTokenPath } = require('./relay-token');
+const { readRelayToken, relayTarget, resolveRelayTokenPath } = require('./relay-token');
 
 const BROWSER_BASENAMES = new Set([
   'chrome', 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser',
@@ -106,7 +106,14 @@ async function sendControlMessage(relayUrl, message, token = null) {
       signal: controller.signal,
     });
     if (res.status === 401) {
-      process.stderr.write(`osi-inspect: relay requires its token for ${message.type}; ${resolveRelayTokenPath()} is missing, unsafe or from another relay run — decryption will not be active for this run.\n`);
+      const file = resolveRelayTokenPath() || 'RELAY_TOKEN_FILE (HOME is unset)';
+      const why = token
+        ? `the token in ${file} is from another relay run`
+        : `no relay token was sent (${file} is missing, unsafe, or the relay isn't at http://127.0.0.1)`;
+      const effect = message.type === 'unregister_decrypt_eligible'
+        ? 'the relay may keep this PID registered until it restarts'
+        : 'decryption will not be active for this run';
+      process.stderr.write(`osi-inspect: relay requires its token for ${message.type}; ${why} — ${effect}.\n`);
       return false;
     }
     if (!res.ok) {
@@ -150,10 +157,10 @@ async function main() {
   // Overridable for tests and for non-default relay ports/hosts; defaults to
   // the same loopback address+port every other piece of this app assumes
   // (see CLAUDE.md — the relay is always bound to 127.0.0.1:3000).
-  const relayUrl = process.env.OSI_INSPECT_RELAY_URL || 'http://127.0.0.1:3000';
+  const { base: relayUrl, mayCarryToken } = relayTarget(process.env.OSI_INSPECT_RELAY_URL || 'http://127.0.0.1:3000');
   // KAN-105: read once. Missing is normal (relay without RELAY_CALLER_AUTH);
   // a file that exists but fails the checks is worth a line.
-  const relayToken = readRelayToken();
+  const relayToken = mayCarryToken ? readRelayToken() : { ok: false, reason: 'missing' };
   if (!relayToken.ok && relayToken.reason === 'unsafe') {
     process.stderr.write(`osi-inspect: ignoring unsafe relay token file ${resolveRelayTokenPath()} (it must be 0600 in a 0700 directory you own).\n`);
   }

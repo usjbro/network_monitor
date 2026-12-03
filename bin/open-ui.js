@@ -6,16 +6,22 @@
 // URL fragment (never sent in a request line). It prints neither the token,
 // the code nor the URL.
 const { spawn } = require('node:child_process');
-const { readRelayToken, resolveRelayTokenPath } = require('./relay-token');
+const { readRelayToken, relayTarget, resolveRelayTokenPath } = require('./relay-token');
 
 const CODE = /^[0-9a-f]{64}$/;
 
+/** Resolves once the opener has started; rejects if it can't be started. */
 function defaultOpener(url, platform = process.platform) {
   const command = platform === 'darwin' ? 'open' : 'xdg-open';
-  // No shell: the URL is one argument.
-  const child = spawn(command, [url], { stdio: 'ignore', detached: true });
-  child.on('error', () => {});
-  child.unref();
+  return new Promise((resolve, reject) => {
+    // No shell: the URL is one argument.
+    const child = spawn(command, [url], { stdio: 'ignore', detached: true });
+    child.once('error', reject);
+    child.once('spawn', () => {
+      child.unref();
+      resolve();
+    });
+  });
 }
 
 /**
@@ -30,7 +36,11 @@ async function openUi({
   out = (line) => process.stdout.write(line + '\n'),
   err = (line) => process.stderr.write(line + '\n'),
 } = {}) {
-  const base = relayUrl.replace(/\/+$/, '');
+  const { base, mayCarryToken } = relayTarget(relayUrl);
+  if (!mayCarryToken) {
+    err(`open-ui: ${base} is not http://127.0.0.1; the relay token is only sent to the relay's own loopback address.`);
+    return 1;
+  }
   const read = readRelayToken(tokenFile);
   if (!read.ok) {
     err(
@@ -76,9 +86,9 @@ async function openUi({
   }
 
   try {
-    opener(`${base}/#auth=${code}`);
+    await opener(`${base}/#auth=${code}`);
   } catch {
-    err('open-ui: could not start a browser.');
+    err(`open-ui: could not start a browser (${process.platform === 'darwin' ? 'open' : 'xdg-open'}). Run it again once one is available.`);
     return 1;
   }
   out('Opened the Network Monitor UI.');

@@ -269,6 +269,34 @@ describe('relay token', () => {
     expect(stderr).not.toContain(TOKEN);
   });
 
+  it('the CLI never sends the token to a relay URL other than http://127.0.0.1', async () => {
+    const port = relayUrl.split(':').pop();
+    const child = spawn('node', [join(__dirname, '..', 'osi-inspect.js'), 'node', '-e', 'setTimeout(() => process.exit(0), 50)'], {
+      // localhost is pinned to 127.0.0.1 (still gets the token); [::1] does not.
+      env: { ...process.env, OSI_INSPECT_RELAY_URL: `http://localhost:${port}`, RELAY_TOKEN_FILE: join(dir, 'relay-token') },
+    });
+    await new Promise((resolve) => child.on('exit', resolve));
+    expect(seen.map((s) => s.authorization)).toEqual([`Bearer ${TOKEN}`, `Bearer ${TOKEN}`]);
+  });
+
+  it('a 401 with no token sent says no token was sent, and names unregister honestly', async () => {
+    status = 401;
+    const writes: string[] = [];
+    const original = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string) => {
+      writes.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      await sendControlMessage(relayUrl, { type: 'unregister_decrypt_eligible', pid: 1 });
+    } finally {
+      process.stderr.write = original;
+    }
+    expect(writes.join('')).toContain('no relay token was sent');
+    expect(writes.join('')).toContain('may keep this PID registered');
+    expect(writes.join('')).not.toContain('decryption will not be active');
+  });
+
   it('the CLI with no token file sends no header and says nothing about it', async () => {
     const child = spawn('node', [join(__dirname, '..', 'osi-inspect.js'), 'node', '-e', 'setTimeout(() => process.exit(0), 50)'], {
       env: { ...process.env, OSI_INSPECT_RELAY_URL: relayUrl, RELAY_TOKEN_FILE: join(dir, 'absent') },

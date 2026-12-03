@@ -26,7 +26,9 @@ function run(response: () => Promise<Response> | Response, relayUrl = 'http://12
   const result = openUi({
     relayUrl,
     tokenFile,
-    opener: (url: string) => opened.push(url),
+    opener: async (url: string) => {
+      opened.push(url);
+    },
     fetchImpl: (async (url: string, init: RequestInit) => {
       requests.push({ url, init });
       return response();
@@ -73,6 +75,38 @@ test.each([
   expect(await r.result).toBe(1);
   expect(r.opened).toEqual([]);
   expect(r.lines.join('\n')).toContain(message);
+});
+
+test('localhost is pinned to 127.0.0.1', async () => {
+  const r = run(() => json({ code: CODE }), 'http://localhost:3000');
+  expect(await r.result).toBe(0);
+  expect(r.requests[0].url).toBe('http://127.0.0.1:3000/api/session/bootstrap');
+  expect(r.opened).toEqual([`http://127.0.0.1:3000/#auth=${CODE}`]);
+});
+
+test.each(['http://192.168.1.20:3000', 'http://[::1]:3000', 'https://127.0.0.1:3000'])(
+  'refuses to send the token to %s',
+  async (url) => {
+    const r = run(() => json({ code: CODE }), url);
+    expect(await r.result).toBe(1);
+    expect(r.requests).toHaveLength(0);
+    expect(r.lines.join('\n')).toContain('only sent to the relay');
+  },
+);
+
+test('a browser that fails to start is a failure, not success', async () => {
+  const lines: string[] = [];
+  const code = await openUi({
+    relayUrl: 'http://127.0.0.1:3000',
+    tokenFile,
+    opener: () => Promise.reject(new Error('spawn xdg-open ENOENT')),
+    fetchImpl: (async () => json({ code: CODE })) as unknown as typeof fetch,
+    out: (line: string) => { lines.push(line); return true; },
+    err: (line: string) => { lines.push(line); return true; },
+  });
+  expect(code).toBe(1);
+  expect(lines.join('\n')).toContain('could not start a browser');
+  expect(lines.join('\n')).not.toContain('Opened');
 });
 
 test('a missing token file says so and makes no request', async () => {

@@ -3,7 +3,7 @@ import { afterEach, expect, test } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readRelayToken, resolveRelayTokenPath } from '../relay-token.js';
+import { readRelayToken, relayTarget, resolveRelayTokenPath } from '../relay-token.js';
 
 const dirs: string[] = [];
 const TOKEN = 'a'.repeat(64);
@@ -50,6 +50,14 @@ test.each(['relative', 'mode', 'parent-mode', 'symlink', 'hard-link', 'uppercase
     expect(readRelayToken(target)).toEqual({ ok: false, reason: 'unsafe' });
   },
 );
+
+test('the token may go only to http://127.0.0.1; localhost is pinned there', () => {
+  expect(relayTarget('http://127.0.0.1:3000')).toEqual({ base: 'http://127.0.0.1:3000', mayCarryToken: true });
+  expect(relayTarget('http://localhost:3000/')).toEqual({ base: 'http://127.0.0.1:3000', mayCarryToken: true });
+  for (const url of ['http://[::1]:3000', 'http://127.0.0.2:3000', 'http://192.168.1.20:3000', 'https://127.0.0.1:3000', 'not a url']) {
+    expect(relayTarget(url).mayCarryToken, url).toBe(false);
+  }
+});
 
 test('the default path is under HOME unless RELAY_TOKEN_FILE is set', () => {
   expect(resolveRelayTokenPath({ HOME: '/home/u' } as unknown as NodeJS.ProcessEnv)).toBe('/home/u/.network-monitor/relay-token');

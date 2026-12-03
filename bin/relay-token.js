@@ -59,4 +59,22 @@ function readRelayToken(file = resolveRelayTokenPath()) {
   }
 }
 
-module.exports = { resolveRelayTokenPath, readRelayToken };
+/**
+ * The relay base URL to use, with "localhost" pinned to 127.0.0.1, and
+ * whether the relay token may go there. The relay binds only 127.0.0.1;
+ * "localhost" can resolve to ::1 first, where another user could listen on
+ * the same port and collect the token.
+ */
+function relayTarget(relayUrl) {
+  let url;
+  try {
+    url = new URL(relayUrl);
+  } catch {
+    return { base: relayUrl.replace(/\/+$/, ''), mayCarryToken: false };
+  }
+  if (url.hostname === 'localhost') url.hostname = '127.0.0.1';
+  const base = url.toString().replace(/\/+$/, '');
+  return { base, mayCarryToken: url.protocol === 'http:' && url.hostname === '127.0.0.1' };
+}
+
+module.exports = { resolveRelayTokenPath, readRelayToken, relayTarget };

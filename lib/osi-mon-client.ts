@@ -163,10 +163,11 @@ function retry() {
 }
 
 // KAN-105: a relay running with RELAY_CALLER_AUTH=1 needs its per-launch
-// token, read from a 0600 file in a 0700 directory you own. Only sent to a
-// loopback http server; read again on each connect, since a restarted relay
-// has a new token. Never printed.
-const LOOPBACK_NAMES = ['127.0.0.1', 'localhost', '[::1]', '::1'];
+// token, read from a 0600 file in a 0700 directory you own. Read again on
+// each connect, since a restarted relay has a new token. Never printed.
+// Sent only to http://127.0.0.1, the one address the relay binds: "localhost"
+// is connected to as 127.0.0.1, because it can resolve to ::1 first, where
+// another user could be listening on the same port.
 function relayTokenPath() {
   if (process.env.RELAY_TOKEN_FILE !== undefined) return process.env.RELAY_TOKEN_FILE;
   return process.env.HOME ? path.join(process.env.HOME, '.network-monitor', 'relay-token') : '';
@@ -184,10 +185,19 @@ function readRelayToken() {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1 || (stat.mode & 0o7777) !== 0o600) return null;
     const bytes = Buffer.alloc(66);
-    const length = fs.readSync(fd, bytes, 0, 66, null);
-    const text = bytes.subarray(0, length).toString('latin1');
-    bytes.fill(0);
-    return length === 65 && /^[0-9a-f]{64}\n$/.test(text) ? text.slice(0, 64) : null;
+    try {
+      let length = 0;
+      for (;;) {
+        const n = fs.readSync(fd, bytes, length, bytes.length - length, null);
+        if (!n) break;
+        length += n;
+        if (length === bytes.length) break;
+      }
+      const text = bytes.subarray(0, length).toString('latin1');
+      return length === 65 && /^[0-9a-f]{64}\n$/.test(text) ? text.slice(0, 64) : null;
+    } finally {
+      bytes.fill(0);
+    }
   } catch (err) {
     return null;
   } finally {
@@ -199,6 +209,7 @@ function connect() {
   let url;
   try {
     url = new URL('/api/stream', SERVER_URL);
+    if (url.hostname === 'localhost') url.hostname = '127.0.0.1';
   } catch (err) {
     state.problem = 'Not a usable server address: ' + safe(SERVER_URL);
     render();
@@ -206,7 +217,7 @@ function connect() {
   }
   const client = url.protocol === 'https:' ? https : http;
   const headers = { Accept: 'text/event-stream' };
-  if (url.protocol === 'http:' && LOOPBACK_NAMES.indexOf(url.hostname) !== -1) {
+  if (url.protocol === 'http:' && url.hostname === '127.0.0.1') {
     const token = readRelayToken();
     if (token) headers.Authorization = 'Bearer ' + token;
   }
