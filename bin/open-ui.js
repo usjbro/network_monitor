@@ -96,9 +96,15 @@ async function openUi({
 }
 
 if (require.main === module) {
-  openUi().then((code) => {
-    process.exitCode = code;
-  });
+  openUi().then(
+    (code) => {
+      process.exitCode = code;
+    },
+    () => {
+      process.stderr.write('open-ui: unexpected failure.\n');
+      process.exitCode = 1;
+    },
+  );
 }
 
 module.exports = { openUi, defaultOpener };

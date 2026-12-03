@@ -65,15 +65,22 @@ function readRelayToken(file = resolveRelayTokenPath()) {
  * "localhost" can resolve to ::1 first, where another user could listen on
  * the same port and collect the token.
  */
+/** `value` without trailing slashes; a loop, so no regex can backtrack. */
+function trimTrailingSlashes(value) {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === '/') end--;
+  return value.slice(0, end);
+}
+
 function relayTarget(relayUrl) {
   let url;
   try {
     url = new URL(relayUrl);
   } catch {
-    return { base: relayUrl.replace(/\/+$/, ''), mayCarryToken: false };
+    return { base: trimTrailingSlashes(relayUrl), mayCarryToken: false };
   }
   if (url.hostname === 'localhost') url.hostname = '127.0.0.1';
-  const base = url.toString().replace(/\/+$/, '');
+  const base = trimTrailingSlashes(url.toString());
   return { base, mayCarryToken: url.protocol === 'http:' && url.hostname === '127.0.0.1' };
 }
 
