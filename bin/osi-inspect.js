@@ -160,11 +160,14 @@ async function main() {
   const { base: relayUrl, mayCarryToken } = relayTarget(process.env.OSI_INSPECT_RELAY_URL || 'http://127.0.0.1:3000');
   // KAN-105: read once. Missing is normal (relay without RELAY_CALLER_AUTH);
   // a file that exists but fails the checks is worth a line.
-  const relayToken = mayCarryToken ? readRelayToken() : { ok: false, reason: 'missing' };
+  const relayToken = readRelayToken();
   if (!relayToken.ok && relayToken.reason === 'unsafe') {
     process.stderr.write(`osi-inspect: ignoring unsafe relay token file ${resolveRelayTokenPath()} (it must be 0600 in a 0700 directory you own).\n`);
   }
-  const token = relayToken.ok ? relayToken.token : null;
+  if (relayToken.ok && !mayCarryToken) {
+    process.stderr.write(`osi-inspect: not sending the relay token to ${relayUrl}; it only goes to http://127.0.0.1, the relay's own address.\n`);
+  }
+  const token = relayToken.ok && mayCarryToken ? relayToken.token : null;
 
   const keylog = keylogPath(dataDir);
   fs.writeFileSync(keylog, '', { mode: 0o600 }); // created 0600 before the child can ever write to it

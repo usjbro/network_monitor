@@ -308,3 +308,23 @@ describe('relay token', () => {
     expect(stderr).not.toContain('relay token');
   });
 });
+
+describe('relay token target (KAN-105)', () => {
+  it('says so when the relay URL is not 127.0.0.1, and sends no token', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'osi-inspect-target-'));
+    chmodSync(dir, 0o700);
+    writeFileSync(join(dir, 'relay-token'), 'c'.repeat(64) + '\n', { mode: 0o600 });
+    try {
+      const child = spawn('node', [join(__dirname, '..', 'osi-inspect.js'), 'node', '-e', 'process.exit(0)'], {
+        env: { ...process.env, OSI_INSPECT_RELAY_URL: 'http://[::1]:9', RELAY_TOKEN_FILE: join(dir, 'relay-token') },
+      });
+      let stderr = '';
+      child.stderr.on('data', (chunk) => (stderr += chunk));
+      await new Promise((resolve) => child.on('exit', resolve));
+      expect(stderr).toContain('not sending the relay token to http://[::1]:9');
+      expect(stderr).not.toContain('c'.repeat(64));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
