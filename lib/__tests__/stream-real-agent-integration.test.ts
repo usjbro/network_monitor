@@ -62,7 +62,8 @@ describe('/api/stream driven by a real AgentClient against a fake TCP agent', ()
 
   it('forwards an event that arrived over a real socket as a matching SSE data: line', async () => {
     server = auth.createServer((socket) => {
-      socket.write('{"type":"capture_stats","packetsReceived":1,"packetsDropped":0}\n');
+      // KAN-314: a state event reaches a tab only inside a complete tick.
+      socket.write('{"type":"tick_begin","tick":1,"interfaceEpoch":0,"agentTimeMs":0}\n{"type":"capture_stats","packetsReceived":1,"packetsDropped":0}\n{"type":"tick_end","tick":1}\n');
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = (server.address() as net.AddressInfo).port;

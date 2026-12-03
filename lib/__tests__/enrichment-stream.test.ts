@@ -77,7 +77,18 @@ describe('GET /api/stream forwards connection_enrichment from the real route', (
 });
 
 // KAN-314: connections arrive as connections_snapshot parts, not one
-// connection_update each. Background enrichment still queues every one.
+// connection_update each. Background enrichment still queues every one,
+// once the tab has been written the tick's tick_end.
+async function readThroughTickEnd(response: Response): Promise<void> {
+  const reader = response.body!.getReader();
+  let text = '';
+  while (!text.includes('"tick_end"')) {
+    const { value, done } = await reader.read();
+    if (done) throw new Error('stream ended before tick_end');
+    text += new TextDecoder().decode(value);
+  }
+  reader.releaseLock();
+}
 describe('background enrichment sees every connection in a snapshot part', () => {
   it('queues each { id, remoteAddr } of the part in one call', async () => {
     const agent = new FakeAgentClient();
@@ -95,9 +106,10 @@ describe('background enrichment sees every connection in a snapshot part', () =>
     });
     agent.emit('event', { type: 'connections_snapshot', tick: 1, part: 2, parts: 2, connections: [{ id: 'b', remoteAddr: '1.1.1.1' }] });
     // A cached result is emitted at once; before tick_end the page has no
-    // row to put it on, so nothing is queued until the tick is complete.
-    expect(calls).toEqual([]);
+    // row to put it on, so nothing is queued until the tab has the tick.
     agent.emit('event', { type: 'tick_end', tick: 1 });
+    expect(calls).toEqual([]);
+    await readThroughTickEnd(response);
     expect(calls).toEqual([[{ id: 'a', remoteAddr: '93.184.216.34' }, { id: 'b', remoteAddr: '1.1.1.1' }]]);
     await response.body!.cancel();
   });
@@ -114,6 +126,7 @@ describe('background enrichment sees every connection in a snapshot part', () =>
     agent.emit('event', { type: 'tick_begin', tick: 2, interfaceEpoch: 0, agentTimeMs: 0 });
     agent.emit('event', { type: 'connections_snapshot', tick: 2, part: 1, parts: 1, connections: [{ id: 'b', remoteAddr: '1.1.1.1' }] });
     agent.emit('event', { type: 'tick_end', tick: 2 });
+    await readThroughTickEnd(response);
     expect(calls).toEqual([[{ id: 'b', remoteAddr: '1.1.1.1' }]]);
     await response.body!.cancel();
   });
@@ -127,6 +140,7 @@ describe('background enrichment sees every connection in a snapshot part', () =>
     agent.emit('event', { type: 'tick_begin', tick: 1, interfaceEpoch: 0, agentTimeMs: 0 });
     agent.emit('event', { type: 'connections_snapshot', tick: 1, part: 1, parts: 1, connections: [{ id: 'a', remoteAddr: '93.184.216.34' }] });
     agent.emit('event', { type: 'tick_end', tick: 1 });
+    await readThroughTickEnd(response);
     expect(called).toBe(false);
     await response.body!.cancel();
   });

@@ -11,6 +11,7 @@ Jira is the source of truth for status. If this file and Jira disagree, Jira win
 - **Codex.** Don't wait for Codex coordination (James, 2026-11-30). Issues whose description routes them to Codex are worked by Claude Code while Codex is unavailable.
 - **Slack.** Don't post (James, 2026-11-30). Report in chat instead.
 - **Push early.** Commit and push the branch as soon as a step is verified, so no work sits only in a local worktree. Push at once on any usage-limit warning, or when about 5% of the 5-hour or weekly window is left (James, 2026-11-30). A new session resumes from the pushed branch and this file.
+- **Handoff.** Each time a Jira issue is completed and its PR is merged, write a handoff that a new chat can start from (James, 2026-12-02). See step 9 below.
 - **Review loop.** After opening a PR, run `/code-review` and `/security-review`, then fix every review comment, Snyk finding, SonarCloud issue (gate and open issues on the PR) and CI failure before reporting the PR ready. Check SonarCloud with `curl "https://sonarcloud.io/api/issues/search?componentKeys=usjbro_network_monitor&pullRequest=<N>&issueStatuses=OPEN,CONFIRMED"` and CodeQL with `gh api "repos/usjbro/network_monitor/code-scanning/alerts?ref=refs/pull/<N>/head&state=open"`.
 
 ## Per-issue cycle
@@ -22,7 +23,15 @@ Jira is the source of truth for status. If this file and Jira disagree, Jira win
 5. Commit, push, open the PR (body ends with the Claude Code footer). Comment the PR link on the issue; move it to In Review.
 6. Review loop (above) until CI, SonarCloud, Snyk and CodeQL are clean and every review comment is answered.
 7. Tell James the PR is ready, with evidence.
-8. After James merges: check main CI on the merge commit, comment and move the issue to Done, `complete-task.sh <slug> done`, remove the worktree and branch, **update this file**, start the next issue.
+8. After James merges: check main CI on the merge commit, comment and move the issue to Done, `complete-task.sh <slug> done`, remove the worktree and branch, **update this file**.
+9. **Write the handoff**, then start the next issue. Add it at the top of `.ai/HANDOFF.md` (newest first) as the first commit on the next issue's branch, and push it at once. If no issue is next, open a docs-only PR with it. A new chat reads it, then this file, then the branch. Keep it short, and only verified facts:
+   - **Heading:** `# <KAN-key> done — <date>`.
+   - **Shipped:** the PR(s) and merge commit(s), and what changed in a line or two.
+   - **Checks:** what was run, with results, and what wasn't run and why.
+   - **Left open:** follow-ups, filed or not; questions waiting on James; known failures (such as the 5 macOS `follow-replay-audit` tests).
+   - **Next:** the next issue in the queue, its worktree and branch if started, and the first command to run.
+
+   For an issue delivered in several PRs, write one at each merge as well, naming the PR that comes next.
 
 ## Queue
 
@@ -57,9 +66,9 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 |---|---|---|---|
 | 13 | KAN-283 dashboard KPI cards ~8.4× too high | ✅ #379 | Header bar had the same bug; fixed in the same PR. Total removed (no measured producer). |
 | 14 | KAN-313 cap process-name length | ✅ #380 | 32 bytes; worst-case rollup line 3,896,501 B with 32 control bytes. |
-| 15 | KAN-314 agent event queue drops on busy links | 🔄 PR 2 | Spec approved by James in chat (2026-12-02, all six decisions), merged #381. Plan merged #383; James approved its two spec departures (capture_config stream-only, two ticks per tab). PR 1 (agent delivery) merged #384 (`55e1eac`). PR 2 (connections_snapshot, plan Tasks 5-7) open; then relay bounds, UI and docs. |
+| 15 | KAN-314 agent event queue drops on busy links | 🔄 PR 3 | Spec approved by James in chat (2026-12-02, all six decisions), merged #381. Plan merged #383; James approved its two spec departures (capture_config stream-only, two ticks per tab). PR 1 (agent delivery) merged #384 (`55e1eac`). PR 2 (connections_snapshot, Tasks 5-7) merged #385 (`0ea86ef`). PR 3 (per-tab relay delivery, Task 8) open; then PR 4, UI and docs (Tasks 9-10). |
 | — | KAN-359 flaky follow-stream-route overload test | ✅ #382 | Filed at James's request (2026-12-02) after it failed #381's CI. Test-only; merged `822210e`. |
-| — | KAN-360 flaky query-log-stall unheld-clear test | 🔄 PR | Filed at James's request (2026-12-02) after it failed #384's CI. Test-only: the unheld clear's timeout goes from 50 ms to 5 s. |
+| — | KAN-360 flaky query-log-stall unheld-clear test | ✅ #386 | Filed at James's request (2026-12-02) after it failed #384's CI. Test-only: the unheld clear's timeout goes from 50 ms to 5 s. |
 
 ### Needs James first (not in the queue until decided)
 

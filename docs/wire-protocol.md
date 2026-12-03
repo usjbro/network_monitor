@@ -48,6 +48,8 @@ Two consequences for a client:
 
 The browser does both with `lib/tick-assembler.ts`, which hands a stream event back at once and a tick only when it is complete; `app/page.tsx` then applies the whole tick in one React batch.
 
+**The relay delivers the same two classes per browser tab** (`lib/tab-delivery.ts`, wired in `lib/stream-response.ts`). Each tab assembles ticks with its own `TickAssembler`, so a tick without its `tick_end` never reaches it, and writes to its SSE stream only while the stream has room (`desiredSize > 0`). A tab that falls behind holds at most the newest complete tick it hasn't started, the tick it is sending, and 1,024 stream events. A tick it has started is always finished; every held tick a newer one replaces is skipped, and every stream event over 1,024 is dropped, oldest first, except `connection_status`, which is never dropped, and `capture_config` and `io_series_status`, of which the newest of each is kept and never dropped (the relay replays them only when a tab opens). Stream events go out first, at most 64 between two tick events. When the relay loses the agent, each tab drops its held tick and its half-assembled one. Its `connection_status` waits for a tick already being sent, and no new tick starts while a `connection_status` is queued, so a tab never sees the new agent connection's tick before it learns the old one dropped. A `connection_enrichment` or `connection_closed` waits for the ticks the tab holds or is assembling when it arrives. A cached result is emitted as soon as the fastest tab is sent a tick, and a slower tab must not get it before the row. A close must not overtake two ticks built before it: the page expects at most one (`lib/closed-tombstones.ts`).
+
 **On connect** the agent writes `io_series_status`, then `capture_config`, before anything else. After any queue drop it writes `capture_config` again, in case the drop lost a change.
 
 ### `tick_begin` / `tick_end` (KAN-314)
@@ -70,6 +72,8 @@ A tick is complete only when its `tick_end` arrives. A client should discard a t
 ```
 
 This client's own losses, written only to it. Counts are cumulative since `sinceMs`, the wall-clock start of its connection (ms since the Unix epoch). Sent at most once a second, and only when a count changed. `streamEventsDropped` for this client is also added to the all-clients `relayLaggedEvents` in `capture_stats`.
+
+The agent's client is the relay, so the relay never forwards the agent's `delivery_status` as is. Each browser tab gets its own, with the same fields: the tab's own skips and drops in the relay, plus the agent's increase since the tab opened (the relay keeps the agent's latest one as the starting point for a new tab). When the relay reconnects to the agent, whose counts restart at 0, the tab carries the old connection's increase forward, so its counts never go down. `sinceMs` is when the tab opened. The relay sends one when either count has changed and the tab has room, at most once a second. The starting point is only as fresh as the agent's last `delivery_status`, which it sends at most once a second, so a new tab can count agent losses from up to a second before it opened.
 
 ### `connections_snapshot` (KAN-314)
 

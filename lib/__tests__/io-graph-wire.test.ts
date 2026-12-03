@@ -253,8 +253,8 @@ describe('relay replays the cached io_series_status to a new subscriber', () => 
       agent.captureConfig = cached && configExample;
       const reader = subscribe(agent);
       expect((await readEvents(reader, 1))[0]).toEqual({ type: 'connection_status', connected });
-      agent.emit('event', { type: 'capture_stats', stats: {} });
-      expect((await readEvents(reader, 1))[0].type).toBe('capture_stats');
+      agent.emit('event', { type: 'finding', id: 'f1' });
+      expect((await readEvents(reader, 1))[0].type).toBe('finding');
       await reader.cancel();
     }
   });
