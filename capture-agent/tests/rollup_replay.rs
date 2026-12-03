@@ -7,6 +7,7 @@ mod agent_auth;
 mod replay_agent;
 use replay_agent::{classic_pcap, run_until_replayed, write_temp, Agent, AGENT_LOCK};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::io::{BufRead, Error, ErrorKind, Read};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
@@ -114,7 +115,9 @@ fn read_agent_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Re
 }
 
 /// Yields each chunk, then times out once, like a socket with a read timeout.
-struct Stuttering(std::collections::VecDeque<Vec<u8>>, bool, usize);
+/// Each chunk is a `VecDeque` so a 1-byte read takes O(1), not a shift of
+/// the rest of a multi-MiB chunk (KAN-361).
+struct Stuttering(VecDeque<VecDeque<u8>>, bool, usize);
 impl Read for Stuttering {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         if std::mem::take(&mut self.1) {
@@ -124,8 +127,9 @@ impl Read for Stuttering {
             return Ok(0);
         };
         let n = chunk.len().min(out.len());
-        out[..n].copy_from_slice(&chunk[..n]);
-        chunk.drain(..n);
+        for (to, from) in out.iter_mut().zip(chunk.drain(..n)) {
+            *to = from;
+        }
         self.2 += n;
         if chunk.is_empty() {
             self.0.pop_front();
@@ -138,7 +142,11 @@ impl Read for Stuttering {
 fn stuttering(chunks: &[&[u8]]) -> std::io::BufReader<Stuttering> {
     std::io::BufReader::with_capacity(
         1,
-        Stuttering(chunks.iter().map(|c| c.to_vec()).collect(), false, 0),
+        Stuttering(
+            chunks.iter().map(|c| c.iter().copied().collect()).collect(),
+            false,
+            0,
+        ),
     )
 }
 
