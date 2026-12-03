@@ -204,10 +204,10 @@ interface EndpointsViewProps {
   onRequestLookup?: (host: string) => void;
   lookingUpIds?: Set<string>;
   unavailableIds?: Set<string>;
-  // KAN-314: seconds since this tab's last complete tick once it is stale
+  // KAN-314: when this tab's last complete tick arrived once it is stale
   // (null while live), and true from an interface switch until a tick from
   // the new interface arrives.
-  staleSeconds?: number | null;
+  staleSince?: number | null;
   loading?: boolean;
 }
 
@@ -219,7 +219,7 @@ export const EndpointsView: React.FC<EndpointsViewProps> = ({
   onRequestLookup,
   lookingUpIds,
   unavailableIds,
-  staleSeconds,
+  staleSince,
   loading,
 }) => {
   const [mode, setMode] = useState<'endpoints' | 'conversations'>('endpoints');
@@ -310,7 +310,7 @@ export const EndpointsView: React.FC<EndpointsViewProps> = ({
 
   return (
     <div className="space-y-3 font-mono text-xs p-3">
-      <StaleMarker seconds={staleSeconds} />
+      <StaleMarker since={staleSince} />
       <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950 p-2.5 rounded border border-slate-800">
         <div className="flex items-center space-x-1">
           <Users className="h-3.5 w-3.5 opacity-50 mr-1" />
@@ -373,7 +373,7 @@ export const EndpointsView: React.FC<EndpointsViewProps> = ({
         </div>
       )}
 
-      <div className={`rounded border ${theme.border} ${theme.cardBg} overflow-x-auto ${staleClass(staleSeconds)}`}>
+      <div className={`rounded border ${theme.border} ${theme.cardBg} overflow-x-auto ${staleClass(staleSince)}`}>
         <table className="w-full text-left border-collapse min-w-[820px]">
           <thead>
             <tr className="bg-slate-950/80 text-slate-400 border-b border-slate-800 text-[10px] uppercase">

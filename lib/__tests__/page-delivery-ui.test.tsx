@@ -47,6 +47,16 @@ describe('the stale marker', () => {
     expect(screen.queryByText(/not updating/)).not.toBeInTheDocument();
   });
 
+  it('fades the Dashboard too while it is stale', () => {
+    render(<TerminalApp />);
+    emitTick(1, [row(1)]);
+    expect(screen.getByTestId('dashboard-body')).not.toHaveClass('opacity-50');
+    advance(5_001);
+    expect(screen.getByTestId('dashboard-body')).toHaveClass('opacity-50');
+    advance(2_000);
+    expect(screen.getByText(/last update 7 s ago/)).toBeInTheDocument();
+  });
+
   it('does not show for a tab that gets a complete tick every 4 s, skipping some', () => {
     render(<TerminalApp />);
     for (const t of [1, 5, 9, 13]) {
@@ -76,6 +86,18 @@ describe('an interface switch', () => {
     tab('tab-connections');
     expect(screen.getByText('proc-3')).toBeInTheDocument();
   });
+
+  // interface_changed is a stream event: it can arrive after a tick from
+  // the new interface has already been applied.
+  it('keeps the new interface rows when its interface_changed arrives after them', () => {
+    render(<TerminalApp />);
+    tab('tab-connections');
+    emitTick(1, [row(1)]);
+    emitTick(2, [row(2)], { interfaceEpoch: 1 });
+    emit({ type: 'interface_changed', interface: { name: 'en1', ipAddress: '10.0.0.5' }, interfaceEpoch: 1 });
+    expect(screen.getByText('proc-2')).toBeInTheDocument();
+    expect(screen.queryByText(/loading the new interface/i)).not.toBeInTheDocument();
+  });
 });
 
 describe('the delivery banner', () => {
@@ -93,6 +115,23 @@ describe('the delivery banner', () => {
     // An unchanged status is not new loss.
     emit({ type: 'delivery_status', stateTicksSkipped: 3, streamEventsDropped: 40, sinceMs: 1 });
     expect(screen.queryByText(/updates skipped|packets\/findings dropped/)).not.toBeInTheDocument();
+  });
+
+  it('counts only the loss since the banner last cleared', () => {
+    render(<TerminalApp />);
+    emit({ type: 'delivery_status', stateTicksSkipped: 300, streamEventsDropped: 0, sinceMs: 1 });
+    advance(10_000);
+    emit({ type: 'delivery_status', stateTicksSkipped: 301, streamEventsDropped: 0, sinceMs: 1 });
+    expect(screen.getByText(/this tab fell behind — 1 updates skipped/)).toBeInTheDocument();
+  });
+
+  // A reconnected stream is a new tab in the relay, counting from 0 again.
+  it('shows new loss after the stream reconnects with lower counts', () => {
+    render(<TerminalApp />);
+    emit({ type: 'delivery_status', stateTicksSkipped: 50, streamEventsDropped: 0, sinceMs: 1 });
+    advance(10_000);
+    emit({ type: 'delivery_status', stateTicksSkipped: 2, streamEventsDropped: 0, sinceMs: 2 });
+    expect(screen.getByText(/this tab fell behind — 2 updates skipped/)).toBeInTheDocument();
   });
 });
 

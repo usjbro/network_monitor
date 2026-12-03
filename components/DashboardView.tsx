@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { OSILayerInfo, SystemStats, ThemeConfig, OSILayerNumber } from '@/lib/types';
 import { formatMbps, formatSpeed } from '@/lib/osi-engine';
-import { StaleMarker } from './StaleMarker';
+import { StaleMarker, staleClass } from './StaleMarker';
 
 interface DashboardViewProps {
   layers: OSILayerInfo[];
@@ -26,8 +26,8 @@ interface DashboardViewProps {
   // KAN-314: null is a tick this tab skipped, drawn as an empty slot.
   historyRx: (number | null)[];
   historyTx: (number | null)[];
-  // KAN-314: seconds since this tab's last complete tick once it is stale.
-  staleSeconds?: number | null;
+  // KAN-314: when this tab's last complete tick arrived once it is stale.
+  staleSince?: number | null;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -37,7 +37,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onSelectLayer,
   historyRx,
   historyTx,
-  staleSeconds,
+  staleSince,
 }) => {
   const maxRxTx = Math.max(...historyRx.map((v) => v ?? 0), ...historyTx.map((v) => v ?? 0), 1);
 
@@ -64,7 +64,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-4 font-mono text-xs p-3">
-      <StaleMarker seconds={staleSeconds} />
+      <StaleMarker since={staleSince} />
+      <div data-testid="dashboard-body" className={`space-y-4 ${staleClass(staleSince)}`}>
       {/* Top Banner KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {/* RX Card */}
@@ -294,6 +295,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             );
           })}
         </div>
+      </div>
       </div>
     </div>
   );

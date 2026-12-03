@@ -206,7 +206,8 @@ export default function TerminalApp() {
   // KAN-314: when this tab last got a complete tick (browser clock), and
   // how long ago that was once it is over STALE_AFTER_MS; null while live.
   const [lastCompleteTickAt, setLastCompleteTickAt] = useState<number | null>(null);
-  const [staleSeconds, setStaleSeconds] = useState<number | null>(null);
+  const [stale, setStale] = useState(false);
+  const staleSince = stale ? lastCompleteTickAt : null;
   // After interface_changed, until a tick from the new interface arrives.
   const [interfaceLoading, setInterfaceLoading] = useState(false);
   // This tab's own losses (delivery_status), shown while they keep rising.
@@ -236,19 +237,12 @@ export default function TerminalApp() {
   // and are the single writer of these refs, kept in sync below.
   const packetBufferLimitRef = useRef(packetBufferLimit);
   // KAN-314: no complete tick for over STALE_AFTER_MS marks the tables
-  // stale; the seconds shown then count up once a second.
+  // stale; StaleMarker counts the seconds itself, so the page re-renders
+  // once when it goes stale, not every second.
   useEffect(() => {
     if (lastCompleteTickAt === null) return;
-    let interval: ReturnType<typeof setInterval> | undefined;
-    const update = () => setStaleSeconds(Math.floor((Date.now() - lastCompleteTickAt) / 1000));
-    const timeout = setTimeout(() => {
-      update();
-      interval = setInterval(update, 1_000);
-    }, STALE_AFTER_MS + 1);
-    return () => {
-      clearTimeout(timeout);
-      clearInterval(interval);
-    };
+    const timeout = setTimeout(() => setStale(true), STALE_AFTER_MS + 1);
+    return () => clearTimeout(timeout);
   }, [lastCompleteTickAt]);
   // KAN-314: closed flows an older tick must not bring back, and the
   // highest interface epoch seen. Both restart with the agent connection.
@@ -388,6 +382,10 @@ export default function TerminalApp() {
     // Ticks this tab skipped before the one being applied (applyTick).
     let ticksSkipped = 0;
     let lastDeliveryLoss: DeliveryLoss | null = null;
+    // The counts when the banner last cleared; it shows the loss since.
+    let deliveryLossBase: DeliveryLoss = { stateTicksSkipped: 0, streamEventsDropped: 0, sinceMs: 0 };
+    // The interfaceEpoch of the last tick applied; null after a reconnect.
+    let lastAppliedEpoch: number | null = null;
     let deliveryLossTimer: ReturnType<typeof setTimeout> | undefined;
     const applyEvent = (data: ReturnType<typeof JSON.parse>) => {
       if (data.type === 'connection_update' && !warnedOldAgent) {
@@ -395,15 +393,30 @@ export default function TerminalApp() {
         console.error('capture-agent: this agent sends connection_update, which this UI no longer reads; rebuild capture-agent from this checkout');
       }
       if (data.type === 'delivery_status') {
-        // Shown only while a count keeps rising; it clears BANNER_CLEAR_MS
-        // after the last increase.
+        // Shown only while a count keeps rising; it clears
+        // DELIVERY_BANNER_CLEAR_MS after the last increase, and names the
+        // loss since it last cleared. A new sinceMs is a new connection
+        // (the EventSource reconnected), whose counts start at 0 again.
         const next = mapDeliveryStatusEvent(data);
-        const previous = lastDeliveryLoss;
+        const zero = { stateTicksSkipped: 0, streamEventsDropped: 0, sinceMs: next.sinceMs };
+        if (lastDeliveryLoss?.sinceMs !== next.sinceMs) {
+          lastDeliveryLoss = zero;
+          deliveryLossBase = zero;
+        }
+        const rose = next.stateTicksSkipped > lastDeliveryLoss.stateTicksSkipped || next.streamEventsDropped > lastDeliveryLoss.streamEventsDropped;
         lastDeliveryLoss = next;
-        if (next.stateTicksSkipped > (previous?.stateTicksSkipped ?? 0) || next.streamEventsDropped > (previous?.streamEventsDropped ?? 0)) {
-          setDeliveryLoss(next);
+        if (rose) {
+          const base = deliveryLossBase;
+          setDeliveryLoss({
+            stateTicksSkipped: next.stateTicksSkipped - base.stateTicksSkipped,
+            streamEventsDropped: next.streamEventsDropped - base.streamEventsDropped,
+            sinceMs: next.sinceMs,
+          });
           clearTimeout(deliveryLossTimer);
-          deliveryLossTimer = setTimeout(() => setDeliveryLoss(null), DELIVERY_BANNER_CLEAR_MS);
+          deliveryLossTimer = setTimeout(() => {
+            deliveryLossBase = lastDeliveryLoss ?? zero;
+            setDeliveryLoss(null);
+          }, DELIVERY_BANNER_CLEAR_MS);
         }
       }
       if (data.type === 'connection_closed') {
@@ -501,6 +514,10 @@ export default function TerminalApp() {
         setFollowConnection(null);
         // KAN-314: the old interface's rows go now; Connections and Hosts
         // show loading until a tick from the new interface (applyTick).
+        const switchedTo = mapInterfaceChangedEpoch(data);
+        // A tick from this interface was already applied: the event came
+        // late (it is a stream event), and those rows are the new ones.
+        if (switchedTo > 0 && lastAppliedEpoch !== null && lastAppliedEpoch >= switchedTo) return;
         lastTick.current = null;
         setInterfaceLoading(true);
         setConnections([]);
@@ -617,8 +634,9 @@ export default function TerminalApp() {
       }
       ticksSkipped = lastTick.current !== null && tick.tick > lastTick.current + 1 ? tick.tick - lastTick.current - 1 : 0;
       lastTick.current = tick.tick;
+      lastAppliedEpoch = tick.interfaceEpoch;
       setLastCompleteTickAt(Date.now());
-      setStaleSeconds(null);
+      setStale(false);
       setInterfaceLoading(false);
       // One malformed event costs only itself, as it did before ticks.
       for (const event of events) {
@@ -654,6 +672,7 @@ export default function TerminalApp() {
             closedTombstones.current.clear();
             interfaceEpoch.current = 0;
             lastTick.current = null;
+            lastAppliedEpoch = null;
           }
           return;
         }
@@ -1469,7 +1488,7 @@ export default function TerminalApp() {
               }}
               historyRx={historyRx}
               historyTx={historyTx}
-              staleSeconds={staleSeconds}
+              staleSince={staleSince}
             />
           )}
 
@@ -1489,7 +1508,7 @@ export default function TerminalApp() {
           {activeTab === 'connections' && (
             <ConnectionsView
               connections={connections}
-              staleSeconds={staleSeconds}
+              staleSince={staleSince}
               loading={interfaceLoading}
               theme={themeConfig}
               enrichmentMode={enrichmentMode}
@@ -1540,7 +1559,7 @@ export default function TerminalApp() {
           {activeTab === 'hosts' && (
             <EndpointsView
               endpoints={endpoints}
-              staleSeconds={staleSeconds}
+              staleSince={staleSince}
               loading={interfaceLoading}
               conversations={conversations}
               theme={themeConfig}
