@@ -18,10 +18,10 @@
 - Codes: valid for 60 seconds, single use, at most 4 outstanding (a fifth evicts the oldest). The exchange body is at most 256 bytes.
 - Credential comparison uses `crypto.timingSafeEqual` on equal-length buffers, after a length check.
 - No token, code or secret ever reaches `console.*`, an error message, a response body (except the exchange response that carries the session token, and the bootstrap response that carries a code), a URL query string, or a test snapshot.
-- No new npm dependencies (ask-first rule). `next.config.ts` and the `--webpack` flags stay unchanged. No `capture-agent/` or wire changes. No bind changes.
+- No new npm dependencies (ask-first rule). `next.config.ts` and the `--webpack` flags stay unchanged. No wire changes. The only `capture-agent/` change is Task 7 (spec D9). No bind changes.
 - Task 5 edits `deploy/Caddyfile`. Ask James in chat before that edit, even though the spec approves it in principle.
 - Every task ends with `npx vitest run && ./node_modules/.bin/tsc --noEmit && npm run lint` passing.
-- Each task is its own PR: gate, worktree and PR per task, with James merging. Tasks 3 and 5 depend only on Tasks 1–2.
+- Each task is its own PR: gate, worktree and PR per task, with James merging. Tasks 3 and 5 depend only on Tasks 1–2. Task 7 depends on nothing and must merge before Task 6.
 - Until Task 5 merges, the flag works on loopback only. Guard rule 2 rejects every request carrying `X-Mtls-Verified` when no proxy secret is set, and today's Caddyfile sends that header on every proxied request. So LAN and the macOS app get 401. The `docs/feature-flags.md` row Task 2 adds says so.
 
 ## Review Focus
@@ -212,11 +212,33 @@ Spec correction, to record in the PR: the spec's route table lists `/api/follow-
 - [ ] **Step 5: Run** `deploy/test-mtls-rejection.sh`. All six pass. Build `macos-app` with `CODE_SIGNING_ALLOWED=NO` and load the feed through Caddy with the flag on, or record why that couldn't run.
 - [ ] **Step 6: Commit:** `Caddy proves itself to the relay with a proxy secret (KAN-105)`.
 
+### Task 7: Agent leaves relay traffic out of live capture (spec D9)
+
+**Files:**
+- Modify: `capture-agent/src/follow_config.rs`, `capture-agent/src/main.rs` (the `follow_ports` block near the "Follow Stream is a startup opt-in" comment, and the `exclude_live_control_capture(&parsed, mode == "live", follow_ports)` call)
+- Test: `capture-agent/src/follow_config.rs` tests, `capture-agent/src/main.rs` tests, `capture-agent/tests/follow_loopback.rs`
+
+**Interfaces:**
+- Produces: `pub fn resolve_excluded_ports(follow_stream: Option<&str>, relay_caller_auth: Option<&str>, relay_port: Option<&str>, front_door_port: Option<&str>) -> Result<Option<FollowPorts>, PortError>`. It returns `Some` when Follow Stream is enabled (`follow_enabled`) or `relay_caller_auth == Some("1")`, and parses the ports exactly as `resolve_follow_ports` does. `main.rs` keeps `follow_ports` (from `resolve_follow_ports`) for the Follow store and its `relay_port`, and passes a new `excluded_ports` to `exclude_live_control_capture`. The startup line becomes `capture-agent: live capture excludes relay port {} and front door port {}`, printed whenever `excluded_ports` is `Some`.
+
+- [ ] **Step 1: Write failing tests.**
+  - `follow_config.rs`:
+    - `(None, Some("1"), None, None)` gives `Some(DEFAULTS)`;
+    - `(None, None, None, None)` and `(None, Some("true"), None, None)` give `None`;
+    - `(None, Some("1"), Some("x"), None)` gives the `RELAY_PORT` error.
+  - `main.rs`: `with_relay_caller_auth_on_relay_frames_are_excluded`. A port-3000 frame carrying `Authorization: Bearer <64 a's>` is excluded in live mode with the resolved ports, and kept in replay. `with_follow_stream_off_a_loopback_app_on_the_default_relay_port_is_kept` stays as it is.
+  - `follow_loopback.rs`: add an `#[ignore]`d `relay_auth_traffic_is_not_recorded`. The agent runs with `RELAY_CALLER_AUTH=1` and no `FOLLOW_STREAM`. The test listens on its own loopback port, given to the agent as `RELAY_PORT`. It starts a capture file, sends an HTTP request carrying a sentinel bearer to that port, and sends the same request to a second, unexcluded port as the positive control. It then stops the file and asserts, using the existing `pcapng::Reader` helpers, that the sentinel appears only on the control port.
+- [ ] **Step 2: Run** `(cd capture-agent && cargo test --locked follow_config relay_caller_auth)` and expect failures.
+- [ ] **Step 3: Implement** the code with the signature above.
+- [ ] **Step 4: Run the Rust checks** from `CLAUDE.md` §4 (`cargo fmt --check`, the fuzz `fmt --check`, `cargo test --locked`, and `clippy` with `-D warnings`). Then run the ignored test for real, as `capture-agent/tests/follow_loopback.rs`'s existing test is run (`CONTRIBUTING.md` "Follow Stream acceptance": on macOS with pcap access, on Linux with `CAP_NET_RAW`). Break it on purpose by passing `follow_ports` instead of `excluded_ports`: the test must fail on the sentinel. Then revert. Record it as skipped in the PR if it can't run.
+- [ ] **Step 5: Update docs.** Add to `docs/feature-flags.md`'s `RELAY_CALLER_AUTH` row that the agent reads it too. Add to the `docs/security.md` loopback-exclusion paragraph (the one beginning "Live capture omits TCP traffic between loopback peers…") that the relay and front-door ports are also omitted when `RELAY_CALLER_AUTH=1`.
+- [ ] **Step 6: Commit:** `Agent leaves relay traffic out of live capture under RELAY_CALLER_AUTH (KAN-105)`.
+
 ### Task 6: Flag-on browser suite, security docs, close-out
 
 **Files:**
 - Create: `playwright.relay-auth.config.ts`, modelled on `playwright.follow-real.config.ts`, with `testMatch: 'relay-auth.spec.ts'`. Its env sets `RELAY_CALLER_AUTH: '1'` and a temp 0700-parent `RELAY_TOKEN_FILE`, with `AGENT_TOKEN_FILE` set as in `playwright.config.ts`. Also create `e2e/relay-auth.spec.ts`, and add `relay-auth.spec.ts` to `playwright.config.ts`'s `testIgnore`.
-- Modify: `.github/workflows/ci.yml` (run the new config in the e2e job, next to the follow-real one), `docs/security.md`, `docs/feature-flags.md` (status: shipped, off by default), `CONTRIBUTING.md` (the new e2e command), `.ai/` state files
+- Modify: `.github/workflows/ci.yml` (run the new config in the e2e job, next to the follow-real one; the agent it starts gets `RELAY_CALLER_AUTH=1` too), `docs/security.md`, `docs/feature-flags.md` (status: shipped, off by default), `CONTRIBUTING.md` (the new e2e command), `.ai/` state files
 
 - [ ] **Step 1: Write `e2e/relay-auth.spec.ts`:**
   - (a) read the token file, `POST /api/session/bootstrap`, `page.goto('/#auth=' + code)`: the fragment is gone, the connection status renders, and a pause control succeeds;

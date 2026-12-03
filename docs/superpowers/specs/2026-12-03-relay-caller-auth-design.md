@@ -108,6 +108,16 @@ The `401` response carries no feed data, the control isn't forwarded, no agent c
 
 Fixed state only: one relay token, one browser session token, one proxy secret, at most 4 outstanding codes with 60-second expiry, and a 256-byte limit on the exchange body. No per-session or per-client growth.
 
+### D9. The agent leaves relay traffic out of live capture when the flag is on
+
+Added 2026-12-03 after Codex's review of the plan PR (#390); James chose this option in chat ("a").
+
+With the flag on, relay traffic on loopback carries the relay token, the browser session token, the exchange and Caddy's proxy secret in plaintext HTTP. Today the agent drops relay-port traffic from live capture only when `FOLLOW_STREAM=1` (`capture-agent/src/follow_config.rs` `resolve_follow_ports`, used by `exclude_live_control_capture` in `main.rs`). So with Follow Stream off, a loopback capture shows these credentials in the live view and keeps them in capture files.
+
+The agent therefore also reads `RELAY_CALLER_AUTH`. When it is exactly `1`, live capture drops the relay port and the front-door port, using the same exclusion Follow Stream already uses and the same `RELAY_PORT`/`FRONT_DOOR_PORT` settings. That exclusion is unchanged, conservative loopback cases included. The Follow Stream store and its relay-port check stay tied to `FOLLOW_STREAM` alone. Replay is unaffected. The operator sets `RELAY_CALLER_AUTH=1` for both the relay and the agent, and the docs say so. Without it in the agent's environment, nothing tells the agent to drop that traffic.
+
+The cost: with the flag on, every application's loopback traffic on those two ports is missing from captures, as it already is with Follow Stream on. No wire change.
+
 ### D8. Behind a flag, off by default
 
 `RELAY_CALLER_AUTH=1` turns all of this on. Like `FOLLOW_STREAM`, only exactly `1` counts. Registered in `docs/feature-flags.md` as off by default (Standing Rule 6). With the flag off, behaviour is unchanged, and no token file or proxy secret is read or written. **It must be on before any LAN enablement of Follow Stream** (Follow Stream spec D6, and James's recorded decision). Turning it on by default is a separate later item, after the flag has been run for a while.
@@ -118,7 +128,7 @@ New names for `.env.example`: `RELAY_CALLER_AUTH`, `RELAY_TOKEN_FILE`, `RELAY_PR
 
 - Per-user identities, roles or permissions (Standing Rule 8's policy files). Every authenticated caller still has full access.
 - Isolating processes that run as the operator's own UID.
-- Changing the agent wire protocol or the agent token. Nothing in `capture-agent/` changes.
+- Changing the agent wire protocol or the agent token. The only `capture-agent/` change is D9's capture exclusion.
 - Making the relay-wide enrichment toggle per viewer.
 - TLS on internal loopback hops.
 
