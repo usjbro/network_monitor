@@ -39,8 +39,8 @@ function createRelayAuth(): RelayAuth {
   let tokenPath: string;
   try {
     tokenPath = resolveRelayTokenPath();
-  } catch {
-    return failed('RELAY_TOKEN_FILE must be an absolute path');
+  } catch (err) {
+    return failed((err as Error).message);
   }
   const relayToken = randomToken();
   try {
@@ -52,14 +52,18 @@ function createRelayAuth(): RelayAuth {
   let secretPath: string;
   try {
     secretPath = resolveProxySecretPath();
-  } catch {
-    return failed('RELAY_PROXY_SECRET_FILE must be an absolute path');
+  } catch (err) {
+    return failed((err as Error).message);
   }
   let proxySecret: string | null;
   try {
     proxySecret = readProxySecret(secretPath);
   } catch {
     return failed(`unsafe or unreadable proxy secret file ${secretPath}`);
+  }
+  if (proxySecret === null) {
+    // Not an error on a loopback-only setup, but it explains 401s on the LAN path.
+    console.warn(`[relay-auth] no proxy secret file at ${secretPath}; requests through Caddy will get 401`);
   }
 
   return { status: 'ready', relayToken, sessionToken: randomToken(), proxySecret, codes: new OneTimeCodes() };

@@ -14,26 +14,30 @@ function invalid(): Error {
   return new Error('unsafe or unavailable relay credential');
 }
 
-function resolveUnderHome(value: string | undefined, name: string): string {
-  const resolved = value ?? (process.env.HOME ? path.join(process.env.HOME, '.network-monitor', name) : '');
-  if (!path.isAbsolute(resolved)) throw invalid();
+function resolveUnderHome(value: string | undefined, variable: string, name: string): string {
+  if (value === undefined && !process.env.HOME) throw new Error(`${variable} is unset and HOME is unavailable`);
+  const resolved = value ?? path.join(process.env.HOME!, '.network-monitor', name);
+  if (!path.isAbsolute(resolved)) throw new Error(`${variable} must be an absolute path`);
   return resolved;
 }
 
 export function resolveRelayTokenPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
-  return resolveUnderHome(env.RELAY_TOKEN_FILE, 'relay-token');
+  return resolveUnderHome(env.RELAY_TOKEN_FILE, 'RELAY_TOKEN_FILE', 'relay-token');
 }
 
 export function resolveProxySecretPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
-  return resolveUnderHome(env.RELAY_PROXY_SECRET_FILE, 'relay-proxy-secret');
+  return resolveUnderHome(env.RELAY_PROXY_SECRET_FILE, 'RELAY_PROXY_SECRET_FILE', 'relay-proxy-secret');
 }
 
 /** The parent, created 0700 if missing, then checked as readAgentToken does. */
 function privateParent(file: string): string {
   const parent = path.dirname(file);
-  if (!fs.existsSync(parent)) {
+  try {
     fs.mkdirSync(parent, { mode: 0o700 });
     fs.chmodSync(parent, 0o700); // mkdir's mode is filtered by the umask
+  } catch (err) {
+    // Another process (the agent, a second relay) may create it first.
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
   }
   const canonical = path.join(fs.realpathSync(path.dirname(parent)), path.basename(parent));
   const dir = fs.lstatSync(canonical);

@@ -124,10 +124,41 @@ test('the proxy secret authenticates Caddy-forwarded requests', () => {
 
 test('a missing proxy-secret file still gives ready, and proxied requests get 401', () => {
   enable();
+  const warned: unknown[][] = [];
+  vi.spyOn(console, 'warn').mockImplementation((...args) => { warned.push(args); });
   const auth = ready();
+  expect(JSON.stringify(warned)).toContain(proxyFile);
+  expect(JSON.stringify(warned)).not.toMatch(/[0-9a-f]{64}/);
   expect(auth.proxySecret).toBeNull();
   expect(checkRelayCaller(headers({ Authorization: `Bearer ${auth.relayToken}` }))).toEqual({ ok: true, via: 'relay-token' });
   expect(checkRelayCaller(headers({ 'X-Relay-Proxy-Auth': PROXY, 'X-Mtls-Verified': 'true' }))).toEqual({ ok: false, status: 401 });
+});
+
+test('a proxy header that only matches after folding to latin1 is rejected', () => {
+  enable(true);
+  ready();
+  // U+0164 encodes to byte 0x64 ('d') in latin1; PROXY is 64 'd's.
+  expect(checkRelayCaller(headers({ 'X-Relay-Proxy-Auth': '\u0164'.repeat(64) }))).toEqual({ ok: false, status: 401 });
+  expect(checkRelayCaller(headers({ 'X-Relay-Proxy-Auth': PROXY.toUpperCase() }))).toEqual({ ok: false, status: 401 });
+});
+
+test('with no RELAY_TOKEN_FILE and no HOME, the log says so', () => {
+  vi.stubEnv('RELAY_CALLER_AUTH', '1');
+  vi.stubEnv('RELAY_TOKEN_FILE', undefined);
+  vi.stubEnv('HOME', '');
+  const logged: unknown[][] = [];
+  vi.spyOn(console, 'error').mockImplementation((...args) => { logged.push(args); });
+  expect(getRelayAuth()).toEqual({ status: 'failed' });
+  expect(JSON.stringify(logged)).toContain('RELAY_TOKEN_FILE is unset and HOME is unavailable');
+});
+
+test('a relative RELAY_TOKEN_FILE fails closed with a clear log', () => {
+  vi.stubEnv('RELAY_CALLER_AUTH', '1');
+  vi.stubEnv('RELAY_TOKEN_FILE', 'relay-token');
+  const logged: unknown[][] = [];
+  vi.spyOn(console, 'error').mockImplementation((...args) => { logged.push(args); });
+  expect(getRelayAuth()).toEqual({ status: 'failed' });
+  expect(JSON.stringify(logged)).toContain('RELAY_TOKEN_FILE must be an absolute path');
 });
 
 test('an unsafe proxy-secret file fails closed', () => {

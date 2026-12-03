@@ -31,6 +31,17 @@ test('a code works at its TTL and not one millisecond after', () => {
   expect(codes.redeem(late)).toBe(false);
 });
 
+test('a clock stepped backwards cannot hide an expired code behind a live one', () => {
+  let now = 1000;
+  const codes = new OneTimeCodes(() => now);
+  const a = codes.issue();
+  now = 0;
+  const b = codes.issue();
+  now = 60_500; // a is 59.5 s old, b is 60.5 s old
+  expect(codes.redeem(b)).toBe(false);
+  expect(codes.redeem(a)).toBe(true);
+});
+
 test('a fifth code evicts the oldest', () => {
   const codes = new OneTimeCodes();
   const issued = Array.from({ length: MAX_CODES + 1 }, () => codes.issue());

@@ -18,6 +18,7 @@ export interface CallerOptions {
 // The whole header value. `$` without the m flag matches only at the very
 // end, so a trailing newline doesn't match.
 const BEARER = /^bearer +([0-9a-f]{64})$/i;
+const SECRET = /^[0-9a-f]{64}$/;
 
 export function checkRelayCaller(headers: HeaderReader, options: CallerOptions = {}): CallerResult {
   const auth = getRelayAuth();
@@ -29,7 +30,7 @@ export function checkRelayCaller(headers: HeaderReader, options: CallerOptions =
   // downstream checks trust X-Mtls-Verified (lib/mtls-gate.ts).
   const proxyAuth = headers.get('x-relay-proxy-auth');
   if (proxyAuth !== null || headers.get('x-mtls-verified') !== null) {
-    if (!options.relayTokenOnly && auth.proxySecret !== null && proxyAuth !== null && sameSecret(proxyAuth, auth.proxySecret)) {
+    if (!options.relayTokenOnly && auth.proxySecret !== null && proxyAuth !== null && SECRET.test(proxyAuth) && sameSecret(proxyAuth, auth.proxySecret)) {
       return { ok: true, via: 'proxy' };
     }
     return { ok: false, status: 401 };
