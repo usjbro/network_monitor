@@ -7,15 +7,15 @@
 
 **In progress: KAN-314 PR 3 (#387), per-tab delivery in the relay**
 - Branch `KAN-314-event-delivery-relay`, worktree `.worktrees/event-delivery-relay`.
-- Latest commit `07a3e96` fixes the `/code-review` findings. The security review found nothing.
+- `07a3e96` fixes the `/code-review` findings, and the next commit fixes Codex's. The security review found nothing.
 - Code-review finding 7 (a new tab's baseline can include up to a second of earlier agent loss) is documented in `docs/wire-protocol.md`, not fixed: the agent reports its counts at most once a second.
 - CI, SonarCloud, CodeQL, Snyk and Codex had not been rechecked on `07a3e96` when this was written.
 
-**Checks on `07a3e96`**
+**Checks on the Codex-fix commit**
 - Vitest: all pass except the 5 `follow-replay-audit` tests that also fail on `main` on macOS.
 - `tsc` and lint: clean.
 - Playwright: 10 passed, 1 skipped.
-- The real-agent follow-stream suite (18 passed) ran on `5d88f40`, before the review fixes.
+- Real-agent follow-stream suite, after `npm run build`: 18 passed.
 
 **Left open**
 - The page doesn't show `delivery_status` yet; the banner and stale marker are PR 4 (plan Task 9).

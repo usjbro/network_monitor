@@ -215,7 +215,10 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
         } catch {
           return; // a malformed tick_begin; the tick it started is dropped
         }
-        if (pushed.stream !== undefined) delivery.offerStream(pushed.stream);
+        // A close was written before ticks this tab still holds or is
+        // assembling; the page expects at most one older tick after it.
+        if (type === 'connection_closed') delivery.offerAfterTick(pushed.stream, { tickOpen: ticks.isOpen });
+        else if (pushed.stream !== undefined) delivery.offerStream(pushed.stream);
         if (pushed.tick) delivery.offerTick(pushed.tick);
         pump();
       };

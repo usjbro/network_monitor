@@ -122,4 +122,21 @@ describe('per-tab delivery in the relay', () => {
     expect((await read(slow, 5)).map((e) => e.type)).toEqual(['connection_status', 'tick_begin', 'connections_snapshot', 'tick_end', 'connection_enrichment']);
     await Promise.all([fast.cancel(), slow.cancel()]);
   });
+
+  // The page drops a closed flow from the next tick to begin and the one
+  // after; a tab holding one tick while assembling another must not let the
+  // close overtake both.
+  it('sends a connection_closed after the ticks a lagging tab holds and is assembling', async () => {
+    const agent = new FakeAgent();
+    const reader = open(agent);
+    emitTick(agent, 1);
+    agent.emit('event', { type: 'tick_begin', tick: 2, interfaceEpoch: 0, agentTimeMs: 0 });
+    agent.emit('event', { type: 'connection_closed', id: 'a' });
+    agent.emit('event', { type: 'tick_end', tick: 2 });
+    // connection_status, delivery_status (tick 1 skipped), tick 2's two events, the close.
+    const events = await read(reader, 1 + 1 + 2 + 1);
+    const order = events.map((e) => `${e.type}:${e.tick ?? ''}`);
+    expect(order.indexOf('connection_closed:')).toBeGreaterThan(order.lastIndexOf('tick_end:2'));
+    await reader.cancel();
+  });
 });

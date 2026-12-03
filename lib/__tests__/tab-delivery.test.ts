@@ -206,4 +206,36 @@ describe('TabDelivery', () => {
     const held = (delivery as unknown as { stream: { items: unknown[] } }).stream.items.filter((e) => e !== undefined);
     expect(held).toHaveLength(MAX_TAB_STREAM_EVENTS);
   });
+
+  // Writing tick_end can emit a cached result at once, which offers and
+  // pumps again before the outer send has returned.
+  it('sends a result offered from inside its own tick_end write after that tick, and nothing undefined', () => {
+    const sent: Array<{ type: string }> = [];
+    const delivery: TabDelivery = new TabDelivery((event: unknown) => {
+      sent.push(event as { type: string });
+      if ((event as { type: string }).type === 'tick_end') {
+        delivery.offerAfterTick({ type: 'connection_enrichment', connectionId: 'a' });
+        delivery.pump(1);
+      }
+    });
+    for (let n = 0; n < 70; n++) delivery.offerStream(packet(n));
+    delivery.offerTick(tick(1));
+    delivery.pump(Infinity);
+    expect(sent.some((e) => e === undefined)).toBe(false);
+    const order = sent.map((e) => e.type);
+    expect(order.indexOf('connection_enrichment')).toBeGreaterThan(order.indexOf('tick_end'));
+    delivery.pump(Infinity);
+    expect(sent.some((e) => e === undefined)).toBe(false);
+  });
+
+  it('never drops a capture_config or io_series_status, and keeps only the newest of each', () => {
+    const { sent, delivery } = tab();
+    delivery.offerStream({ type: 'io_series_status', revision: 1 });
+    delivery.offerStream({ type: 'capture_config', config: { snaplen: 1 } });
+    for (let n = 0; n < 2_000; n++) delivery.offerStream(packet(n));
+    delivery.offerStream({ type: 'io_series_status', revision: 2 });
+    delivery.pump(Infinity);
+    expect(sent.filter((e) => e.type === 'io_series_status')).toEqual([{ type: 'io_series_status', revision: 2 }]);
+    expect(sent.filter((e) => e.type === 'capture_config')).toEqual([{ type: 'capture_config', config: { snaplen: 1 } }]);
+  });
 });
