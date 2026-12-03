@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { osiMonClientSource } from '@/lib/osi-mon-client';
+import { rejectUnlessRelayCaller } from '@/lib/relay-auth/guard';
 
 // The Host header's hostname, without its port: `[::1]:3000` -> `::1`,
 // `127.0.0.1:3000` -> `127.0.0.1`.
@@ -18,6 +19,9 @@ function isLoopbackHost(host: string): boolean {
 }
 
 export async function GET(req: NextRequest) {
+  // KAN-105: caller authentication first, before any body, agent or stream.
+  const denied = rejectUnlessRelayCaller(req);
+  if (denied) return denied;
   const host = req.headers.get('host') || 'localhost:3000';
   const protocol = isLoopbackHost(host) ? 'http' : 'https';
   const origin = `${protocol}://${host}`;

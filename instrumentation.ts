@@ -15,5 +15,9 @@ export async function register() {
     } catch (err) {
       console.error('[enrichment] could not start query-log pruning:', errorLabel(err));
     }
+    // KAN-105: with RELAY_CALLER_AUTH=1, write the relay token file now, so
+    // `npm run open` works before the first API request. It logs its own failures.
+    const { getRelayAuth } = await import('./lib/relay-auth/state');
+    getRelayAuth();
   }
 }

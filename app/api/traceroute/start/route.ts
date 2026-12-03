@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { AgentClient } from '@/lib/agent-client';
 import { rejectIfCrossSite } from '@/lib/same-origin';
+import { rejectUnlessRelayCaller } from '@/lib/relay-auth/guard';
 
 declare global {
   var __agentClient: AgentClient | undefined;
@@ -10,6 +11,9 @@ declare global {
 // Nothing in this app calls it automatically (see the design spec's
 // Explicitly out of scope section and this plan's Global Constraints).
 export async function POST(request: NextRequest) {
+  // KAN-105: caller authentication first, before any body, agent or stream.
+  const denied = rejectUnlessRelayCaller(request);
+  if (denied) return denied;
   // Cross-site rejection first, before the body is even parsed — none of
   // these routes are authenticated, so a page the operator visits must not
   // be able to drive them through the operator's own browser (JAM-151).

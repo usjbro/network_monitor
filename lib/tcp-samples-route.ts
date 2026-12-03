@@ -15,6 +15,7 @@ import { getAgentClient } from './agent-client-singleton';
 import { AgentRequestError } from './agent-request';
 import { isCrossSite } from './same-origin';
 import { TCP_SAMPLES_MAX_LINE_BYTES, TCP_SAMPLES_REPLY, type TcpSamplesReplyEnvelope } from './tcp-samples-reply';
+import { rejectUnlessRelayCallerNode } from './relay-auth/guard';
 
 export const TCP_SAMPLES_MAX_IN_FLIGHT = 4;
 export const TCP_SAMPLES_RESERVATION_BYTES = TCP_SAMPLES_MAX_LINE_BYTES;
@@ -149,6 +150,8 @@ function parseQuery(body: Buffer): TcpSamplesQuery | null {
 }
 
 export async function handleTcpSamples(req: IncomingMessage, res: ServerResponse, deps: TcpSamplesDeps = {}): Promise<void> {
+  // KAN-105: caller authentication first, before any body, agent or stream.
+  if (rejectUnlessRelayCallerNode(req, res)) return;
   if (req.method !== 'POST') return sendError(res, 405, { Allow: 'POST' });
   if (isCrossSite({ get: (name) => header(req, name) }, ownUrl(req))) return sendError(res, 403);
 
