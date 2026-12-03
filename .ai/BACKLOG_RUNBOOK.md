@@ -50,7 +50,7 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | 6 | KAN-45 SonarCloud cleanup | ⏸ #370 | Code fixes merged (`e4d56ad`). Waiting on James to mark the 14 no-code findings in SonarCloud (list in #370); then move KAN-45 to Done. |
 | 7 | KAN-38 keyboard accessibility (S6848) | ✅ #371 | Merged `cd60323`; S6848 is 0 on main. S6845 ×2 (graph panels) wait for James to mark Accepted (list in #371). #372 fixed the cross-spawn npm advisory that had broken CI. |
 | 8 | KAN-287 blocking `SyncSender::send` in the relay task | ✅ #373 | Merged `9524a71`. Stop is never dropped and only one is in flight; Start answers "busy" on a full queue. CI's newer toolchain deprecates `fetch_update` (warnings are errors). |
-| 9 | KAN-105 relay caller authentication | 🔄 Task 1 | James chose option A (authenticate loopback callers) and approved the spec's decisions in chat (2026-12-03), and chose Claude to implement. Spec merged #389 (`c3144c5`); plan merged #390 (`97b9fc3`), seven tasks, one PR each. Task 5 edits `deploy/Caddyfile`: ask James first. Task 7 (agent capture exclusion, spec D9) must merge before Task 6. |
+| 9 | KAN-105 relay caller authentication | 🔄 Task 2 | Task 1 (auth core) merged #392 (`5d8067a`). James chose option A (authenticate loopback callers) and approved the spec's decisions in chat (2026-12-03), and chose Claude to implement. Spec merged #389 (`c3144c5`); plan merged #390 (`97b9fc3`), seven tasks, one PR each. Task 5 edits `deploy/Caddyfile`: ask James first. Task 7 (agent capture exclusion, spec D9) must merge before Task 6. |
 | — | KAN-361 slow rollup_replay line-reader test | ✅ #391 | Filed 2026-12-03 after it timed out #390's Rust job twice. Test-only; merged `dc232be` (74 s → 0.5 s). |
 
 ### KAN-6 Internet path, ASN and GeoIP (enrichment follow-ups)
@@ -88,3 +88,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 
 - 2026-11-30: KAN-110 merged (#363) and closed out (#364, merged); KAN-110 Done. KAN-177 merged (#365); KAN-177 Done. KAN-358 (CodeQL advanced setup) dropped by James; test-only CodeQL alerts are dismissed in the GitHub UI instead. KAN-357 Done. Backlog links reviewed; parents set for 14 issues; KAN-284 closed as a duplicate; KAN-315 back to To Do. KAN-310/311/312 (Project-Mercury, not this project) deleted by James. James removed the KAN-221 → KAN-265 Blocks link; a Relates link replaces it.
 - 2026-12-03: KAN-314 closed out (all four PRs merged; Done). KAN-105 decided by James and moved into the queue: spec #389 and plan #390 merged; Task 1 started. KAN-361 filed and merged (#391). This session posted to Slack against the 2026-11-30 rule; it has stopped.
+- 2026-12-03: KAN-105 Task 1 merged (#392, `5d8067a`); Task 2 started.
