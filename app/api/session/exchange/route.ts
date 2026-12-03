@@ -8,17 +8,22 @@ import { getRelayAuth } from '@/lib/relay-auth/state';
 import { EXCHANGE_MAX_BODY_BYTES, readBoundedBody, sessionJson } from '@/lib/relay-auth/session-response';
 
 export async function POST(request: NextRequest) {
+  // Cross-site first, so a foreign page can't even learn whether sign-in is on.
+  const crossSite = rejectIfCrossSite(request);
+  if (crossSite) return crossSite;
   const auth = getRelayAuth();
   if (auth.status === 'disabled') return sessionJson({ error: 'not_enabled' }, 404);
   if (auth.status === 'failed') return sessionJson({ error: 'relay_auth_unavailable' }, 503);
-  const crossSite = rejectIfCrossSite(request);
-  if (crossSite) return crossSite;
 
   const body = await readBoundedBody(request, EXCHANGE_MAX_BODY_BYTES);
-  if (body === null) return sessionJson({ error: 'request_too_large' }, 413);
+  if (!body.ok) {
+    return body.reason === 'too_large'
+      ? sessionJson({ error: 'request_too_large' }, 413)
+      : sessionJson({ error: 'invalid_request' }, 400);
+  }
   let code: unknown;
   try {
-    code = (JSON.parse(body) as { code?: unknown })?.code;
+    code = (JSON.parse(body.text) as { code?: unknown })?.code;
   } catch {
     code = undefined;
   }

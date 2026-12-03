@@ -84,6 +84,31 @@ test.each(['', 'not json', '{}', '{"code":42}', JSON.stringify({ code: 'f'.repea
   expect(await response.json()).toEqual({ error: 'code_invalid' });
 });
 
+test('a client that goes away mid-body gets 400, not a crash', async () => {
+  await issueCode();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"code":"'));
+      controller.error(new Error('client went away'));
+    },
+  });
+  const request = new NextRequest('http://127.0.0.1:3000/api/session/exchange', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' },
+    body,
+    duplex: 'half',
+  } as ConstructorParameters<typeof NextRequest>[1]);
+  const response = await exchange(request);
+  expect(response.status).toBe(400);
+  expect(await response.json()).toEqual({ error: 'invalid_request' });
+});
+
+test('a cross-site exchange is refused, even with the flag off', async () => {
+  vi.stubEnv('RELAY_CALLER_AUTH', '');
+  resetRelayAuthForTests();
+  expect((await exchange(exchangeRequest('{}', { 'Sec-Fetch-Site': 'cross-site' }))).status).toBe(403);
+});
+
 test('a cross-site exchange is refused', async () => {
   const code = await issueCode();
   expect((await exchange(exchangeRequest(JSON.stringify({ code }), { 'Sec-Fetch-Site': 'cross-site' }))).status).toBe(403);

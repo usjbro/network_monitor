@@ -10,9 +10,10 @@ export async function POST(request: NextRequest) {
   // KAN-105: caller authentication first, before any body, agent or stream.
   const denied = rejectUnlessRelayCaller(request);
   if (denied) return denied;
-  // Cross-site rejection first, before the body is even parsed — none of
-  // these routes are authenticated, so a page the operator visits must not
-  // be able to drive them through the operator's own browser (JAM-151).
+  // Cross-site rejection next, before the body is even parsed: a page the
+  // operator visits must not drive this route through the operator's own
+  // browser (JAM-151). With RELAY_CALLER_AUTH off it is the only check;
+  // with it on, a second layer behind the caller guard above.
   const crossSite = rejectIfCrossSite(request);
   if (crossSite) return crossSite;
 

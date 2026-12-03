@@ -3,7 +3,9 @@ import { NextRequest, NextResponse } from 'next/server';
 // Cross-site request rejection for the app's state-changing POST routes
 // (JAM-151).
 //
-// Why this is needed at all: none of these routes are authenticated — the
+// Why this is needed at all: unless RELAY_CALLER_AUTH=1 (KAN-105), these
+// routes have no caller authentication, and even with it this check stays as
+// a second layer — the
 // security posture (docs/security.md) is "loopback-only, or mTLS-gated by
 // Caddy". That reasoning holds for *processes* that can reach the port, but
 // not for a browser: a page on any origin the operator happens to visit can

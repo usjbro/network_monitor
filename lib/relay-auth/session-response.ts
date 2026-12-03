@@ -10,25 +10,33 @@ export function sessionJson(body: unknown, status: number): Response {
   });
 }
 
+export type BoundedBody = { ok: true; text: string } | { ok: false; reason: 'too_large' | 'unreadable' };
+
 /**
- * The body as UTF-8 text, or null once it exceeds `max` bytes. Counts the
- * streamed bytes, not Content-Length, and stops reading at the limit.
+ * The body as UTF-8 text, refused once it exceeds `max` bytes. Counts the
+ * streamed bytes, not Content-Length, and stops reading at the limit. A body
+ * stream that fails (the client went away) is `unreadable`, not a throw.
  */
-export async function readBoundedBody(request: Request, max: number): Promise<string | null> {
-  if (Number(request.headers.get('content-length')) > max) return null;
-  if (!request.body) return '';
+export async function readBoundedBody(request: Request, max: number): Promise<BoundedBody> {
+  if (Number(request.headers.get('content-length')) > max) return { ok: false, reason: 'too_large' };
+  if (!request.body) return { ok: true, text: '' };
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let length = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    length += value.byteLength;
-    if (length > max) {
-      await reader.cancel();
-      return null;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > max) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, reason: 'too_large' };
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } catch {
+    await reader.cancel().catch(() => {});
+    return { ok: false, reason: 'unreadable' };
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return { ok: true, text: Buffer.concat(chunks).toString('utf8') };
 }

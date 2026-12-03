@@ -13,7 +13,7 @@ import { resetRelayAuthForTests } from '../relay-auth/state';
 const ROOT = path.resolve(__dirname, '..', '..');
 // The one route that can't require the credential it hands out.
 const UNGUARDED = new Set(['app/api/session/exchange/route.ts']);
-const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
+const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const;
 
 function walk(dir: string, match: (name: string) => boolean): string[] {
   if (!fs.existsSync(dir)) return [];
@@ -24,10 +24,10 @@ function walk(dir: string, match: (name: string) => boolean): string[] {
   });
 }
 
-const appRoutes = walk(path.join(ROOT, 'app', 'api'), (n) => n === 'route.ts')
+const appRoutes = walk(path.join(ROOT, 'app', 'api'), (n) => /^route\.(ts|tsx|js|mjs)$/.test(n))
   .map((f) => path.relative(ROOT, f))
   .filter((f) => !UNGUARDED.has(f));
-const pagesRoutes = walk(path.join(ROOT, 'pages', 'api'), (n) => n.endsWith('.ts')).map((f) => path.relative(ROOT, f));
+const pagesRoutes = walk(path.join(ROOT, 'pages', 'api'), (n) => /\.(ts|tsx|js|mjs)$/.test(n)).map((f) => path.relative(ROOT, f));
 
 let dir = '';
 let agentTouched = false;
@@ -82,7 +82,7 @@ test.each(appRoutes)('%s refuses an unauthenticated caller before any work', asy
     const request = new NextRequest('http://127.0.0.1:3000/' + file, {
       method,
       headers: { 'Content-Type': 'application/json' },
-      body: method === 'GET' ? undefined : '{"type":"pause"}',
+      body: method === 'GET' || method === 'HEAD' ? undefined : '{"type":"pause"}',
     });
     // Reading the body at all fails the test.
     const read = vi.fn(() => {

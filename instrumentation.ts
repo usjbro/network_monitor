@@ -17,7 +17,11 @@ export async function register() {
     }
     // KAN-105: with RELAY_CALLER_AUTH=1, write the relay token file now, so
     // `npm run open` works before the first API request. It logs its own failures.
-    const { getRelayAuth } = await import('./lib/relay-auth/state');
-    getRelayAuth();
+    try {
+      const { getRelayAuth } = await import('./lib/relay-auth/state');
+      getRelayAuth();
+    } catch (err) {
+      console.error('[relay-auth] could not create credentials at startup:', errorLabel(err));
+    }
   }
 }
