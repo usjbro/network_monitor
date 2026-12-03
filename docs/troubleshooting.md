@@ -112,16 +112,21 @@ Three different ceilings can be responsible, and the UI distinguishes them.
 
 None of these is the same as **capture-side loss** (kernel/driver drops or a lagging relay), which shows up as the separate red "capture degraded" banner at the top of the window — that means data never reached the UI at all.
 
+## "This tab fell behind", or "not updating"
+
+Since KAN-314 the agent and the relay send each tick (every live connection, the Hosts lists, the dashboard figures) whole, and a client that can't keep up skips to the newest tick rather than receiving part of one. Live packets, findings and other stream events go through a 1,024-event queue per client and per tab, and the oldest are dropped. Memory per tab stays bounded either way.
+
+- **Amber "this tab fell behind — N updates skipped; … M live packets/findings dropped".** This tab, or the relay's link to the agent, lost that much since the tab opened. The tables show the newest complete tick, so they are current but less frequent; the packet list and findings have gaps. It clears 10 s after the counts stop rising. Usual causes: a busy link with thousands of live flows, a slow machine or browser, or a backgrounded tab. Other tabs are unaffected.
+- **"not updating — last update N s ago" on Connections, Hosts or Dashboard.** No complete tick has reached this tab for over 5 s, so the faded table is the last one it got. Check the agent connection indicator first; if the agent is connected, the tab is too far behind to receive a whole tick. Close other tabs, or lower `MAX_FLOWS`, `ROLLUP_TOP_N` or the capture filter's scope to shrink each tick.
+- **"Loading the new interface…".** An interface switch cleared the old rows; this clears with the first tick from the new interface, normally within a second.
+- **Gaps in the bandwidth chart.** One empty slot per tick this tab skipped. They aren't zero traffic.
+
 ## The Hosts view stopped updating, or says the agent is older or its data could not be read
 
 After upgrading the capture agent, reload every open Network Monitor tab. A tab left open keeps its last host and conversation lists without a warning until it is reloaded.
 
 - **"The running capture agent is older than this page. Restart the agent."** The agent still sends `endpoint_update`/`conversation_update`, which are full, unbounded lists this page does not render. Rebuild and restart it; the notice clears on the first new event.
-- **"Waiting for the first update.", or counts that don't move, with the "capture degraded … lagging client" banner.** The agent queues at most 1,024 events per client (normally the relay) and drops the oldest. Each second it sends one event per live flow plus one per flow evicted that second, then the Hosts lists last, so those survive a burst that overflows the queue. In a synthetic replay read by a raw local client for 8 s, 5 runs each at 500, 1,500, 5,000 and 10,000 live flows, all 8 of each list arrived every time. Sent before the per-flow events, as earlier builds did, none arrived in any run at 1,500 flows or more. What remains:
-  - Above roughly 1,000 live plus evicted flows in a second, other events are still dropped: connection rows go without updates or stay after their flow closed, and `service_time_update`, sent first in the tick, is lost too. At 1,500 and more flows that client got about 1,015 connection updates per second however many flows there were.
-  - A client that stays behind, or more than 1,022 further events before it catches up, can still lose the Hosts lists.
-  - The Hosts rows carry no stale marker. If lists are lost, the last ones stay on screen as if current, and an interface switch made meanwhile can leave the previous interface's rows there until a new list arrives.
-  - Lowering `MAX_FLOWS` reduces updates per second but not evictions: each flow evicted for capacity sends its own event, so under many new flows it can make no difference or add to the burst.
+- **"Waiting for the first update.", or counts that don't move.** Since KAN-314 the Hosts lists travel inside each whole tick, so a busy link can delay them but no longer drops them on their own. A tab that is behind shows "not updating" and the "this tab fell behind" banner instead (see above).
 - **"This table's data could not be read."** The agent's event was malformed, so the page cleared that table instead of leaving old rows up. It recovers on the next valid event; if it doesn't, the browser console has the reason, and the agent and page are probably from different versions.
 
 ## Ownership enrichment shows nothing, or is very slow

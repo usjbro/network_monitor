@@ -75,6 +75,8 @@ This client's own losses, written only to it. Counts are cumulative since `since
 
 The agent's client is the relay, so the relay never forwards the agent's `delivery_status` as is. Each browser tab gets its own, with the same fields: the tab's own skips and drops in the relay, plus the agent's increase since the tab opened (the relay keeps the agent's latest one as the starting point for a new tab). When the relay reconnects to the agent, whose counts restart at 0, the tab carries the old connection's increase forward, so its counts never go down. `sinceMs` is when the tab opened. The relay sends one when either count has changed and the tab has room, at most once a second. The starting point is only as fresh as the agent's last `delivery_status`, which it sends at most once a second, so a new tab can count agent losses from up to a second before it opened.
 
+The page shows a rise in either count as an amber "this tab fell behind" banner naming what was lost (skipped updates, dropped live packets/findings). It clears 10 s after the last rise. Separately, a tab with no complete tick for over 5 s marks Connections, Hosts and Dashboard "not updating — last update N s ago" until the next one. After `interface_changed`, Connections and Hosts show "Loading the new interface…" until a tick with the new `interfaceEpoch` is applied. The bandwidth chart leaves one empty slot per skipped tick (at most 59); the tick count restarts at a switch or an agent reconnect, so a restarted agent adds no slot.
+
 ### `connections_snapshot` (KAN-314)
 
 Every live flow, once per tick, as one or more parts. It replaced the per-flow `connection_update`, so a client can tell a flow that ended from one it simply has not heard about yet.
