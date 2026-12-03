@@ -3,7 +3,7 @@ import { appendBandwidthSample } from '@/lib/bandwidth-history';
 
 describe('bandwidth history', () => {
   it('keeps only the newest 60 samples in order without mutating previous state', () => {
-    let history: number[] = [];
+    let history: (number | null)[] = [];
     for (let sample = 0; sample < 60; sample++) {
       history = appendBandwidthSample(history, sample);
     }
@@ -18,5 +18,13 @@ describe('bandwidth history', () => {
     expect(first).toEqual([0]);
     expect(appendBandwidthSample(first, 0.125)).toEqual([0, 0.125]);
     expect(first).toEqual([0]);
+  });
+
+  it('puts one gap before the sample per skipped tick, never more than the history holds', () => {
+    expect(appendBandwidthSample([1], 2, 2)).toEqual([1, null, null, 2]);
+    const far = appendBandwidthSample([1, 2, 3], 4, 10_000);
+    expect(far).toHaveLength(60);
+    expect(far.filter((v) => v === null)).toHaveLength(59);
+    expect(far.at(-1)).toBe(4);
   });
 });

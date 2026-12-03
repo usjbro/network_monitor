@@ -609,6 +609,22 @@ function tickCounter(value: unknown, field: string): number {
   return value;
 }
 
+/** KAN-314: this tab's own losses, cumulative since `sinceMs`, when its connection began. */
+export interface DeliveryLoss {
+  stateTicksSkipped: number;
+  streamEventsDropped: number;
+  sinceMs: number;
+}
+
+export function mapDeliveryStatusEvent(json: unknown): DeliveryLoss {
+  const w = json as Record<string, unknown>;
+  return {
+    stateTicksSkipped: tickCounter(w.stateTicksSkipped, 'stateTicksSkipped'),
+    streamEventsDropped: tickCounter(w.streamEventsDropped, 'streamEventsDropped'),
+    sinceMs: tickCounter(w.sinceMs, 'sinceMs'),
+  };
+}
+
 export function mapTickBeginEvent(json: unknown): TickBegin {
   const w = json as Record<string, unknown>;
   return {

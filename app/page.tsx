@@ -58,6 +58,8 @@ import {
   mapIoBucketsEvent,
   mapIoSeriesStatusEvent,
   mapInterfaceChangedEpoch,
+  mapDeliveryStatusEvent,
+  type DeliveryLoss,
 } from '@/lib/agent-mapping';
 import { mapDecryptedPayloadEvent } from '@/lib/decrypted-mapping';
 import { applyEnrichmentEvent, replaceConnections, withoutEnrichment } from '@/lib/enrichment-mapping';
@@ -84,6 +86,11 @@ import { TcpGraphsView, type PanelTab } from '@/components/TcpGraphsView';
 import { FlowLadderView } from '@/components/FlowLadderView';
 import { emptyState as emptyTcpGraphState, type TcpGraphState } from '@/lib/tcp-graphs';
 import { TcpSamplesPoller, fetchTcpSamples } from '@/lib/tcp-samples-poll';
+
+// KAN-314: a tab with no complete tick for longer than this is stale; a
+// rising delivery_status count keeps its banner up this long.
+const STALE_AFTER_MS = 5_000;
+const DELIVERY_BANNER_CLEAR_MS = 10_000;
 
 export default function TerminalApp() {
   // Application State
@@ -194,8 +201,17 @@ export default function TerminalApp() {
   // packetBufferLimitRef rather than introducing a second buffer-limit
   // command verb for one more stream.
   const [findings, setFindings] = useState<Finding[]>([]);
-  const [historyRx, setHistoryRx] = useState<number[]>([]);
-  const [historyTx, setHistoryTx] = useState<number[]>([]);
+  const [historyRx, setHistoryRx] = useState<(number | null)[]>([]);
+  const [historyTx, setHistoryTx] = useState<(number | null)[]>([]);
+  // KAN-314: when this tab last got a complete tick (browser clock), and
+  // how long ago that was once it is over STALE_AFTER_MS; null while live.
+  const [lastCompleteTickAt, setLastCompleteTickAt] = useState<number | null>(null);
+  const [stale, setStale] = useState(false);
+  const staleSince = stale ? lastCompleteTickAt : null;
+  // After interface_changed, until a tick from the new interface arrives.
+  const [interfaceLoading, setInterfaceLoading] = useState(false);
+  // This tab's own losses (delivery_status), shown while they keep rising.
+  const [deliveryLoss, setDeliveryLoss] = useState<DeliveryLoss | null>(null);
   // Tier B (opt-in decrypted TLS content) — same 100-entry cap discipline
   // as `packets` above, so one busy decrypt-eligible connection can't grow
   // this buffer without bound for the life of the browser tab.
@@ -220,10 +236,21 @@ export default function TerminalApp() {
   // effect; the state copies above exist for rendering (the horizon text)
   // and are the single writer of these refs, kept in sync below.
   const packetBufferLimitRef = useRef(packetBufferLimit);
+  // KAN-314: no complete tick for over STALE_AFTER_MS marks the tables
+  // stale; StaleMarker counts the seconds itself, so the page re-renders
+  // once when it goes stale, not every second.
+  useEffect(() => {
+    if (lastCompleteTickAt === null) return;
+    const timeout = setTimeout(() => setStale(true), STALE_AFTER_MS + 1);
+    return () => clearTimeout(timeout);
+  }, [lastCompleteTickAt]);
   // KAN-314: closed flows an older tick must not bring back, and the
   // highest interface epoch seen. Both restart with the agent connection.
   const closedTombstones = useRef(new ClosedTombstones());
   const interfaceEpoch = useRef(0);
+  // The last complete tick applied; null after a switch or a reconnect, so
+  // a counter that restarts never reads as skipped ticks.
+  const lastTick = useRef<number | null>(null);
   const decryptedBufferLimitRef = useRef(decryptedBufferLimit);
   useEffect(() => {
     packetBufferLimitRef.current = packetBufferLimit;
@@ -352,10 +379,45 @@ export default function TerminalApp() {
     // An agent built before KAN-314 sends connection_update, which this page
     // no longer reads; the connection list would stay empty without a word.
     let warnedOldAgent = false;
+    // Ticks this tab skipped before the one being applied (applyTick).
+    let ticksSkipped = 0;
+    let lastDeliveryLoss: DeliveryLoss | null = null;
+    // The counts when the banner last cleared; it shows the loss since.
+    let deliveryLossBase: DeliveryLoss = { stateTicksSkipped: 0, streamEventsDropped: 0, sinceMs: 0 };
+    // The interfaceEpoch of the last tick applied; null after a reconnect.
+    let lastAppliedEpoch: number | null = null;
+    let deliveryLossTimer: ReturnType<typeof setTimeout> | undefined;
     const applyEvent = (data: ReturnType<typeof JSON.parse>) => {
       if (data.type === 'connection_update' && !warnedOldAgent) {
         warnedOldAgent = true;
         console.error('capture-agent: this agent sends connection_update, which this UI no longer reads; rebuild capture-agent from this checkout');
+      }
+      if (data.type === 'delivery_status') {
+        // Shown only while a count keeps rising; it clears
+        // DELIVERY_BANNER_CLEAR_MS after the last increase, and names the
+        // loss since it last cleared. A new sinceMs is a new connection
+        // (the EventSource reconnected), whose counts start at 0 again.
+        const next = mapDeliveryStatusEvent(data);
+        const zero = { stateTicksSkipped: 0, streamEventsDropped: 0, sinceMs: next.sinceMs };
+        if (lastDeliveryLoss?.sinceMs !== next.sinceMs) {
+          lastDeliveryLoss = zero;
+          deliveryLossBase = zero;
+        }
+        const rose = next.stateTicksSkipped > lastDeliveryLoss.stateTicksSkipped || next.streamEventsDropped > lastDeliveryLoss.streamEventsDropped;
+        lastDeliveryLoss = next;
+        if (rose) {
+          const base = deliveryLossBase;
+          setDeliveryLoss({
+            stateTicksSkipped: next.stateTicksSkipped - base.stateTicksSkipped,
+            streamEventsDropped: next.streamEventsDropped - base.streamEventsDropped,
+            sinceMs: next.sinceMs,
+          });
+          clearTimeout(deliveryLossTimer);
+          deliveryLossTimer = setTimeout(() => {
+            deliveryLossBase = lastDeliveryLoss ?? zero;
+            setDeliveryLoss(null);
+          }, DELIVERY_BANNER_CLEAR_MS);
+        }
       }
       if (data.type === 'connection_closed') {
         const id = mapConnectionClosedEvent(data);
@@ -416,8 +478,10 @@ export default function TerminalApp() {
       if (data.type === 'system_stats') {
         const nextStats = mapSystemStatsEvent(data);
         setStats(nextStats);
-        setHistoryRx((history) => appendBandwidthSample(history, nextStats.rxTotalMbps));
-        setHistoryTx((history) => appendBandwidthSample(history, nextStats.txTotalMbps));
+        // One gap per tick this tab skipped since the last one it applied.
+        const skipped = ticksSkipped;
+        setHistoryRx((history) => appendBandwidthSample(history, nextStats.rxTotalMbps, skipped));
+        setHistoryTx((history) => appendBandwidthSample(history, nextStats.txTotalMbps, skipped));
       }
       if (data.type === 'agent_status') {
         setAgentMode(mapAgentStatusEvent(data));
@@ -448,6 +512,17 @@ export default function TerminalApp() {
         // switch is dropped when it completes (applyTick).
         interfaceEpoch.current = Math.max(interfaceEpoch.current, mapInterfaceChangedEpoch(data));
         setFollowConnection(null);
+        // KAN-314: the old interface's rows go now; Connections and Hosts
+        // show loading until a tick from the new interface (applyTick).
+        const switchedTo = mapInterfaceChangedEpoch(data);
+        // A tick from this interface was already applied: the event came
+        // late (it is a stream event), and those rows are the new ones.
+        if (switchedTo > 0 && lastAppliedEpoch !== null && lastAppliedEpoch >= switchedTo) return;
+        lastTick.current = null;
+        setInterfaceLoading(true);
+        setConnections([]);
+        showEndpoints({ status: 'waiting' });
+        showConversations({ status: 'waiting' });
         // system_stats (above) is the enduring source of truth for the
         // active interfaceName/ipAddress. Clear the previous interface's
         // bandwidth samples and any rejected-switch banner immediately.
@@ -557,6 +632,12 @@ export default function TerminalApp() {
         console.error('capture-agent: dropped a tick with an incomplete connections snapshot', tick.tick);
         return;
       }
+      ticksSkipped = lastTick.current !== null && tick.tick > lastTick.current + 1 ? tick.tick - lastTick.current - 1 : 0;
+      lastTick.current = tick.tick;
+      lastAppliedEpoch = tick.interfaceEpoch;
+      setLastCompleteTickAt(Date.now());
+      setStale(false);
+      setInterfaceLoading(false);
       // One malformed event costs only itself, as it did before ticks.
       for (const event of events) {
         if (event.type === 'connections_snapshot') continue;
@@ -566,6 +647,7 @@ export default function TerminalApp() {
           console.error('capture-agent: failed to process stream event', err, event);
         }
       }
+      ticksSkipped = 0;
       if (parts.length === 0) return;
       // A close may have arrived before this tick; a flow it names stays
       // closed for the ticks that can predate it (lib/closed-tombstones.ts).
@@ -589,6 +671,8 @@ export default function TerminalApp() {
             ticks.reset();
             closedTombstones.current.clear();
             interfaceEpoch.current = 0;
+            lastTick.current = null;
+            lastAppliedEpoch = null;
           }
           return;
         }
@@ -605,6 +689,7 @@ export default function TerminalApp() {
 
     return () => {
       source.close();
+      clearTimeout(deliveryLossTimer);
       if (ioFrame !== null) cancelAnimationFrame(ioFrame);
     };
   }, [ioHistory]); // ioHistory is one stable object; the stream is opened once
@@ -1155,6 +1240,17 @@ export default function TerminalApp() {
         </div>
       )}
 
+      {/* KAN-314: this tab fell behind the agent (its own delivery_status).
+          The agent's capture loss is the banner above. */}
+      {deliveryLoss && (
+        <div role="status" className="w-full bg-amber-900/40 border-b border-amber-700 text-amber-200 text-sm px-4 py-2">
+          {`this tab fell behind — ${[
+            deliveryLoss.stateTicksSkipped > 0 && `${deliveryLoss.stateTicksSkipped} updates skipped; the tables show the newest complete tick`,
+            deliveryLoss.streamEventsDropped > 0 && `${deliveryLoss.streamEventsDropped} live packets/findings dropped`,
+          ].filter(Boolean).join('; ')}`}
+        </div>
+      )}
+
       {isDecrypting && (
         <div className="w-full bg-amber-900/40 border-b border-amber-700 text-amber-200 text-sm px-4 py-2">
           Decrypting traffic for: {decryptingConnectionIds.size} connection(s) — Tier B opt-in content visible in LIVE PCAP
@@ -1392,6 +1488,7 @@ export default function TerminalApp() {
               }}
               historyRx={historyRx}
               historyTx={historyTx}
+              staleSince={staleSince}
             />
           )}
 
@@ -1411,6 +1508,8 @@ export default function TerminalApp() {
           {activeTab === 'connections' && (
             <ConnectionsView
               connections={connections}
+              staleSince={staleSince}
+              loading={interfaceLoading}
               theme={themeConfig}
               enrichmentMode={enrichmentMode}
               onRequestLookup={requestLookup}
@@ -1460,6 +1559,8 @@ export default function TerminalApp() {
           {activeTab === 'hosts' && (
             <EndpointsView
               endpoints={endpoints}
+              staleSince={staleSince}
+              loading={interfaceLoading}
               conversations={conversations}
               theme={themeConfig}
               enrichmentMode={enrichmentMode}
