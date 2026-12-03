@@ -148,8 +148,10 @@ Spec correction, to record in the PR: the spec's route table lists `/api/follow-
 - Modify:
   - `app/page.tsx`: the seven `fetch('/api/…')` calls become `relayFetch`; the stream effect at the `new EventSource('/api/stream')` line uses `openEventStream`; render `SignInNotice`;
   - `lib/tcp-samples-poll.ts`: the `fetchImpl` default becomes `relayFetch`;
-  - `components/FollowStreamView.tsx`: `createFollowStreamSession(relayFetch)`.
-- Test: `lib/__tests__/relay-session.test.ts`, `lib/__tests__/sse-reader.test.ts`, `lib/__tests__/page-sign-in.test.tsx`
+  - `components/FollowStreamView.tsx`: `createFollowStreamSession(relayFetch)`;
+  - `components/InstallModal.tsx`: when the sign-in state is `signed-in`, both generated commands send the relay token: `curl -fsSL -H "Authorization: Bearer $(cat ~/.network-monitor/relay-token)" <url> | bash`. In the alias, `\$(cat …)` is escaped so the file is read when the alias runs, not when it is written. Otherwise the commands stay as they are. The session token never appears in a copyable command;
+  - `e2e/follow-stream-transport.spec.ts` and `e2e/follow-stream-real.spec.ts`: they watch the feed through CDP `Network.eventSourceMessageReceived`, which a `fetch` reader never fires. Replace that with a `page.addInitScript` that wraps `window.fetch`: for `/api/stream` it `tee()`s the body, appends the decoded text to `window.__streamText`, and returns the other branch. Then count `data:` events from that text. Keep every assertion that Follow Stream content never reaches the feed.
+- Test: `lib/__tests__/relay-session.test.ts`, `lib/__tests__/sse-reader.test.ts`, `lib/__tests__/page-sign-in.test.tsx`, `lib/__tests__/install-modal.test.tsx`
 
 **Interfaces:**
 - Consumes: `/api/session/exchange` (Task 2).
@@ -178,10 +180,11 @@ Spec correction, to record in the PR: the spec's route table lists `/api/follow-
     - 401 gives `link-invalid`, 404 gives `not-required`;
     - `relayFetch` adds the header and on a 401 clears storage and emits `signed-out`;
     - a 401 for an old token, after storage already holds a new one, leaves the new token in place.
+  - `install-modal.test.tsx`: when `signed-in`, both commands contain `Authorization: Bearer $(cat ~/.network-monitor/relay-token)` and no 64-hex value; when `not-required`, they are unchanged.
   - `page-sign-in.test.tsx`: following `page-control-errors.test.tsx`'s harness, a 401 from the stream shows the signed-out copy and opens no second stream.
 - [ ] **Step 2: Run** them and expect failures.
 - [ ] **Step 3: Implement.** `onMessage` receives exactly what `source.onmessage` received as `event.data`, so the parsing and tick/banner logic in `page.tsx` stays unchanged. KAN-314 detects a reconnect from a new `sinceMs`, so that behaviour carries over.
-- [ ] **Step 4: Run** the tests, then the full web check, then `npx playwright test`. Existing e2e runs with the flag off and must pass unchanged, which proves the `fetch` reader on the default path.
+- [ ] **Step 4: Run** the tests, then the full web check, then `npx playwright test` and `npx playwright test -c playwright.follow-real.config.ts`. Existing e2e runs with the flag off. Apart from the two Follow Stream specs' new way of observing the feed, they must pass unchanged, which proves the `fetch` reader on the default path. Before switching the reader, confirm the rewritten observation also passes against `EventSource`.
 - [ ] **Step 5: Run the app** with the `run` skill against a replay agent (`REPLAY_FILE`, `REPLAY_SPEED=realtime`), with `RELAY_CALLER_AUTH=1`:
   - `npm run open` signs in, the feed renders, pause and resume work, and Follow Stream loads;
   - restart the relay and the page shows the sign-in notice once.
