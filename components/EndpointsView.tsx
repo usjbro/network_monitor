@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, Users } from 'lucide-react';
 import { Conversation, Endpoint, RollupState, ThemeConfig } from '@/lib/types';
 import { formatBytes, formatSpeed } from '@/lib/osi-engine';
 import { RollupRanking, rankRows, rankValue } from '@/lib/rollup-rank';
+import { StaleMarker, staleClass } from './StaleMarker';
 
 type SortKey =
   | 'name'
@@ -203,6 +204,11 @@ interface EndpointsViewProps {
   onRequestLookup?: (host: string) => void;
   lookingUpIds?: Set<string>;
   unavailableIds?: Set<string>;
+  // KAN-314: seconds since this tab's last complete tick once it is stale
+  // (null while live), and true from an interface switch until a tick from
+  // the new interface arrives.
+  staleSeconds?: number | null;
+  loading?: boolean;
 }
 
 export const EndpointsView: React.FC<EndpointsViewProps> = ({
@@ -213,6 +219,8 @@ export const EndpointsView: React.FC<EndpointsViewProps> = ({
   onRequestLookup,
   lookingUpIds,
   unavailableIds,
+  staleSeconds,
+  loading,
 }) => {
   const [mode, setMode] = useState<'endpoints' | 'conversations'>('endpoints');
   // Rank by and the column sort are per table and not persisted. Default is
@@ -273,7 +281,7 @@ export const EndpointsView: React.FC<EndpointsViewProps> = ({
 
   const handleRankBy = (ranking: RollupRanking) => updateView({ rankBy: ranking, sortKey: RANK_COLUMN[ranking], sortDir: 'desc' });
 
-  const empty = emptyText(table, mode);
+  const empty = loading ? 'Loading the new interface…' : emptyText(table, mode);
 
   // Looked up among all received rows (P7), not the displayed ones.
   const selected = selectedKey === null ? null : (received.find((row) => row.key === selectedKey) ?? null);
@@ -302,6 +310,7 @@ export const EndpointsView: React.FC<EndpointsViewProps> = ({
 
   return (
     <div className="space-y-3 font-mono text-xs p-3">
+      <StaleMarker seconds={staleSeconds} />
       <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950 p-2.5 rounded border border-slate-800">
         <div className="flex items-center space-x-1">
           <Users className="h-3.5 w-3.5 opacity-50 mr-1" />
@@ -364,7 +373,7 @@ export const EndpointsView: React.FC<EndpointsViewProps> = ({
         </div>
       )}
 
-      <div className={`rounded border ${theme.border} ${theme.cardBg} overflow-x-auto`}>
+      <div className={`rounded border ${theme.border} ${theme.cardBg} overflow-x-auto ${staleClass(staleSeconds)}`}>
         <table className="w-full text-left border-collapse min-w-[820px]">
           <thead>
             <tr className="bg-slate-950/80 text-slate-400 border-b border-slate-800 text-[10px] uppercase">

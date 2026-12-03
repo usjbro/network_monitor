@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { OSILayerInfo, SystemStats, ThemeConfig, OSILayerNumber } from '@/lib/types';
 import { formatMbps, formatSpeed } from '@/lib/osi-engine';
+import { StaleMarker } from './StaleMarker';
 
 interface DashboardViewProps {
   layers: OSILayerInfo[];
@@ -22,8 +23,11 @@ interface DashboardViewProps {
   stats: SystemStats | null;
   theme: ThemeConfig;
   onSelectLayer: (layerNum: OSILayerNumber) => void;
-  historyRx: number[];
-  historyTx: number[];
+  // KAN-314: null is a tick this tab skipped, drawn as an empty slot.
+  historyRx: (number | null)[];
+  historyTx: (number | null)[];
+  // KAN-314: seconds since this tab's last complete tick once it is stale.
+  staleSeconds?: number | null;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -33,8 +37,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onSelectLayer,
   historyRx,
   historyTx,
+  staleSeconds,
 }) => {
-  const maxRxTx = Math.max(...historyRx, ...historyTx, 1);
+  const maxRxTx = Math.max(...historyRx.map((v) => v ?? 0), ...historyTx.map((v) => v ?? 0), 1);
 
   // Active sockets: the agent reports the SAME activeSockets count for both
   // L3 and L4 (every established flow is simultaneously "L3 active" and "L4
@@ -59,6 +64,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-4 font-mono text-xs p-3">
+      <StaleMarker seconds={staleSeconds} />
       {/* Top Banner KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {/* RX Card */}
@@ -161,7 +167,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <p className="m-auto text-slate-400">Waiting for bandwidth data…</p>
           )}
           {historyRx.map((rxVal, idx) => {
-            const txVal = historyTx[idx] || 0;
+            if (rxVal === null) {
+              return <div key={idx} data-testid="bandwidth-gap" className="flex-1 h-full" title="no data: this tab skipped this update" />;
+            }
+            const txVal = historyTx[idx] ?? 0;
             const rxHeight = (rxVal / maxRxTx) * 100;
             const txHeight = (txVal / maxRxTx) * 100;
 
