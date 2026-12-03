@@ -1,3 +1,18 @@
+# KAN-105 spec merged; plan written — 2026-12-03
+
+**Shipped**
+- KAN-105 relay caller authentication spec: #389, merged as `c3144c5`. On 2026-12-03 James chose option A (authenticate loopback callers) and approved all four recommended decisions.
+
+**Next**
+- Plan: `docs/superpowers/plans/2026-12-03-relay-caller-auth.md`, with six tasks, one PR each. James chose Claude to implement KAN-105 (2026-12-03, in chat).
+- Task 5 edits `deploy/Caddyfile`. Ask James in chat before that edit.
+- The spec's route table lists `/api/follow-stream` as GET, but the handler is POST. The plan records this. The guard doesn't depend on the method.
+
+**Not run**
+- `/code-review` on #389. `/security-review` ran and found nothing, since the change is docs only.
+
+---
+
 # KAN-314 PR 3 merged; PR 4 started — 2026-12-02
 
 **Shipped**
