@@ -78,6 +78,16 @@ import { ProtocolMatrixView } from '@/components/ProtocolMatrixView';
 import { ServiceTimeView } from '@/components/ServiceTimeView';
 import { EndpointsView } from '@/components/EndpointsView';
 import { InstallModal } from '@/components/InstallModal';
+import { SignInNotice } from '@/components/SignInNotice';
+import { openEventStream } from '@/lib/sse-reader';
+import {
+  beginSignIn,
+  initialSignInState,
+  onSignInStateChange,
+  relayFetch,
+  STORAGE_KEY as RELAY_SESSION_KEY,
+  type SignInState,
+} from '@/lib/relay-session';
 import { CommandLineBar } from '@/components/CommandLineBar';
 import { compileDisplayFilter, type CompiledDisplayFilter } from '@/lib/display-filter';
 import { IoGraphView, timed, type SetIoSeriesMessage } from '@/components/IoGraphView';
@@ -193,6 +203,13 @@ export default function TerminalApp() {
   // keep it visible until the user dismisses it.
   const [captureFileError, setCaptureFileError] = useState<string | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
+  // KAN-105: whether this browser is signed in to a relay that requires it.
+  const [signInState, setSignInState] = useState<SignInState>('unknown');
+  // For the storage listener, which must not reload from inside a state updater.
+  const signInStateRef = useRef<SignInState>('unknown');
+  useEffect(() => {
+    signInStateRef.current = signInState;
+  }, [signInState]);
 
   // Connections & Packets State (populated from the live capture stream)
   const [connections, setConnections] = useState<NetworkConnection[]>([]);
@@ -229,8 +246,8 @@ export default function TerminalApp() {
   const [decryptedBufferLimit, setDecryptedBufferLimit] = useState(100);
 
   // The SSE effect below has an empty dependency array (deliberately — it
-  // must open exactly one EventSource for the life of the component), so
-  // its `onmessage` closure captures whatever these values were on the
+  // must open exactly one feed for the life of the component), so
+  // its message handler's closure captures whatever these values were on the
   // first render and would never see a later `buffer ...` command. Reading
   // them through refs instead is what actually makes the command take
   // effect; the state copies above exist for rendering (the horizon text)
@@ -338,9 +355,29 @@ export default function TerminalApp() {
     else poller.stop();
   }, [tcpGraphsFor, tcpGraphsLive]);
 
+  // KAN-105: sign-in state. A 401 from any API call reports signed-out; a
+  // token stored by another tab (npm run open) reloads a signed-out page so
+  // it picks the session up.
+  useEffect(() => {
+    const off = onSignInStateChange(setSignInState);
+    const onStorage = (event: StorageEvent) => {
+      const current = signInStateRef.current;
+      if (event.key === RELAY_SESSION_KEY && event.newValue && (current === 'signed-out' || current === 'link-invalid' || current === 'sign-in-failed')) {
+        window.location.reload();
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      off();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
   // Live Capture Stream — replaces the old simulation loop
   useEffect(() => {
-    const source = new EventSource('/api/stream');
+    // KAN-105: over fetch, not EventSource, so it can carry the session token.
+    let source: { close(): void } | null = null;
+    let disposed = false;
     // JAM-18 (spec D8): IO graph events only mutate the history; the view
     // re-renders at most once per animation frame, however many io_buckets
     // and io_series_status events arrive in it.
@@ -396,7 +433,7 @@ export default function TerminalApp() {
         // Shown only while a count keeps rising; it clears
         // DELIVERY_BANNER_CLEAR_MS after the last increase, and names the
         // loss since it last cleared. A new sinceMs is a new connection
-        // (the EventSource reconnected), whose counts start at 0 again.
+        // (the feed reconnected), whose counts start at 0 again.
         const next = mapDeliveryStatusEvent(data);
         const zero = { stateTicksSkipped: 0, streamEventsDropped: 0, sinceMs: next.sinceMs };
         if (lastDeliveryLoss?.sinceMs !== next.sinceMs) {
@@ -655,15 +692,14 @@ export default function TerminalApp() {
       setConnections((prev) => replaceConnections(prev, rows));
     };
 
-    source.onmessage = (event) => {
+    const handleMessage = (raw: string) => {
       // A single malformed/unexpected event (e.g. an agent binary built
       // before this UI, sending a payload missing a field the mappers now
-      // require) must not take down the whole SSE handler — without this
-      // guard, one throw here silently and permanently stops all future
-      // events from ever being processed, since EventSource keeps calling
-      // the same onmessage handler.
+      // require) must not take down the whole feed handler — without this
+      // guard, one throw here would stop all later events from being
+      // processed, since the reader keeps calling the same handler.
       try {
-        const data = JSON.parse(event.data);
+        const data = JSON.parse(raw);
         if (data.type === 'connection_status') {
           setAgentConnected(data.connected);
           if (!data.connected) {
@@ -683,12 +719,36 @@ export default function TerminalApp() {
         if (stream !== undefined) applyEvent(stream);
         if (tick) applyTick(tick);
       } catch (err) {
-        console.error('capture-agent: failed to process stream event', err, event.data);
+        console.error('capture-agent: failed to process stream event', err, raw);
       }
     };
 
+    const open = () => {
+      if (disposed) return;
+      source = openEventStream('/api/stream', {
+        onMessage: handleMessage,
+        onUnauthorized: () => setSignInState('signed-out'),
+        onFailed: (status) => console.error(`capture-agent: the live feed answered HTTP ${status}; reload the page to try again`),
+      });
+    };
+    // KAN-105: a sign-in link (#auth=<code>) is traded for the session token
+    // before the feed opens; the fragment is gone from the address bar first.
+    // beginSignIn hands a second run of this effect (React Strict Mode) the
+    // same exchange, so the feed never opens ahead of it.
+    const signIn = beginSignIn(window);
+    if (signIn === null) {
+      open();
+    } else {
+      void signIn.then((state) => {
+        if (disposed) return;
+        setSignInState(state);
+        open();
+      });
+    }
+
     return () => {
-      source.close();
+      disposed = true;
+      source?.close();
       clearTimeout(deliveryLossTimer);
       if (ioFrame !== null) cancelAnimationFrame(ioFrame);
     };
@@ -716,7 +776,7 @@ export default function TerminalApp() {
   // validates and forwards; the agent's answer arrives as io_series_status.
   const sendIoSeries = async (message: SetIoSeriesMessage): Promise<boolean> => {
     try {
-      const res = await fetch('/api/control', {
+      const res = await relayFetch('/api/control', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(message),
@@ -739,7 +799,7 @@ export default function TerminalApp() {
   const sendControl = async (type: 'pause' | 'resume') => {
     clearOwnControlError('Capture control');
     try {
-      const res = await fetch('/api/control', {
+      const res = await relayFetch('/api/control', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ type }),
@@ -786,7 +846,7 @@ export default function TerminalApp() {
     // starts with "Enrichment ".
     clearControlErrorStartingWith('Enrichment ');
     try {
-      const res = await fetch('/api/enrichment/control', {
+      const res = await relayFetch('/api/enrichment/control', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action }),
@@ -862,7 +922,7 @@ export default function TerminalApp() {
     clearOwnControlError('Ownership lookup');
     void (async () => {
       try {
-        const res = await fetch('/api/enrichment/lookup', {
+        const res = await relayFetch('/api/enrichment/lookup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ connectionId, remoteAddr }),
@@ -904,7 +964,7 @@ export default function TerminalApp() {
     // failure shown here.
     void (async () => {
       try {
-        const res = await fetch('/api/traceroute/start', {
+        const res = await relayFetch('/api/traceroute/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ connectionId, remoteAddr }),
@@ -936,7 +996,7 @@ export default function TerminalApp() {
   const sendGeoIpControl = async (action: 'enable' | 'disable' | 'clear') => {
     clearOwnControlError('GeoIP control');
     try {
-      const res = await fetch('/api/geoip/control', {
+      const res = await relayFetch('/api/geoip/control', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action }),
@@ -960,7 +1020,7 @@ export default function TerminalApp() {
     controlSeq.current.set(label, seq);
     const isLatest = () => controlSeq.current.get(label) === seq;
     try {
-      const res = await fetch('/api/control', {
+      const res = await relayFetch('/api/control', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(message),
@@ -1211,6 +1271,8 @@ export default function TerminalApp() {
 
   return (
     <div className={`min-h-screen ${themeConfig.bg} ${themeConfig.text} font-mono flex flex-col justify-between overflow-x-hidden relative select-none transition-colors duration-300`}>
+      <SignInNotice state={signInState} />
+
       {bannerState === 'disconnected' && (
         <div className="w-full bg-red-900/40 border-b border-red-700 text-red-200 text-sm px-4 py-2">
           capture agent not connected — run <code>./capture-agent</code> in <code>capture-agent/</code> (see capture-agent/README.md)
@@ -1635,6 +1697,14 @@ export default function TerminalApp() {
         isOpen={isInstallOpen}
         onClose={() => setIsInstallOpen(false)}
         theme={themeConfig}
+        // Whether the relay requires sign-in, as far as this page has seen:
+        // any state but unknown/not-required means it does. A stored token
+        // counts too (read when the dialog opens, not during the server render).
+        relayTokenRequired={
+          isInstallOpen &&
+          (['signed-in', 'signed-out', 'link-invalid', 'sign-in-failed'].includes(signInState) ||
+            (signInState === 'unknown' && initialSignInState() === 'signed-in'))
+        }
       />
 
       {/* Interactive Bottom CLI Command Bar */}

@@ -6,6 +6,7 @@ import net from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ensureE2EAgentCredential } from './agent-auth-fixture';
 import { FakeAgentDouble } from './fake-agent';
+import { observeFeed } from './feed-observer';
 
 let agent: FakeAgentDouble;
 const ID = 'Tcp-192.0.2.1:51000-198.51.100.80:80';
@@ -38,15 +39,12 @@ test.beforeAll(async () => {
 test.afterAll(async () => { await agent.stop(); });
 
 test('App stream and Pages Follow share one authenticated connection and exclude replies from SSE', async ({ page, request, baseURL }) => {
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send('Network.enable');
-  const events: string[] = [];
-  cdp.on('Network.eventSourceMessageReceived', event => events.push(event.data));
+  const feed = await observeFeed(page);
   await page.goto('/');
   await expect.poll(() => agent.authenticatedConnectionCount).toBe(1);
-  const initial = events.length;
+  const initial = (await feed()).length;
   agent.send({ type: 'capture_stats', stats: { received: 0, dropped: 0, ifDropped: 0, relayLaggedEvents: 0, unparseableFrames: 0, totalConnectionsObserved: 0, capacityEvictions: 0, idleEvictions: 0 } });
-  await expect.poll(() => events.length).toBeGreaterThan(initial);
+  await expect.poll(async () => (await feed()).length).toBeGreaterThan(initial);
   const reply = await request.post('/api/follow-stream', {
     headers: { 'sec-fetch-site': 'same-origin' }, data: input,
   });
@@ -58,10 +56,10 @@ test('App stream and Pages Follow share one authenticated connection and exclude
   expect(control.requestId).toMatch(/^[0-9a-f]{32}$/);
   // Inject a late/unknown reply directly on the real authenticated socket.
   agent.send(response('ffffffffffffffffffffffffffffffff'));
-  const after = events.length;
+  const after = (await feed()).length;
   agent.send({ type: 'capture_stats', stats: { received: 0, dropped: 0, ifDropped: 0, relayLaggedEvents: 0, unparseableFrames: 0, totalConnectionsObserved: 0, capacityEvictions: 0, idleEvictions: 0 } });
-  await expect.poll(() => events.length).toBeGreaterThan(after);
-  expect(events.some(value => value.includes('stream_data') || value.includes('dataBase64'))).toBe(false);
+  await expect.poll(async () => (await feed()).length).toBeGreaterThan(after);
+  expect((await feed()).some(value => value.includes('stream_data') || value.includes('dataBase64'))).toBe(false);
   expect(agent.authenticatedConnectionCount).toBe(1);
   expect(reply.headers()['cache-control']).toContain('no-store');
 });

@@ -3,13 +3,13 @@ import { FakeAgentDouble } from './fake-agent';
 
 // The one real-browser smoke test for this app (issue #117 / JAM-55). Every
 // other test in this repo (lib/__tests__) drives app/page.tsx through
-// jsdom, which never runs real layout/CSS and mocks EventSource entirely —
+// jsdom, which never runs real layout/CSS and fakes the live feed entirely —
 // so none of them can catch a bug that only shows up once a real browser
 // parses real SSE bytes over a real socket and lays the result out. This
 // test exercises the whole real pipeline instead: a fake TCP "capture
 // agent" (see fake-agent.ts, sharing #116's double) -> the real AgentClient
-// singleton -> the real /api/stream SSE route -> a real EventSource in a
-// real headless Chromium -> real DOM.
+// singleton -> the real /api/stream SSE route -> the page's real fetch-based
+// feed reader (lib/sse-reader.ts, KAN-105) in a real headless Chromium -> real DOM.
 //
 // Kept to the few assertions the issue's acceptance criteria call for
 // (connection data lands in the DOM, the capture-degraded banner reacts to
@@ -33,7 +33,7 @@ test('real browser sees live agent data flow through the whole relay pipeline', 
 
   // The "agent not connected" banner is shown until the real AgentClient's
   // TCP connection to the fake agent actually completes and the resulting
-  // connection_status event reaches this real EventSource — this is the
+  // connection_status event reaches this real feed reader — this is the
   // one assertion in the whole test that has nothing to fake: if the real
   // socket/relay/SSE chain is broken anywhere, this never happens.
   await expect(page.getByText(/capture agent not connected/i)).toBeHidden({ timeout: 15_000 });

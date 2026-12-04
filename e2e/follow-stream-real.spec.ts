@@ -3,6 +3,7 @@ import { expect, test, type Page, type Request, type Response } from '@playwrigh
 import { FOLLOW_LIMITS, type FollowRequest, type FollowResponse } from '../lib/types';
 import { openRealReplay, type ReplayServer } from './real-replay-server';
 import { bothLocalIds, connectionId, credentialMask, fixturePorts, hostileText, maskedRequest, pagingTail, pagingText, responseText, tlsUpgradePrefix } from './follow-replay-fixture';
+import { observeFeed } from './feed-observer';
 
 function isFollowRequest(request: Request) {
   return new URL(request.url()).pathname === '/api/follow-stream' && request.method() === 'POST';
@@ -81,16 +82,13 @@ for (const speed of ['fast', 'realtime'] as const) {
       const other = await browser.newContext();
       try {
         const observer = await other.newPage();
-        const cdp = await other.newCDPSession(observer);
-        await cdp.send('Network.enable');
-        let observerUpdates = 0;
-        let leaked = false;
-        cdp.on('Network.eventSourceMessageReceived', ({ data }) => {
-          if (data.includes('"type":"connections_snapshot"') && data.includes(connectionId(51000))) observerUpdates++;
-          if (data.includes('"stream_data"') || data.includes('"dataBase64"') || data.includes('fixture-markup')) leaked = true;
-        });
+        const feed = await observeFeed(observer);
+        const observerUpdates = async () =>
+          (await feed()).filter((data) => data.includes('"type":"connections_snapshot"') && data.includes(connectionId(51000))).length;
+        const leaked = async () =>
+          (await feed()).some((data) => data.includes('"stream_data"') || data.includes('"dataBase64"') || data.includes('fixture-markup'));
         await observer.goto(server.url);
-        await expect.poll(() => observerUpdates).toBeGreaterThan(0);
+        await expect.poll(observerUpdates).toBeGreaterThan(0);
         let followPosts = 0;
         page.on('request', request => { if (isFollowRequest(request)) followPosts++; });
         await page.goto(server.url);
@@ -135,10 +133,10 @@ for (const speed of ['fast', 'realtime'] as const) {
             await download.delete();
           }
         }
-        const count = observerUpdates;
-        await expect.poll(() => observerUpdates).toBeGreaterThan(count);
+        const count = await observerUpdates();
+        await expect.poll(observerUpdates).toBeGreaterThan(count);
         expect(followPosts).toBe(postsAfterOpen);
-        expect(leaked).toBe(false);
+        expect(await leaked()).toBe(false);
       } finally { await other.close(); }
     });
 
