@@ -159,3 +159,40 @@ test('never prints the token or the code', async () => {
     expect(r.lines.join('\n')).not.toContain(CODE);
   }
 });
+
+// Codex review on #394: an opener that starts but fails is a failure.
+import { EventEmitter } from 'node:events';
+import { defaultOpener } from '../open-ui.js';
+
+function fakeSpawn(behaviour: (child: EventEmitter) => void) {
+  const calls: { command: string; args: string[] }[] = [];
+  const spawnImpl = (command: string, args: string[]) => {
+    calls.push({ command, args });
+    const child = Object.assign(new EventEmitter(), { unref() {} });
+    queueMicrotask(() => behaviour(child));
+    return child;
+  };
+  return { calls, spawnImpl };
+}
+
+test('the default opener succeeds when open/xdg-open exits 0, with the URL as one argument', async () => {
+  const s = fakeSpawn((child) => child.emit('exit', 0));
+  await expect(defaultOpener('http://127.0.0.1:3000/#auth=x', 'linux', s.spawnImpl as never)).resolves.toBeUndefined();
+  expect(s.calls).toEqual([{ command: 'xdg-open', args: ['http://127.0.0.1:3000/#auth=x'] }]);
+});
+
+test('the default opener fails when xdg-open exits non-zero (no browser or display)', async () => {
+  const s = fakeSpawn((child) => child.emit('exit', 3));
+  await expect(defaultOpener('u', 'linux', s.spawnImpl as never)).rejects.toThrow('xdg-open exited with 3');
+});
+
+test('the default opener fails when the tool is missing', async () => {
+  const s = fakeSpawn((child) => child.emit('error', new Error('spawn xdg-open ENOENT')));
+  await expect(defaultOpener('u', 'linux', s.spawnImpl as never)).rejects.toThrow('ENOENT');
+});
+
+test('macOS uses open', async () => {
+  const s = fakeSpawn((child) => child.emit('exit', 0));
+  await defaultOpener('u', 'darwin', s.spawnImpl as never);
+  expect(s.calls[0].command).toBe('open');
+});

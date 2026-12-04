@@ -10,16 +10,31 @@ const { proveRelay, readRelayToken, relayTarget, resolveRelayTokenPath } = requi
 
 const CODE = /^[0-9a-f]{64}$/;
 
-/** Resolves once the opener has started; rejects if it can't be started. */
-function defaultOpener(url, platform = process.platform) {
+/**
+ * Resolves once `open`/`xdg-open` has handed the URL to a browser; rejects if
+ * it can't start or exits with an error (no browser, no display). Both tools
+ * normally exit as soon as the browser has the URL; one that keeps running
+ * past OPENER_WAIT_MS is taken as having worked.
+ */
+const OPENER_WAIT_MS = 10_000;
+function defaultOpener(url, platform = process.platform, spawnImpl = spawn) {
   const command = platform === 'darwin' ? 'open' : 'xdg-open';
   return new Promise((resolve, reject) => {
     // No shell: the URL is one argument.
-    const child = spawn(command, [url], { stdio: 'ignore', detached: true });
-    child.once('error', reject);
-    child.once('spawn', () => {
+    const child = spawnImpl(command, [url], { stdio: 'ignore', detached: true });
+    const timer = setTimeout(() => {
       child.unref();
       resolve();
+    }, OPENER_WAIT_MS);
+    timer.unref();
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error(`${command} exited with ${code}`));
     });
   });
 }
