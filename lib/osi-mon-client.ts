@@ -26,6 +26,7 @@ export function osiMonClientSource(origin: string): string {
 
 const http = require('http');
 const https = require('https');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -205,6 +206,43 @@ function readRelayToken() {
   }
 }
 
+// KAN-105 (spec D10): before sending the token, the server must prove it is
+// the relay that wrote it: HMAC-SHA256(token, "relay-proof:v1:<nonce>:
+// 127.0.0.1:<port>"), bound to the address dialled, so a server on another
+// port can't forward the challenge to the real relay. Calls back with
+// 'proven', 'not-enabled' (404: the relay needs no token) or 'failed'.
+function proveRelay(url, token, done) {
+  const nonce = crypto.randomBytes(32).toString('hex');
+  const body = JSON.stringify({ nonce: nonce });
+  let finished = false;
+  function finish(result) {
+    if (finished) return;
+    finished = true;
+    done(result);
+  }
+  const req = http.request(
+    { host: '127.0.0.1', port: url.port || 80, path: '/api/session/prove', method: 'POST', timeout: 2000,
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } },
+    function (res) {
+      if (res.statusCode === 404) { res.resume(); return finish('not-enabled'); }
+      if (res.statusCode !== 200) { res.resume(); return finish('failed'); }
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', function (chunk) { if (text.length < 1024) text += chunk; });
+      res.on('end', function () {
+        let proof;
+        try { proof = JSON.parse(text).proof; } catch (err) { proof = null; }
+        if (typeof proof !== 'string' || !/^[0-9a-f]{64}$/.test(proof)) return finish('failed');
+        const expected = crypto.createHmac('sha256', token)
+          .update('relay-proof:v1:' + nonce + ':127.0.0.1:' + (url.port || '80')).digest('hex');
+        finish(crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(proof)) ? 'proven' : 'failed');
+      });
+    });
+  req.on('timeout', function () { req.destroy(); finish('failed'); });
+  req.on('error', function () { finish('failed'); });
+  req.end(body);
+}
+
 function connect() {
   let url;
   try {
@@ -215,12 +253,22 @@ function connect() {
     render();
     return;
   }
+  const token = url.protocol === 'http:' && url.hostname === '127.0.0.1' ? readRelayToken() : null;
+  if (!token) return openStream(url, null);
+  proveRelay(url, token, function (result) {
+    if (result === 'proven') return openStream(url, token);
+    if (result === 'not-enabled') return openStream(url, null);
+    state.problem = 'The server at ' + safe(SERVER_URL) + ' did not prove it is the relay that wrote ' + safe(relayTokenPath()) + '; not sending the token. Retrying...';
+    clearFigures();
+    render();
+    retry();
+  });
+}
+
+function openStream(url, token) {
   const client = url.protocol === 'https:' ? https : http;
   const headers = { Accept: 'text/event-stream' };
-  if (url.protocol === 'http:' && url.hostname === '127.0.0.1') {
-    const token = readRelayToken();
-    if (token) headers.Authorization = 'Bearer ' + token;
-  }
+  if (token) headers.Authorization = 'Bearer ' + token;
   const req = client.get(url, { headers: headers }, function (res) {
     if (res.statusCode === 401) {
       state.problem = 'The server needs its relay token: ' + safe(relayTokenPath()) + ' is missing, unsafe or from another relay run. Retrying...';

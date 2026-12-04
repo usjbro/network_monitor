@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { openUi } from '../open-ui.js';
+import { expectedProof } from '../relay-token.js';
 
 const TOKEN = 'a'.repeat(64);
 const CODE = 'c'.repeat(64);
@@ -19,7 +20,9 @@ beforeEach(() => {
 
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-function run(response: () => Promise<Response> | Response, relayUrl = 'http://127.0.0.1:3000') {
+type Prove = 'valid' | 'wrong' | 404;
+
+function run(response: () => Promise<Response> | Response, relayUrl = 'http://127.0.0.1:3000', proveAs: Prove = 'valid') {
   const opened: string[] = [];
   const lines: string[] = [];
   const requests: { url: string; init: RequestInit }[] = [];
@@ -30,6 +33,12 @@ function run(response: () => Promise<Response> | Response, relayUrl = 'http://12
       opened.push(url);
     },
     fetchImpl: (async (url: string, init: RequestInit) => {
+      if (url.endsWith('/api/session/prove')) {
+        if (proveAs === 404) return json({ error: 'not_enabled' }, 404);
+        const nonce = JSON.parse(String(init.body)).nonce;
+        const port = new URL(url).port || '80';
+        return json({ proof: expectedProof(proveAs === 'valid' ? TOKEN : 'f'.repeat(64), nonce, `127.0.0.1:${port}`) });
+      }
       requests.push({ url, init });
       return response();
     }) as unknown as typeof fetch,
@@ -58,6 +67,21 @@ test('asks for a code with the relay token and opens the UI with it in the fragm
   expect(r.lines).toEqual(['Opened the Network Monitor UI.']);
 });
 
+test('a server that cannot prove it is the relay never gets the token', async () => {
+  const r = run(() => json({ code: CODE }), 'http://127.0.0.1:3000', 'wrong');
+  expect(await r.result).toBe(1);
+  expect(r.requests).toHaveLength(0);
+  expect(r.opened).toEqual([]);
+  expect(r.lines.join('\n')).toContain('did not prove it is the relay');
+});
+
+test('a relay without the flag is reported at the proof step', async () => {
+  const r = run(() => json({ code: CODE }), 'http://127.0.0.1:3000', 404);
+  expect(await r.result).toBe(1);
+  expect(r.requests).toHaveLength(0);
+  expect(r.lines.join('\n')).toContain('not running with RELAY_CALLER_AUTH=1');
+});
+
 test('a trailing slash on the relay URL is fine', async () => {
   const r = run(() => json({ code: CODE }), 'http://127.0.0.1:3000/');
   expect(await r.result).toBe(0);
@@ -65,7 +89,6 @@ test('a trailing slash on the relay URL is fine', async () => {
 });
 
 test.each([
-  ['404 (flag off)', () => json({ error: 'not_enabled' }, 404), 'not running with RELAY_CALLER_AUTH=1'],
   ['401 (wrong token)', () => json({ error: 'unauthorized' }, 401), 'rejected the token'],
   ['500', () => json({}, 500), 'HTTP 500'],
   ['a malformed code', () => json({ code: 'nope' }), 'unexpected reply'],
@@ -100,7 +123,10 @@ test('a browser that fails to start is a failure, not success', async () => {
     relayUrl: 'http://127.0.0.1:3000',
     tokenFile,
     opener: () => Promise.reject(new Error('spawn xdg-open ENOENT')),
-    fetchImpl: (async () => json({ code: CODE })) as unknown as typeof fetch,
+    fetchImpl: (async (url: string, init: RequestInit) =>
+      url.endsWith('/prove')
+        ? json({ proof: expectedProof(TOKEN, JSON.parse(String(init.body)).nonce, '127.0.0.1:3000') })
+        : json({ code: CODE })) as unknown as typeof fetch,
     out: (line: string) => { lines.push(line); return true; },
     err: (line: string) => { lines.push(line); return true; },
   });

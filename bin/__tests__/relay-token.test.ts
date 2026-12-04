@@ -3,7 +3,7 @@ import { afterEach, expect, test } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readRelayToken, relayTarget, resolveRelayTokenPath } from '../relay-token.js';
+import { expectedProof, proveRelay, readRelayToken, relayTarget, resolveRelayTokenPath } from '../relay-token.js';
 
 const dirs: string[] = [];
 const TOKEN = 'a'.repeat(64);
@@ -57,6 +57,44 @@ test('the token may go only to http://127.0.0.1; localhost is pinned there', () 
   for (const url of ['http://[::1]:3000', 'http://127.0.0.2:3000', 'http://192.168.1.20:3000', 'https://127.0.0.1:3000', 'not a url']) {
     expect(relayTarget(url).mayCarryToken, url).toBe(false);
   }
+});
+
+function proofServer(answer: (nonce: string) => Response) {
+  const calls: string[] = [];
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    calls.push(url);
+    return answer(JSON.parse(String(init.body)).nonce);
+  }) as unknown as typeof fetch;
+  return { calls, fetchImpl };
+}
+const ok = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+test('proveRelay accepts the HMAC for the address dialled', async () => {
+  const s = proofServer((nonce) => ok({ proof: expectedProof(TOKEN, nonce, '127.0.0.1:3100') }));
+  expect(await proveRelay('http://127.0.0.1:3100', TOKEN, { fetchImpl: s.fetchImpl })).toBe('proven');
+  expect(s.calls).toEqual(['http://127.0.0.1:3100/api/session/prove']);
+});
+
+test('proveRelay refuses a proof forwarded from the relay on another port', async () => {
+  // A server on 3000 relays the challenge to the real relay on 3100.
+  const s = proofServer((nonce) => ok({ proof: expectedProof(TOKEN, nonce, '127.0.0.1:3100') }));
+  expect(await proveRelay('http://127.0.0.1:3000', TOKEN, { fetchImpl: s.fetchImpl })).toBe('failed');
+});
+
+test.each([
+  ['a wrong token', (nonce: string) => ok({ proof: expectedProof('f'.repeat(64), nonce, '127.0.0.1:3000') })],
+  ['a malformed proof', () => ok({ proof: 'nope' })],
+  ['no proof', () => ok({})],
+  ['HTTP 500', () => ok({}, 500)],
+])('proveRelay fails on %s', async (_name, answer) => {
+  const s = proofServer(answer as (nonce: string) => Response);
+  expect(await proveRelay('http://127.0.0.1:3000', TOKEN, { fetchImpl: s.fetchImpl })).toBe('failed');
+});
+
+test('proveRelay reports a relay without the flag, and an unreachable one', async () => {
+  expect(await proveRelay('http://127.0.0.1:3000', TOKEN, { fetchImpl: proofServer(() => ok({}, 404)).fetchImpl })).toBe('not-enabled');
+  const down = (async () => { throw new TypeError('fetch failed'); }) as unknown as typeof fetch;
+  expect(await proveRelay('http://127.0.0.1:3000', TOKEN, { fetchImpl: down })).toBe('failed');
 });
 
 test('the default path is under HOME unless RELAY_TOKEN_FILE is set', () => {

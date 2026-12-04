@@ -16,3 +16,13 @@ export function sameSecret(a: string, b: string): boolean {
   const right = Buffer.from(b, 'utf8');
   return left.length === right.length && crypto.timingSafeEqual(left, right);
 }
+
+/**
+ * KAN-105 (spec D10): the relay's answer to a client's challenge.
+ * HMAC-SHA256 under the relay token over the nonce and the address the
+ * client connected to, so a server elsewhere that forwards the challenge
+ * to the real relay gets back a proof for the wrong address.
+ */
+export function relayProof(relayToken: string, nonce: string, authority: string): string {
+  return crypto.createHmac('sha256', relayToken).update(`relay-proof:v1:${nonce}:${authority}`).digest('hex');
+}

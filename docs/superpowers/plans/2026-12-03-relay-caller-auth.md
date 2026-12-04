@@ -141,6 +141,8 @@ Spec correction, to record in the PR: the spec's route table lists `/api/follow-
 - [ ] **Step 4: Run** the tests and the full web check.
 - [ ] **Step 5: Commit:** `Local clients authenticate to the relay; npm run open (KAN-105)`.
 
+> **Task 3 amendment (2026-12-04, spec D10):** Task 3 also adds `POST /api/session/prove` (unguarded, so the route-coverage test lists it next to exchange), and the clients prove the relay before sending the token. See the spec.
+
 ### Task 4: Browser sign-in and fetch-based feed
 
 **Files:**
