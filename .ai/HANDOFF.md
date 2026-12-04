@@ -1,3 +1,23 @@
+# KAN-105 Task 3 merged; Task 4 started — 2026-12-04
+
+**Shipped**
+- KAN-105 Task 3, #394 (`c93db45`): `npm run open` (`bin/open-ui.js`); `osi-inspect` and `osi-mon` send the relay token, only to `http://127.0.0.1`, with `localhost` connected as `127.0.0.1`; shared reader `bin/relay-token.js`.
+- Follow-up #395 (`404cdc3`), spec D10: an unguarded `POST /api/session/prove` returns HMAC(relay token, nonce plus `127.0.0.1:<listening port>`), and every client sends the token only on a matching proof. James chose this design on 2026-12-04, after review found the clients didn't pin the port.
+
+**Checks**
+- #395's last commit (`9b80a83`): CI all passed; SonarCloud 0; CodeQL 0; Codex found nothing (it reviewed `4b23164`). Security re-review: no findings, confirmed against Next's `initURL`. All code-review findings fixed; two automated-scanner findings fixed, and one High kept with its reasoning in the code.
+- Against a dev relay: a server on 3128 forwarding challenges to the relay on 3127 got no token.
+- Main CI on `404cdc3`: running when this was written.
+
+**Left open**
+- The remote branch `KAN-105-relay-auth-clients` still holds an empty commit after the merge. It isn't needed; delete it with the branch.
+- KAN-45 and KAN-38 still wait on James in SonarCloud.
+
+**Next**
+- KAN-105 Task 4 (browser sign-in, `relayFetch`, a fetch-based SSE reader replacing `EventSource`, the InstallModal flag-on command, Follow Stream e2e observation) in `.worktrees/relay-auth-browser`, branch `KAN-105-relay-auth-browser`. First command: `npx vitest run lib/__tests__/sse-reader.test.ts`.
+
+---
+
 # KAN-105 Task 2 merged; Task 3 started — 2026-12-03
 
 **Shipped**
