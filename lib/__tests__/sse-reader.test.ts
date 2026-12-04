@@ -168,14 +168,21 @@ test('close() aborts the open request', async () => {
   expect(signal.aborted).toBe(true);
 });
 
-test('a line longer than the buffer limit drops it and reconnects', async () => {
+test('the buffer limit is at least the relay\'s own 16 MiB event-line limit', () => {
+  expect(MAX_BUFFERED_BYTES).toBeGreaterThanOrEqual(16 * 1024 * 1024);
+});
+
+test('a line longer than the buffer limit drops it, says so, and reconnects', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
   const s = streamingResponse();
   const h = harness([() => s.response, () => streamingResponse().response]);
   await flush();
   s.push('data: ' + 'x'.repeat(MAX_BUFFERED_BYTES + 1));
   await flush();
   expect(h.messages).toEqual([]);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining('longer than'));
   await vi.advanceTimersByTimeAsync(3000);
   expect(h.calls).toHaveLength(2);
   h.stream.close();
+  errors.mockRestore();
 });

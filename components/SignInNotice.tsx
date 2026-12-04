@@ -14,6 +14,11 @@ export const SIGN_IN_COPY: Partial<Record<SignInState, React.ReactNode>> = {
       This sign-in link has expired or was already used. Run <code>npm run open</code> again.
     </>
   ),
+  'sign-in-failed': (
+    <>
+      Could not complete the sign-in: the relay or the network failed. Check the relay&apos;s log, then run <code>npm run open</code> again.
+    </>
+  ),
 };
 
 export function SignInNotice({ state }: { state: SignInState }) {

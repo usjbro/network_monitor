@@ -60,11 +60,11 @@ test.each([
   expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
 });
 
-test('exchange: a malformed token or a network error is link-invalid', async () => {
-  fetchMock.mockResolvedValueOnce(json({ token: 'short' }));
-  expect(await exchangeSignInCode(CODE)).toBe('link-invalid');
-  fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
-  expect(await exchangeSignInCode(CODE)).toBe('link-invalid');
+test('exchange: a relay or network failure is sign-in-failed, not an expired link', async () => {
+  for (const answer of [() => Promise.resolve(json({ error: 'relay_auth_unavailable' }, 503)), () => Promise.resolve(json({}, 500)), () => Promise.reject(new TypeError('fetch failed')), () => Promise.resolve(json({ token: 'short' }))]) {
+    fetchMock.mockImplementationOnce(answer);
+    expect(await exchangeSignInCode(CODE)).toBe('sign-in-failed');
+  }
   expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
 });
 
@@ -82,6 +82,15 @@ test('relayFetch adds the bearer token when one is stored', async () => {
   const headers = new Headers(init.headers);
   expect(headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
   expect(headers.get('content-type')).toBe('application/json');
+});
+
+test('relayFetch keeps a Request object\'s own headers', async () => {
+  localStorage.setItem(STORAGE_KEY, TOKEN);
+  fetchMock.mockResolvedValue(json({ ok: true }));
+  await relayFetch(new Request('http://127.0.0.1/api/control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }));
+  const headers = new Headers((fetchMock.mock.calls[0][1] as RequestInit).headers);
+  expect(headers.get('content-type')).toBe('application/json');
+  expect(headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
 });
 
 test('relayFetch passes its arguments through untouched when no token is stored', async () => {

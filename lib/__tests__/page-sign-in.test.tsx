@@ -93,3 +93,11 @@ it('in React Strict Mode (dev), the feed still waits for the sign-in exchange', 
   expect(localStorage.getItem(STORAGE_KEY)).toBe(TOKEN);
 });
 
+it('a relay that cannot complete the sign-in says so, rather than blaming the link', async () => {
+  fetchMock.mockResolvedValueOnce(new Response('{"error":"relay_auth_unavailable"}', { status: 503 }));
+  window.history.replaceState(null, '', '/#auth=' + CODE);
+  render(<TerminalApp />);
+  await waitFor(() => expect(screen.getByText(/Could not complete the sign-in/)).toBeTruthy());
+  expect(screen.queryByText(/expired or was already used/)).toBeNull();
+});
+

@@ -61,11 +61,12 @@ export const InstallModal: React.FC<InstallModalProps> = ({ isOpen, onClose, the
 
   const installScriptUrl = `${hostUrl}/api/install`;
 
-  // KAN-105: the token is read from its 0600 file when the command runs and
+  // KAN-105: the token is read from its 0600 file (RELAY_TOKEN_FILE, as the
+  // relay and the CLI clients use it, else the default) when the command runs and
   // handed to curl on stdin (printf is a shell builtin), so it never sits in
   // a command line `ps` can show, in the clipboard, or in shell history.
   const fetchInstaller = relayTokenRequired
-    ? `printf 'Authorization: Bearer %s\\n' "$(cat ~/.network-monitor/relay-token)" | curl -fsS -H @- ${installScriptUrl} | bash`
+    ? `printf 'Authorization: Bearer %s\\n' "$(cat "\${RELAY_TOKEN_FILE:-$HOME/.network-monitor/relay-token}")" | curl -fsS -H @- ${installScriptUrl} | bash`
     : `curl -sSL ${installScriptUrl} | bash`;
   const commands = [
     {
@@ -77,7 +78,7 @@ export const InstallModal: React.FC<InstallModalProps> = ({ isOpen, onClose, the
       title: 'macOS Zsh / Bash Shell Alias',
       desc: 'Add alias to ~/.zshrc or ~/.bashrc',
       code: relayTokenRequired
-        ? `cat >> ~/.zshrc <<'ALIAS'\nalias osi-mon='printf "Authorization: Bearer %s\\n" "$(cat ~/.network-monitor/relay-token)" | curl -fsS -H @- ${installScriptUrl} | bash'\nALIAS\nsource ~/.zshrc`
+        ? `cat >> ~/.zshrc <<'ALIAS'\nalias osi-mon='printf "Authorization: Bearer %s\\n" "$(cat "\${RELAY_TOKEN_FILE:-$HOME/.network-monitor/relay-token}")" | curl -fsS -H @- ${installScriptUrl} | bash'\nALIAS\nsource ~/.zshrc`
         : `echo "alias osi-mon='curl -sSL ${installScriptUrl} | bash'" >> ~/.zshrc && source ~/.zshrc`,
     },
   ];

@@ -154,7 +154,8 @@ describe('InstallModal', () => {
       for (const command of commands) {
         const text = command.textContent ?? '';
         expect(text).toContain('Authorization: Bearer %s');
-        expect(text).toContain('$(cat ~/.network-monitor/relay-token)');
+        // RELAY_TOKEN_FILE when set, as the relay and the CLI clients use it.
+        expect(text).toContain('$(cat "${RELAY_TOKEN_FILE:-$HOME/.network-monitor/relay-token}")');
         expect(text).toContain('curl -fsS -H @-');
         expect(text).not.toMatch(/[0-9a-f]{64}/);
       }

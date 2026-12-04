@@ -205,6 +205,11 @@ export default function TerminalApp() {
   const [controlError, setControlError] = useState<string | null>(null);
   // KAN-105: whether this browser is signed in to a relay that requires it.
   const [signInState, setSignInState] = useState<SignInState>('unknown');
+  // For the storage listener, which must not reload from inside a state updater.
+  const signInStateRef = useRef<SignInState>('unknown');
+  useEffect(() => {
+    signInStateRef.current = signInState;
+  }, [signInState]);
 
   // Connections & Packets State (populated from the live capture stream)
   const [connections, setConnections] = useState<NetworkConnection[]>([]);
@@ -356,11 +361,9 @@ export default function TerminalApp() {
   useEffect(() => {
     const off = onSignInStateChange(setSignInState);
     const onStorage = (event: StorageEvent) => {
-      if (event.key === RELAY_SESSION_KEY && event.newValue) {
-        setSignInState((current) => {
-          if (current === 'signed-out' || current === 'link-invalid') window.location.reload();
-          return current;
-        });
+      const current = signInStateRef.current;
+      if (event.key === RELAY_SESSION_KEY && event.newValue && (current === 'signed-out' || current === 'link-invalid' || current === 'sign-in-failed')) {
+        window.location.reload();
       }
     };
     window.addEventListener('storage', onStorage);
@@ -1694,8 +1697,14 @@ export default function TerminalApp() {
         isOpen={isInstallOpen}
         onClose={() => setIsInstallOpen(false)}
         theme={themeConfig}
-        // Read when the dialog is open, not during the server render.
-        relayTokenRequired={isInstallOpen && (signInState === 'signed-in' || initialSignInState() === 'signed-in')}
+        // Whether the relay requires sign-in, as far as this page has seen:
+        // any state but unknown/not-required means it does. A stored token
+        // counts too (read when the dialog opens, not during the server render).
+        relayTokenRequired={
+          isInstallOpen &&
+          (['signed-in', 'signed-out', 'link-invalid', 'sign-in-failed'].includes(signInState) ||
+            (signInState === 'unknown' && initialSignInState() === 'signed-in'))
+        }
       />
 
       {/* Interactive Bottom CLI Command Bar */}

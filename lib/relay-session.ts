@@ -15,9 +15,10 @@ export const STORAGE_KEY = 'network-monitor.relay-session';
  * - `signed-in`: a token is stored.
  * - `signed-out`: the relay answered 401; run `npm run open`.
  * - `link-invalid`: a sign-in link was used, expired or malformed.
+ * - `sign-in-failed`: the relay or the network failed during the exchange.
  * - `not-required`: the relay runs without RELAY_CALLER_AUTH.
  */
-export type SignInState = 'unknown' | 'signed-in' | 'signed-out' | 'link-invalid' | 'not-required';
+export type SignInState = 'unknown' | 'signed-in' | 'signed-out' | 'link-invalid' | 'sign-in-failed' | 'not-required';
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const listeners = new Set<(state: SignInState) => void>();
@@ -90,21 +91,22 @@ export async function exchangeSignInCode(code: string): Promise<SignInState> {
       cache: 'no-store',
     });
   } catch {
-    return 'link-invalid';
+    return 'sign-in-failed';
   }
   if (response.status === 404) return 'not-required';
-  if (!response.ok) return 'link-invalid';
+  if (response.status === 401) return 'link-invalid';
+  if (!response.ok) return 'sign-in-failed';
   let token: unknown;
   try {
     token = ((await response.json()) as { token?: unknown }).token;
   } catch {
     token = undefined;
   }
-  if (typeof token !== 'string' || !HEX64.test(token)) return 'link-invalid';
+  if (typeof token !== 'string' || !HEX64.test(token)) return 'sign-in-failed';
   try {
     window.localStorage.setItem(STORAGE_KEY, token);
   } catch {
-    return 'link-invalid';
+    return 'sign-in-failed';
   }
   return 'signed-in';
 }
@@ -116,7 +118,9 @@ export async function exchangeSignInCode(code: string): Promise<SignInState> {
  * and reports `signed-out`.
  */
 function fetchWithToken(input: RequestInfo | URL, init: RequestInit | undefined, token: string): Promise<Response> {
-  const headers = new Headers(init?.headers);
+  // A Request's own headers, then any given in init, then the token.
+  const headers = new Headers(input instanceof Request ? input.headers : undefined);
+  new Headers(init?.headers).forEach((value, name) => headers.set(name, value));
   headers.set('Authorization', `Bearer ${token}`);
   return fetch(input, { ...init, headers });
 }

@@ -7,7 +7,10 @@
 // operator to sign in instead of retrying.
 import { relayFetch } from './relay-session';
 
-export const MAX_BUFFERED_BYTES = 1024 * 1024;
+// The relay forwards agent lines of up to 16 MiB (lib/agent-client.ts
+// MAX_EVENT_LINE_BYTES) as single data: lines, so the cap matches it, plus
+// room for the "data: " prefix.
+export const MAX_BUFFERED_BYTES = 16 * 1024 * 1024 + 64;
 const DEFAULT_RECONNECT_MS = 3000;
 
 export interface EventStreamHandlers {
@@ -74,6 +77,7 @@ function openFetchEventStream(url: string, handlers: EventStreamHandlers, option
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let pending = '';
+    let scanned = 0;
     let data: string[] = [];
     let eventName = '';
     const dispatch = () => {
@@ -98,7 +102,9 @@ function openFetchEventStream(url: string, handlers: EventStreamHandlers, option
         if (done || closed) break;
         pending += decoder.decode(value, { stream: true });
         let start = 0;
-        for (let i = 0; i < pending.length; i++) {
+        // Resume where the last chunk's scan stopped, so a long line costs
+        // time in proportion to its length, not its square.
+        for (let i = scanned; i < pending.length; i++) {
           const ch = pending[i];
           if (ch !== '\n' && ch !== '\r') continue;
           // A CR at the end of a chunk may be the first half of CRLF.
@@ -108,8 +114,11 @@ function openFetchEventStream(url: string, handlers: EventStreamHandlers, option
           start = i + 1;
         }
         pending = pending.slice(start);
+        // A trailing CR was left unscanned for a possible CRLF.
+        scanned = pending.endsWith('\r') ? pending.length - 1 : pending.length;
         if (pending.length > MAX_BUFFERED_BYTES) {
           // A line this long is not a feed event; start over on a new connection.
+          console.error(`live feed: dropped a line longer than ${MAX_BUFFERED_BYTES} bytes; reconnecting`);
           pending = '';
           data = [];
           break;
