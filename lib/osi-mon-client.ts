@@ -228,6 +228,10 @@ function proveRelay(url, token, done) {
       if (res.statusCode !== 200) { res.resume(); return finish('failed'); }
       let text = '';
       res.setEncoding('utf8');
+      // A reply cut off mid-body must not leave this connect attempt waiting.
+      res.on('error', function () { finish('failed'); });
+      res.on('aborted', function () { finish('failed'); });
+      res.on('close', function () { finish('failed'); });
       res.on('data', function (chunk) { if (text.length < 1024) text += chunk; });
       res.on('end', function () {
         let proof;

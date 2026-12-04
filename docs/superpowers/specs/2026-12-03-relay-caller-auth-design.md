@@ -125,6 +125,7 @@ Added 2026-12-04 during Task 3 (#394), after review found the clients pinned the
 - `POST /api/session/prove` takes `{"nonce": <64 hex>}` and answers `{"proof": HMAC-SHA256(relay token, "relay-proof:v1:<nonce>:127.0.0.1:<port>")}`. The port is the one the relay is listening on, taken from `request.url`, which Next builds from its own listener, not the `Host` header (checked against a running relay). The route has no caller guard, since a client can't authenticate before it trusts the server. It keeps the cross-site check, reads at most 256 bytes, answers 404 with the flag off, and sends `no-store`.
 - Every local client (`osi-inspect`, `npm run open`, `osi-mon`) sends a fresh nonce first and sends the token only if the proof matches the address it dialled. A server on another port that forwards the challenge to the real relay gets back a proof for the relay's port, not its own, so the client refuses. A 404 means the relay runs without the flag and needs no token.
 - Clients only ever send the token to `http://127.0.0.1` (D4), and fetch with `redirect: 'error'`.
+- **Assumption to keep:** the port binding relies on Next building `request.url` from its own listener options (`resolve-routes.js` `initURL`). That holds while `experimental.trustHostHeader` stays off and nothing sits in front of Next on loopback. A change to either needs D10 revisited.
 
 ### D8. Behind a flag, off by default
 
