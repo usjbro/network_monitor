@@ -173,9 +173,12 @@ async function main() {
   // that wrote it. Checked again before each control message, so a relay
   // that was slow or not yet up at startup still gets the token later. A
   // relay without RELAY_CALLER_AUTH answers 404 and needs none.
-  // Once proven, the token is reused for the rest of the run: the proof is
-  // about who answers at this address, and exit (unregister) must not wait on
-  // a fresh proof. Until then, each message tries again.
+  // Once proven, the token is reused for the rest of the run: exit
+  // (unregister) must not wait on a fresh proof. That is safe because the
+  // token was read once at startup; nothing else can bind the relay's address
+  // while the relay runs, and a restarted relay writes a new token, so a later
+  // listener at this address could only receive a token that no longer works.
+  // Until a proof succeeds, each message tries again.
   let provenToken = null;
   const tokenForNextMessage = async ({ timeoutMs = 10_000 } = {}) => {
     if (provenToken) return provenToken;
@@ -195,9 +198,13 @@ async function main() {
   fs.writeFileSync(keylog, '', { mode: 0o600 }); // created 0600 before the child can ever write to it
 
   let unregistered = false;
+  // The register POST, so unregister can't overtake it: register waits on a
+  // proof first, and a short-lived child can exit before that finishes.
+  let registration = Promise.resolve();
   const cleanup = async (pid) => {
     if (pid !== undefined && !unregistered) {
       unregistered = true;
+      await registration.catch(() => {});
       await sendControlMessage(relayUrl, { type: 'unregister_decrypt_eligible', pid }, await tokenForNextMessage({ timeoutMs: 2000 }));
     }
     try {
@@ -240,7 +247,7 @@ async function main() {
   // keeps that window as small as this API allows.
   if (child.pid !== undefined) {
     // sendControlMessage logs relay failures without rejecting.
-    void tokenForNextMessage().then((token) =>
+    registration = tokenForNextMessage().then((token) =>
       sendControlMessage(relayUrl, {
         type: 'register_decrypt_eligible',
         pid: child.pid,

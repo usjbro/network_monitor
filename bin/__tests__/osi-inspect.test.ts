@@ -248,6 +248,35 @@ describe('relay token', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('unregister never overtakes register, even when the child exits at once', async () => {
+    // Only the first proof (register's) is slow, so without ordering the
+    // exit-time unregister would get its proof first and overtake it.
+    let proofs = 0;
+    server.removeAllListeners('request');
+    server.on('request', (req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => {
+        if (req.url === '/api/session/prove') {
+          const nonce = JSON.parse(raw).nonce;
+          setTimeout(() => {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ proof: expectedProof(TOKEN, nonce, `127.0.0.1:${port}`) }));
+          }, proofs++ === 0 ? 500 : 0);
+          return;
+        }
+        seen.push({ path: JSON.parse(raw).type, authorization: req.headers.authorization });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{}');
+      });
+    });
+    const child = spawn('node', [join(__dirname, '..', 'osi-inspect.js'), 'node', '-e', 'process.exit(0)'], {
+      env: { ...process.env, OSI_INSPECT_RELAY_URL: relayUrl, RELAY_TOKEN_FILE: join(dir, 'relay-token') },
+    });
+    await new Promise((resolve) => child.on('exit', resolve));
+    expect(seen.map((s) => s.path)).toEqual(['register_decrypt_eligible', 'unregister_decrypt_eligible']);
+  });
+
   it('once proven, the token is reused: unregister does not prove again', async () => {
     let proofs = 0;
     server.on('request', (req) => {
