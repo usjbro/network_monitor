@@ -75,6 +75,13 @@ test('a server that cannot prove it is the relay never gets the token', async ()
   expect(r.lines.join('\n')).toContain('did not prove it is the relay');
 });
 
+test('a relay that stops needing the token between prove and bootstrap (404) is reported', async () => {
+  const r = run(() => json({ error: 'not_enabled' }, 404));
+  expect(await r.result).toBe(1);
+  expect(r.opened).toEqual([]);
+  expect(r.lines.join('\n')).toContain('not running with RELAY_CALLER_AUTH=1');
+});
+
 test('a relay without the flag is reported at the proof step', async () => {
   const r = run(() => json({ code: CODE }), 'http://127.0.0.1:3000', 404);
   expect(await r.result).toBe(1);
@@ -189,6 +196,11 @@ test('the default opener fails when xdg-open exits non-zero (no browser or displ
 test('the default opener fails when the tool is missing', async () => {
   const s = fakeSpawn((child) => child.emit('error', new Error('spawn xdg-open ENOENT')));
   await expect(defaultOpener('u', 'linux', s.spawnImpl as never)).rejects.toThrow('ENOENT');
+});
+
+test('an opener ended by a signal (a closed foreground browser) is not a failure', async () => {
+  const s = fakeSpawn((child) => child.emit('exit', null, 'SIGTERM'));
+  await expect(defaultOpener('u', 'linux', s.spawnImpl as never)).resolves.toBeUndefined();
 });
 
 test('macOS uses open', async () => {

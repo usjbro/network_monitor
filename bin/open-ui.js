@@ -31,9 +31,11 @@ function defaultOpener(url, platform = process.platform, spawnImpl = spawn) {
       clearTimeout(timer);
       reject(error);
     });
-    child.once('exit', (code) => {
+    child.once('exit', (code, signal) => {
       clearTimeout(timer);
-      if (code === 0) resolve();
+      // Ended by a signal (for example a foreground browser that was closed):
+      // the URL was handed over, so that isn't a failure to open it.
+      if (code === 0 || (code === null && signal)) resolve();
       else reject(new Error(`${command} exited with ${code}`));
     });
   });
@@ -70,6 +72,10 @@ async function openUi({
   const proven = await proveRelay(base, read.token, { fetchImpl });
   if (proven === 'not-enabled') {
     err('open-ui: the relay is not running with RELAY_CALLER_AUTH=1; open it in your browser directly.');
+    return 1;
+  }
+  if (proven === 'unreachable') {
+    err(`open-ui: could not reach the relay at ${base}.`);
     return 1;
   }
   if (proven !== 'proven') {

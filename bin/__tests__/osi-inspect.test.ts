@@ -209,7 +209,7 @@ describe('relay token', () => {
   let seen: Array<{ path: string; authorization: string | undefined }>;
   let status: number;
   let dir: string;
-  let proveAs: 'valid' | 'wrong';
+  let proveAs: 'valid' | 'wrong' | 'wrong-once';
   let port: number;
 
   beforeEach(async () => {
@@ -226,6 +226,7 @@ describe('relay token', () => {
         if (req.url === '/api/session/prove') {
           const nonce = JSON.parse(raw).nonce;
           const key = proveAs === 'valid' ? TOKEN : 'f'.repeat(64);
+          if (proveAs === 'wrong-once') proveAs = 'valid';
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ proof: expectedProof(key, nonce, `127.0.0.1:${port}`) }));
           return;
@@ -245,6 +246,18 @@ describe('relay token', () => {
   afterEach(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('a failed check is retried before the next control message', async () => {
+    proveAs = 'wrong-once';
+    const child = spawn('node', [join(__dirname, '..', 'osi-inspect.js'), 'node', '-e', 'setTimeout(() => process.exit(0), 150)'], {
+      env: { ...process.env, OSI_INSPECT_RELAY_URL: relayUrl, RELAY_TOKEN_FILE: join(dir, 'relay-token') },
+    });
+    await new Promise((resolve) => child.on('exit', resolve));
+    expect(seen.map((s) => [s.path, s.authorization])).toEqual([
+      ['/api/control', undefined],
+      ['/api/control', `Bearer ${TOKEN}`],
+    ]);
   });
 
   it('the CLI sends no token to a server that cannot prove it is the relay', async () => {

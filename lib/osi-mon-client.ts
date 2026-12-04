@@ -210,7 +210,8 @@ function readRelayToken() {
 // the relay that wrote it: HMAC-SHA256(token, "relay-proof:v1:<nonce>:
 // 127.0.0.1:<port>"), bound to the address dialled, so a server on another
 // port can't forward the challenge to the real relay. Calls back with
-// 'proven', 'not-enabled' (404: the relay needs no token) or 'failed'.
+// 'proven', 'not-enabled' (404: the relay needs no token), 'unreachable'
+// (no answer) or 'failed' (an answer that isn't the relay's proof).
 function proveRelay(url, token, done) {
   const nonce = crypto.randomBytes(32).toString('hex');
   const body = JSON.stringify({ nonce: nonce });
@@ -221,7 +222,7 @@ function proveRelay(url, token, done) {
     done(result);
   }
   const req = http.request(
-    { host: '127.0.0.1', port: url.port || 80, path: '/api/session/prove', method: 'POST', timeout: 2000,
+    { host: '127.0.0.1', port: url.port || 80, path: '/api/session/prove', method: 'POST', timeout: 10000,
       headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } },
     function (res) {
       if (res.statusCode === 404) { res.resume(); return finish('not-enabled'); }
@@ -242,8 +243,8 @@ function proveRelay(url, token, done) {
         finish(crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(proof)) ? 'proven' : 'failed');
       });
     });
-  req.on('timeout', function () { req.destroy(); finish('failed'); });
-  req.on('error', function () { finish('failed'); });
+  req.on('timeout', function () { req.destroy(); finish('unreachable'); });
+  req.on('error', function () { finish('unreachable'); });
   req.end(body);
 }
 
@@ -262,6 +263,13 @@ function connect() {
   proveRelay(url, token, function (result) {
     if (result === 'proven') return openStream(url, token);
     if (result === 'not-enabled') return openStream(url, null);
+    if (result === 'unreachable') {
+      state.problem = 'Cannot reach ' + safe(url) + '. Retrying...';
+      clearFigures();
+      render();
+      retry();
+      return;
+    }
     state.problem = 'The server at ' + safe(SERVER_URL) + ' did not prove it is the relay that wrote ' + safe(relayTokenPath()) + '; not sending the token. Retrying...';
     clearFigures();
     render();

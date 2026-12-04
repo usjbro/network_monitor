@@ -168,18 +168,20 @@ async function main() {
   if (relayToken.ok && !mayCarryToken) {
     process.stderr.write(`osi-inspect: not sending the relay token to ${relayUrl}; it only goes to http://127.0.0.1, the relay's own address.\n`);
   }
-  let token = relayToken.ok && mayCarryToken ? relayToken.token : null;
+  const fileToken = relayToken.ok && mayCarryToken ? relayToken.token : null;
   // Spec D10: send the token only to a server that proves it is the relay
-  // that wrote it. A relay without RELAY_CALLER_AUTH answers 404 and needs none.
-  if (token) {
-    const proven = await proveRelay(relayUrl, token);
-    if (proven !== 'proven') {
-      if (proven === 'failed') {
-        process.stderr.write(`osi-inspect: the server at ${relayUrl} did not prove it is the relay that wrote ${resolveRelayTokenPath()}; not sending the token. Is the relay on another port (set OSI_INSPECT_RELAY_URL)?\n`);
-      }
-      token = null;
+  // that wrote it. Checked again before each control message, so a relay
+  // that was slow or not yet up at startup still gets the token later. A
+  // relay without RELAY_CALLER_AUTH answers 404 and needs none.
+  const tokenForNextMessage = async () => {
+    if (!fileToken) return null;
+    const proven = await proveRelay(relayUrl, fileToken);
+    if (proven === 'proven') return fileToken;
+    if (proven === 'failed') {
+      process.stderr.write(`osi-inspect: the server at ${relayUrl} did not prove it is the relay that wrote ${resolveRelayTokenPath()}; not sending the token. Is the relay on another port (set OSI_INSPECT_RELAY_URL)?\n`);
     }
-  }
+    return null;
+  };
 
   const keylog = keylogPath(dataDir);
   fs.writeFileSync(keylog, '', { mode: 0o600 }); // created 0600 before the child can ever write to it
@@ -188,7 +190,7 @@ async function main() {
   const cleanup = async (pid) => {
     if (pid !== undefined && !unregistered) {
       unregistered = true;
-      await sendControlMessage(relayUrl, { type: 'unregister_decrypt_eligible', pid }, token);
+      await sendControlMessage(relayUrl, { type: 'unregister_decrypt_eligible', pid }, await tokenForNextMessage());
     }
     try {
       fs.unlinkSync(keylog);
@@ -230,11 +232,13 @@ async function main() {
   // keeps that window as small as this API allows.
   if (child.pid !== undefined) {
     // sendControlMessage logs relay failures without rejecting.
-    void sendControlMessage(relayUrl, {
-      type: 'register_decrypt_eligible',
-      pid: child.pid,
-      keylogPath: keylog,
-    }, token);
+    void tokenForNextMessage().then((token) =>
+      sendControlMessage(relayUrl, {
+        type: 'register_decrypt_eligible',
+        pid: child.pid,
+        keylogPath: keylog,
+      }, token),
+    );
   }
 
   child.on('exit', async (code, signal) => {

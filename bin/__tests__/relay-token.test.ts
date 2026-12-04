@@ -94,7 +94,7 @@ test.each([
 test('proveRelay reports a relay without the flag, and an unreachable one', async () => {
   expect(await proveRelay('http://127.0.0.1:3000', TOKEN, { fetchImpl: proofServer(() => ok({}, 404)).fetchImpl })).toBe('not-enabled');
   const down = (async () => { throw new TypeError('fetch failed'); }) as unknown as typeof fetch;
-  expect(await proveRelay('http://127.0.0.1:3000', TOKEN, { fetchImpl: down })).toBe('failed');
+  expect(await proveRelay('http://127.0.0.1:3000', TOKEN, { fetchImpl: down })).toBe('unreachable');
 });
 
 test('the default path is under HOME unless RELAY_TOKEN_FILE is set', () => {

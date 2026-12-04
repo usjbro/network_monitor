@@ -97,9 +97,11 @@ function expectedProof(token, nonce, authority) {
  * the relay that wrote `token`, before the token is sent anywhere. The proof
  * is bound to the address dialled, so a server elsewhere can't forward the
  * challenge to the real relay. Resolves 'proven', 'not-enabled' (404: the
- * relay runs without RELAY_CALLER_AUTH, so no token is needed) or 'failed'.
+ * relay runs without RELAY_CALLER_AUTH, so no token is needed), 'unreachable'
+ * (no answer: not running, or still compiling the route under `next dev`) or
+ * 'failed' (an answer that isn't the relay's proof).
  */
-async function proveRelay(base, token, { fetchImpl = fetch, timeoutMs = 2000 } = {}) {
+async function proveRelay(base, token, { fetchImpl = fetch, timeoutMs = 10_000 } = {}) {
   const url = new URL(base);
   const authority = `127.0.0.1:${url.port || '80'}`;
   const nonce = crypto.randomBytes(32).toString('hex');
@@ -113,7 +115,7 @@ async function proveRelay(base, token, { fetchImpl = fetch, timeoutMs = 2000 } =
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
-    return 'failed';
+    return 'unreachable';
   }
   if (response.status === 404) return 'not-enabled';
   if (response.status !== 200) return 'failed';
