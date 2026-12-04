@@ -173,10 +173,18 @@ async function main() {
   // that wrote it. Checked again before each control message, so a relay
   // that was slow or not yet up at startup still gets the token later. A
   // relay without RELAY_CALLER_AUTH answers 404 and needs none.
-  const tokenForNextMessage = async () => {
+  // Once proven, the token is reused for the rest of the run: the proof is
+  // about who answers at this address, and exit (unregister) must not wait on
+  // a fresh proof. Until then, each message tries again.
+  let provenToken = null;
+  const tokenForNextMessage = async ({ timeoutMs = 10_000 } = {}) => {
+    if (provenToken) return provenToken;
     if (!fileToken) return null;
-    const proven = await proveRelay(relayUrl, fileToken);
-    if (proven === 'proven') return fileToken;
+    const proven = await proveRelay(relayUrl, fileToken, { timeoutMs });
+    if (proven === 'proven') {
+      provenToken = fileToken;
+      return provenToken;
+    }
     if (proven === 'failed') {
       process.stderr.write(`osi-inspect: the server at ${relayUrl} did not prove it is the relay that wrote ${resolveRelayTokenPath()}; not sending the token. Is the relay on another port (set OSI_INSPECT_RELAY_URL)?\n`);
     }
@@ -190,7 +198,7 @@ async function main() {
   const cleanup = async (pid) => {
     if (pid !== undefined && !unregistered) {
       unregistered = true;
-      await sendControlMessage(relayUrl, { type: 'unregister_decrypt_eligible', pid }, await tokenForNextMessage());
+      await sendControlMessage(relayUrl, { type: 'unregister_decrypt_eligible', pid }, await tokenForNextMessage({ timeoutMs: 2000 }));
     }
     try {
       fs.unlinkSync(keylog);

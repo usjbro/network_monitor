@@ -248,6 +248,19 @@ describe('relay token', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('once proven, the token is reused: unregister does not prove again', async () => {
+    let proofs = 0;
+    server.on('request', (req) => {
+      if (req.url === '/api/session/prove') proofs++;
+    });
+    const child = spawn('node', [join(__dirname, '..', 'osi-inspect.js'), 'node', '-e', 'setTimeout(() => process.exit(0), 150)'], {
+      env: { ...process.env, OSI_INSPECT_RELAY_URL: relayUrl, RELAY_TOKEN_FILE: join(dir, 'relay-token') },
+    });
+    await new Promise((resolve) => child.on('exit', resolve));
+    expect(proofs).toBe(1);
+    expect(seen.map((s) => s.authorization)).toEqual([`Bearer ${TOKEN}`, `Bearer ${TOKEN}`]);
+  });
+
   it('a failed check is retried before the next control message', async () => {
     proveAs = 'wrong-once';
     const child = spawn('node', [join(__dirname, '..', 'osi-inspect.js'), 'node', '-e', 'setTimeout(() => process.exit(0), 150)'], {
