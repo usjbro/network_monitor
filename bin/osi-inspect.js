@@ -18,7 +18,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const readline = require('node:readline');
-const { readRelayToken, relayTarget, resolveRelayTokenPath } = require('./relay-token');
+const { proveRelay, readRelayToken, relayTarget, resolveRelayTokenPath } = require('./relay-token');
 
 const BROWSER_BASENAMES = new Set([
   'chrome', 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser',
@@ -102,6 +102,7 @@ async function sendControlMessage(relayUrl, message, token = null) {
     const res = await fetch(`${relayUrl}/api/control`, {
       method: 'POST',
       headers,
+      redirect: 'error',
       body: JSON.stringify(message),
       signal: controller.signal,
     });
@@ -167,16 +168,44 @@ async function main() {
   if (relayToken.ok && !mayCarryToken) {
     process.stderr.write(`osi-inspect: not sending the relay token to ${relayUrl}; it only goes to http://127.0.0.1, the relay's own address.\n`);
   }
-  const token = relayToken.ok && mayCarryToken ? relayToken.token : null;
+  const fileToken = relayToken.ok && mayCarryToken ? relayToken.token : null;
+  // Spec D10: send the token only to a server that proves it is the relay
+  // that wrote it. Checked again before each control message, so a relay
+  // that was slow or not yet up at startup still gets the token later. A
+  // relay without RELAY_CALLER_AUTH answers 404 and needs none.
+  // Once proven, the token is reused for the rest of the run: exit
+  // (unregister) must not wait on a fresh proof. That is safe because the
+  // token was read once at startup; nothing else can bind the relay's address
+  // while the relay runs, and a restarted relay writes a new token, so a later
+  // listener at this address could only receive a token that no longer works.
+  // Until a proof succeeds, each message tries again.
+  let provenToken = null;
+  const tokenForNextMessage = async ({ timeoutMs = 10_000 } = {}) => {
+    if (provenToken) return provenToken;
+    if (!fileToken) return null;
+    const proven = await proveRelay(relayUrl, fileToken, { timeoutMs });
+    if (proven === 'proven') {
+      provenToken = fileToken;
+      return provenToken;
+    }
+    if (proven === 'failed') {
+      process.stderr.write(`osi-inspect: the server at ${relayUrl} did not prove it is the relay that wrote ${resolveRelayTokenPath()}; not sending the token. Is the relay on another port (set OSI_INSPECT_RELAY_URL)?\n`);
+    }
+    return null;
+  };
 
   const keylog = keylogPath(dataDir);
   fs.writeFileSync(keylog, '', { mode: 0o600 }); // created 0600 before the child can ever write to it
 
   let unregistered = false;
+  // The register POST, so unregister can't overtake it: register waits on a
+  // proof first, and a short-lived child can exit before that finishes.
+  let registration = Promise.resolve();
   const cleanup = async (pid) => {
     if (pid !== undefined && !unregistered) {
       unregistered = true;
-      await sendControlMessage(relayUrl, { type: 'unregister_decrypt_eligible', pid }, token);
+      await registration.catch(() => {});
+      await sendControlMessage(relayUrl, { type: 'unregister_decrypt_eligible', pid }, await tokenForNextMessage({ timeoutMs: 2000 }));
     }
     try {
       fs.unlinkSync(keylog);
@@ -218,11 +247,13 @@ async function main() {
   // keeps that window as small as this API allows.
   if (child.pid !== undefined) {
     // sendControlMessage logs relay failures without rejecting.
-    void sendControlMessage(relayUrl, {
-      type: 'register_decrypt_eligible',
-      pid: child.pid,
-      keylogPath: keylog,
-    }, token);
+    registration = tokenForNextMessage().then((token) =>
+      sendControlMessage(relayUrl, {
+        type: 'register_decrypt_eligible',
+        pid: child.pid,
+        keylogPath: keylog,
+      }, token),
+    );
   }
 
   child.on('exit', async (code, signal) => {

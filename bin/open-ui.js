@@ -6,20 +6,37 @@
 // URL fragment (never sent in a request line). It prints neither the token,
 // the code nor the URL.
 const { spawn } = require('node:child_process');
-const { readRelayToken, relayTarget, resolveRelayTokenPath } = require('./relay-token');
+const { proveRelay, readRelayToken, relayTarget, resolveRelayTokenPath } = require('./relay-token');
 
 const CODE = /^[0-9a-f]{64}$/;
 
-/** Resolves once the opener has started; rejects if it can't be started. */
-function defaultOpener(url, platform = process.platform) {
+/**
+ * Resolves once `open`/`xdg-open` has handed the URL to a browser; rejects if
+ * it can't start or exits with an error (no browser, no display). Both tools
+ * normally exit as soon as the browser has the URL; one that keeps running
+ * past OPENER_WAIT_MS is taken as having worked.
+ */
+const OPENER_WAIT_MS = 10_000;
+function defaultOpener(url, platform = process.platform, spawnImpl = spawn) {
   const command = platform === 'darwin' ? 'open' : 'xdg-open';
   return new Promise((resolve, reject) => {
     // No shell: the URL is one argument.
-    const child = spawn(command, [url], { stdio: 'ignore', detached: true });
-    child.once('error', reject);
-    child.once('spawn', () => {
+    const child = spawnImpl(command, [url], { stdio: 'ignore', detached: true });
+    const timer = setTimeout(() => {
       child.unref();
       resolve();
+    }, OPENER_WAIT_MS);
+    timer.unref();
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once('exit', (code, signal) => {
+      clearTimeout(timer);
+      // Ended by a signal (for example a foreground browser that was closed):
+      // the URL was handed over, so that isn't a failure to open it.
+      if (code === 0 || (code === null && signal)) resolve();
+      else reject(new Error(`${command} exited with ${code}`));
     });
   });
 }
@@ -51,11 +68,27 @@ async function openUi({
     return 1;
   }
 
+  // Spec D10: the token goes only to a server that proves it is the relay.
+  const proven = await proveRelay(base, read.token, { fetchImpl });
+  if (proven === 'not-enabled') {
+    err('open-ui: the relay is not running with RELAY_CALLER_AUTH=1; open it in your browser directly.');
+    return 1;
+  }
+  if (proven === 'unreachable') {
+    err(`open-ui: could not reach the relay at ${base}.`);
+    return 1;
+  }
+  if (proven !== 'proven') {
+    err(`open-ui: the server at ${base} did not prove it is the relay that wrote ${tokenFile}; the token was not sent. Is the relay on another port?`);
+    return 1;
+  }
+
   let response;
   try {
     response = await fetchImpl(`${base}/api/session/bootstrap`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${read.token}` },
+      redirect: 'error',
       signal: AbortSignal.timeout(5000),
     });
   } catch {

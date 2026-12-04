@@ -4,6 +4,7 @@
 // readAgentToken: a current-UID 0700 parent, a 0600 regular file with one
 // link, no symlink, exactly 64 lowercase hex characters plus "\n".
 // Never print the token, and never put it in an error message.
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -84,4 +85,49 @@ function relayTarget(relayUrl) {
   return { base, mayCarryToken: url.protocol === 'http:' && url.hostname === '127.0.0.1' };
 }
 
-module.exports = { resolveRelayTokenPath, readRelayToken, relayTarget };
+const PROOF = /^[0-9a-f]{64}$/;
+
+/** The HMAC the relay must answer with (spec D10); same as lib/relay-auth/secrets.ts relayProof. */
+function expectedProof(token, nonce, authority) {
+  return crypto.createHmac('sha256', token).update(`relay-proof:v1:${nonce}:${authority}`).digest('hex');
+}
+
+/**
+ * Asks the server at `base` (already checked by relayTarget) to prove it is
+ * the relay that wrote `token`, before the token is sent anywhere. The proof
+ * is bound to the address dialled, so a server elsewhere can't forward the
+ * challenge to the real relay. Resolves 'proven', 'not-enabled' (404: the
+ * relay runs without RELAY_CALLER_AUTH, so no token is needed), 'unreachable'
+ * (no answer: not running, or still compiling the route under `next dev`) or
+ * 'failed' (an answer that isn't the relay's proof).
+ */
+async function proveRelay(base, token, { fetchImpl = fetch, timeoutMs = 10_000 } = {}) {
+  const url = new URL(base);
+  const authority = `127.0.0.1:${url.port || '80'}`;
+  const nonce = crypto.randomBytes(32).toString('hex');
+  let response;
+  try {
+    response = await fetchImpl(`${base}/api/session/prove`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nonce }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    return 'unreachable';
+  }
+  if (response.status === 404) return 'not-enabled';
+  if (response.status !== 200) return 'failed';
+  let proof;
+  try {
+    proof = (await response.json()).proof;
+  } catch {
+    return 'failed';
+  }
+  if (typeof proof !== 'string' || !PROOF.test(proof)) return 'failed';
+  const expected = Buffer.from(expectedProof(token, nonce, authority), 'latin1');
+  return crypto.timingSafeEqual(expected, Buffer.from(proof, 'latin1')) ? 'proven' : 'failed';
+}
+
+module.exports = { resolveRelayTokenPath, readRelayToken, relayTarget, proveRelay, expectedProof };
