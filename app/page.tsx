@@ -81,12 +81,11 @@ import { InstallModal } from '@/components/InstallModal';
 import { SignInNotice } from '@/components/SignInNotice';
 import { openEventStream } from '@/lib/sse-reader';
 import {
-  exchangeSignInCode,
+  beginSignIn,
   initialSignInState,
   onSignInStateChange,
   relayFetch,
   STORAGE_KEY as RELAY_SESSION_KEY,
-  takeSignInCode,
   type SignInState,
 } from '@/lib/relay-session';
 import { CommandLineBar } from '@/components/CommandLineBar';
@@ -731,15 +730,14 @@ export default function TerminalApp() {
     };
     // KAN-105: a sign-in link (#auth=<code>) is traded for the session token
     // before the feed opens; the fragment is gone from the address bar first.
-    const signIn = takeSignInCode(window);
+    // beginSignIn hands a second run of this effect (React Strict Mode) the
+    // same exchange, so the feed never opens ahead of it.
+    const signIn = beginSignIn(window);
     if (signIn === null) {
       open();
-    } else if ('invalid' in signIn) {
-      // Reported asynchronously, like the exchange result below.
-      void Promise.resolve().then(() => setSignInState('link-invalid'));
-      open();
     } else {
-      void exchangeSignInCode(signIn.code).then((state) => {
+      void signIn.then((state) => {
+        if (disposed) return;
         setSignInState(state);
         open();
       });

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // KAN-105 Task 4: the browser side of sign-in (spec D3).
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { exchangeSignInCode, initialSignInState, onSignInStateChange, relayFetch, STORAGE_KEY, takeSignInCode } from '../relay-session';
+import { beginSignIn, exchangeSignInCode, initialSignInState, onSignInStateChange, relayFetch, resetSignInForTests, STORAGE_KEY, takeSignInCode } from '../relay-session';
 
 const CODE = 'c'.repeat(64);
 const TOKEN = 't'.repeat(0) + 'a'.repeat(64);
@@ -9,6 +9,7 @@ const TOKEN = 't'.repeat(0) + 'a'.repeat(64);
 let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
+  resetSignInForTests();
   localStorage.clear();
   window.history.replaceState(null, '', '/');
   fetchMock = vi.fn();
@@ -105,10 +106,52 @@ test('a 401 clears the stored token and reports signed-out', async () => {
 test('a late 401 for an old token leaves a newer token another tab stored', async () => {
   localStorage.setItem(STORAGE_KEY, TOKEN);
   let answer!: (r: Response) => void;
-  fetchMock.mockReturnValue(new Promise<Response>((resolve) => { answer = resolve; }));
+  fetchMock
+    .mockReturnValueOnce(new Promise<Response>((resolve) => { answer = resolve; }))
+    .mockResolvedValueOnce(json({ ok: true })); // the retry with the newer token
   const pending = relayFetch('/api/control');
   localStorage.setItem(STORAGE_KEY, 'b'.repeat(64)); // another tab signed in meanwhile
   answer(json({}, 401));
-  await pending;
+  expect((await pending).status).toBe(200);
   expect(localStorage.getItem(STORAGE_KEY)).toBe('b'.repeat(64));
 });
+
+test('a late 401 for an old token retries once with the newer token another tab stored, without signing out', async () => {
+  localStorage.setItem(STORAGE_KEY, TOKEN);
+  const states: string[] = [];
+  const off = onSignInStateChange((s) => states.push(s));
+  const NEW = 'b'.repeat(64);
+  fetchMock
+    .mockImplementationOnce(async () => {
+      localStorage.setItem(STORAGE_KEY, NEW); // another tab signed in meanwhile
+      return json({}, 401);
+    })
+    .mockResolvedValueOnce(json({ ok: true }));
+  const response = await relayFetch('/api/control', { method: 'POST', body: '{}' });
+  expect(response.status).toBe(200);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(new Headers((fetchMock.mock.calls[1][1] as RequestInit).headers).get('authorization')).toBe(`Bearer ${NEW}`);
+  expect(states).toEqual([]);
+  off();
+});
+
+test('beginSignIn: the same in-flight exchange is returned to a second caller (React Strict Mode re-runs effects)', async () => {
+  let answer!: (r: Response) => void;
+  fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
+  window.history.replaceState(null, '', '/#auth=' + CODE);
+  const first = beginSignIn(window);
+  const second = beginSignIn(window);
+  expect(first).not.toBeNull();
+  expect(second).toBe(first);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  answer(json({ token: TOKEN }));
+  expect(await second).toBe('signed-in');
+});
+
+test('beginSignIn: null with no fragment and nothing pending; link-invalid for a malformed code', async () => {
+  expect(beginSignIn(window)).toBeNull();
+  window.history.replaceState(null, '', '/#auth=nope');
+  expect(await beginSignIn(window)).toBe('link-invalid');
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import TerminalApp from '@/app/page';
 import { FakeEventSource, setupPageEventSource } from './helpers/page-harness';
-import { STORAGE_KEY } from '@/lib/relay-session';
+import { resetSignInForTests, STORAGE_KEY } from '@/lib/relay-session';
 
 setupPageEventSource();
 
@@ -13,6 +13,7 @@ const TOKEN = 'a'.repeat(64);
 let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
+  resetSignInForTests();
   localStorage.clear();
   window.history.replaceState(null, '', '/');
   fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
@@ -78,3 +79,17 @@ it('a 401 on an API call (not the feed) also shows the notice', async () => {
   expect(screen.getByText(/Not signed in/)).toBeTruthy();
   expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
 });
+
+it('in React Strict Mode (dev), the feed still waits for the sign-in exchange', async () => {
+  const { StrictMode } = await import('react');
+  let answer!: (r: Response) => void;
+  fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
+  window.history.replaceState(null, '', '/#auth=' + CODE);
+  render(<StrictMode><TerminalApp /></StrictMode>);
+  expect(FakeEventSource.instances.filter((s) => !s.closed)).toHaveLength(0);
+  await act(async () => answer(new Response(JSON.stringify({ token: TOKEN }), { status: 200 })));
+  await waitFor(() => expect(FakeEventSource.instances.filter((s) => !s.closed)).toHaveLength(1));
+  expect(fetchMock.mock.calls.filter((c) => c[0] === '/api/session/exchange')).toHaveLength(1);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(TOKEN);
+});
+

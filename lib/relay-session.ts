@@ -57,6 +57,28 @@ export function takeSignInCode(win: Window = window): { code: string } | { inval
   return HEX64.test(code) ? { code } : { invalid: true };
 }
 
+// The sign-in in progress (or finished) for this page load. Module-level so
+// that a second run of the page's effect, which React Strict Mode does in
+// development, waits for the same exchange instead of finding the fragment
+// already gone and opening the feed without a token (Codex on #396).
+let pendingSignIn: Promise<SignInState> | null = null;
+
+/**
+ * Starts the sign-in from `#auth=<code>` if there is one, or returns the one
+ * already started. Null when this page load has no sign-in to wait for.
+ */
+export function beginSignIn(win: Window = window): Promise<SignInState> | null {
+  const taken = takeSignInCode(win);
+  if (taken !== null) {
+    pendingSignIn = 'invalid' in taken ? Promise.resolve('link-invalid') : exchangeSignInCode(taken.code);
+  }
+  return pendingSignIn;
+}
+
+export function resetSignInForTests(): void {
+  pendingSignIn = null;
+}
+
 /** Trades a one-time code for the session token and stores it. */
 export async function exchangeSignInCode(code: string): Promise<SignInState> {
   let response: Response;
@@ -93,24 +115,46 @@ export async function exchangeSignInCode(code: string): Promise<SignInState> {
  * the token it sent, unless another tab has since stored a different one,
  * and reports `signed-out`.
  */
+function fetchWithToken(input: RequestInfo | URL, init: RequestInit | undefined, token: string): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  headers.set('Authorization', `Bearer ${token}`);
+  return fetch(input, { ...init, headers });
+}
+
+function forget(): void {
+  try {
+    window.localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Nothing stored that we can remove; still signed out.
+  }
+}
+
 export async function relayFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const token = storedToken();
   if (!token) {
     const response = await (init === undefined ? fetch(input) : fetch(input, init));
-    if (response.status === 401) emit('signed-out');
+    if (response.status !== 401) return response;
+    const newer = storedToken();
+    if (newer) {
+      const retried = await fetchWithToken(input, init, newer);
+      if (retried.status !== 401) return retried;
+    }
+    emit('signed-out');
     return response;
   }
-  const headers = new Headers(init?.headers);
-  headers.set('Authorization', `Bearer ${token}`);
-  const response = await fetch(input, { ...init, headers });
+  const response = await fetchWithToken(input, init, token);
   if (response.status === 401) {
-    if (storedToken() === token) {
-      try {
-        window.localStorage.removeItem(STORAGE_KEY);
-      } catch {
-        // Nothing stored that we can remove; still signed out.
-      }
+    // Another tab may have signed in while this request was in flight: try
+    // once more with its token rather than signing this tab out.
+    const newer = storedToken();
+    if (newer && newer !== token) {
+      const retried = await fetchWithToken(input, init, newer);
+      if (retried.status !== 401) return retried;
+      if (storedToken() === newer) forget();
+      emit('signed-out');
+      return retried;
     }
+    if (storedToken() === token) forget();
     emit('signed-out');
   }
   return response;
