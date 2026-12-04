@@ -26,6 +26,8 @@ export function osiMonClientSource(origin: string): string {
 
 const http = require('http');
 const https = require('https');
+const fs = require('fs');
+const path = require('path');
 
 const SERVER_URL = ${JSON.stringify(origin)};
 const RECONNECT_MS = 2000;
@@ -160,17 +162,74 @@ function retry() {
   }, RECONNECT_MS);
 }
 
+// KAN-105: a relay running with RELAY_CALLER_AUTH=1 needs its per-launch
+// token, read from a 0600 file in a 0700 directory you own. Read again on
+// each connect, since a restarted relay has a new token. Never printed.
+// Sent only to http://127.0.0.1, the one address the relay binds: "localhost"
+// is connected to as 127.0.0.1, because it can resolve to ::1 first, where
+// another user could be listening on the same port.
+function relayTokenPath() {
+  if (process.env.RELAY_TOKEN_FILE !== undefined) return process.env.RELAY_TOKEN_FILE;
+  return process.env.HOME ? path.join(process.env.HOME, '.network-monitor', 'relay-token') : '';
+}
+function readRelayToken() {
+  const file = relayTokenPath();
+  if (!file || !path.isAbsolute(file) || !process.getuid) return null;
+  let fd;
+  try {
+    const parent = path.dirname(file);
+    const canonicalParent = path.join(fs.realpathSync(path.dirname(parent)), path.basename(parent));
+    const dir = fs.lstatSync(canonicalParent);
+    if (!dir.isDirectory() || dir.isSymbolicLink() || dir.uid !== process.getuid() || (dir.mode & 0o7777) !== 0o700) return null;
+    fd = fs.openSync(path.join(canonicalParent, path.basename(file)), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1 || (stat.mode & 0o7777) !== 0o600) return null;
+    const bytes = Buffer.alloc(66);
+    try {
+      let length = 0;
+      for (;;) {
+        const n = fs.readSync(fd, bytes, length, bytes.length - length, null);
+        if (!n) break;
+        length += n;
+        if (length === bytes.length) break;
+      }
+      const text = bytes.subarray(0, length).toString('latin1');
+      return length === 65 && /^[0-9a-f]{64}\n$/.test(text) ? text.slice(0, 64) : null;
+    } finally {
+      bytes.fill(0);
+    }
+  } catch (err) {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 function connect() {
   let url;
   try {
     url = new URL('/api/stream', SERVER_URL);
+    if (url.hostname === 'localhost') url.hostname = '127.0.0.1';
   } catch (err) {
     state.problem = 'Not a usable server address: ' + safe(SERVER_URL);
     render();
     return;
   }
   const client = url.protocol === 'https:' ? https : http;
-  const req = client.get(url, { headers: { Accept: 'text/event-stream' } }, function (res) {
+  const headers = { Accept: 'text/event-stream' };
+  if (url.protocol === 'http:' && url.hostname === '127.0.0.1') {
+    const token = readRelayToken();
+    if (token) headers.Authorization = 'Bearer ' + token;
+  }
+  const req = client.get(url, { headers: headers }, function (res) {
+    if (res.statusCode === 401) {
+      state.problem = 'The server needs its relay token: ' + safe(relayTokenPath()) + ' is missing, unsafe or from another relay run. Retrying...';
+      clearFigures();
+      render();
+      res.resume();
+      retry();
+      return;
+    }
     if (res.statusCode !== 200) {
       state.problem = 'The server answered HTTP ' + res.statusCode + ' for ' + safe(url) + '. Retrying...';
       clearFigures();

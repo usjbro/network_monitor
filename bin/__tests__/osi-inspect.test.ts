@@ -1,10 +1,10 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { spawnSync, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, existsSync, writeFileSync, utimesSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, writeFileSync, utimesSync, chmodSync } from 'node:fs';
 import { createServer, Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isKnownBrowserBinary, keylogPath, sweepOrphanedKeylogs } from '../osi-inspect.js';
+import { isKnownBrowserBinary, keylogPath, sweepOrphanedKeylogs, sendControlMessage } from '../osi-inspect.js';
 
 describe('isKnownBrowserBinary', () => {
   it('matches common browser binary names', () => {
@@ -197,4 +197,134 @@ describe('decrypt-eligibility registration', () => {
     expect(existsSync(keylogFile!)).toBe(false);
     expect(stderr).toMatch(/osi-inspect: could not reach relay at http:\/\/127\.0\.0\.1:1 for register_decrypt_eligible .*decryption will not be active for this run\./);
   }, 10_000);
+});
+
+// KAN-105 Task 3: with RELAY_CALLER_AUTH on, the relay needs its token.
+describe('relay token', () => {
+  const TOKEN = 'b'.repeat(64);
+  let server: Server;
+  let relayUrl: string;
+  let seen: Array<{ path: string; authorization: string | undefined }>;
+  let status: number;
+  let dir: string;
+
+  beforeEach(async () => {
+    seen = [];
+    status = 200;
+    dir = mkdtempSync(join(tmpdir(), 'osi-inspect-token-'));
+    chmodSync(dir, 0o700);
+    writeFileSync(join(dir, 'relay-token'), TOKEN + '\n', { mode: 0o600 });
+    server = createServer((req, res) => {
+      seen.push({ path: req.url || '', authorization: req.headers.authorization });
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end('{}');
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    if (!address || typeof address !== 'object') throw new Error('no port');
+    relayUrl = `http://127.0.0.1:${address.port}`;
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('sends the bearer token when given one, and no header otherwise', async () => {
+    expect(await sendControlMessage(relayUrl, { type: 'pause' }, TOKEN)).toBe(true);
+    expect(await sendControlMessage(relayUrl, { type: 'pause' })).toBe(true);
+    expect(seen.map((s) => s.authorization)).toEqual([`Bearer ${TOKEN}`, undefined]);
+  });
+
+  it('explains a 401 without printing the token', async () => {
+    status = 401;
+    const writes: string[] = [];
+    const original = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string) => {
+      writes.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      expect(await sendControlMessage(relayUrl, { type: 'pause' }, TOKEN)).toBe(false);
+    } finally {
+      process.stderr.write = original;
+    }
+    expect(writes.join('')).toContain('relay requires its token');
+    expect(writes.join('')).not.toContain(TOKEN);
+  });
+
+  it('the CLI reads RELAY_TOKEN_FILE and sends it on register and unregister', async () => {
+    const child = spawn('node', [join(__dirname, '..', 'osi-inspect.js'), 'node', '-e', 'setTimeout(() => process.exit(0), 50)'], {
+      env: { ...process.env, OSI_INSPECT_RELAY_URL: relayUrl, RELAY_TOKEN_FILE: join(dir, 'relay-token') },
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => (stderr += chunk));
+    const exitCode: number = await new Promise((resolve) => child.on('exit', (code) => resolve(code ?? -1)));
+    expect(exitCode).toBe(0);
+    expect(seen.length).toBe(2);
+    for (const s of seen) expect(s.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(stderr).not.toContain(TOKEN);
+  });
+
+  it('the CLI never sends the token to a relay URL other than http://127.0.0.1', async () => {
+    const port = relayUrl.split(':').pop();
+    const child = spawn('node', [join(__dirname, '..', 'osi-inspect.js'), 'node', '-e', 'setTimeout(() => process.exit(0), 50)'], {
+      // localhost is pinned to 127.0.0.1 (still gets the token); [::1] does not.
+      env: { ...process.env, OSI_INSPECT_RELAY_URL: `http://localhost:${port}`, RELAY_TOKEN_FILE: join(dir, 'relay-token') },
+    });
+    await new Promise((resolve) => child.on('exit', resolve));
+    expect(seen.map((s) => s.authorization)).toEqual([`Bearer ${TOKEN}`, `Bearer ${TOKEN}`]);
+  });
+
+  it('a 401 with no token sent says no token was sent, and names unregister honestly', async () => {
+    status = 401;
+    const writes: string[] = [];
+    const original = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string) => {
+      writes.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      await sendControlMessage(relayUrl, { type: 'unregister_decrypt_eligible', pid: 1 });
+    } finally {
+      process.stderr.write = original;
+    }
+    expect(writes.join('')).toContain('no relay token was sent');
+    expect(writes.join('')).toContain('may keep this PID registered');
+    expect(writes.join('')).not.toContain('decryption will not be active');
+  });
+
+  it('the CLI with no token file sends no header and says nothing about it', async () => {
+    const child = spawn('node', [join(__dirname, '..', 'osi-inspect.js'), 'node', '-e', 'setTimeout(() => process.exit(0), 50)'], {
+      env: { ...process.env, OSI_INSPECT_RELAY_URL: relayUrl, RELAY_TOKEN_FILE: join(dir, 'absent') },
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => (stderr += chunk));
+    await new Promise((resolve) => child.on('exit', resolve));
+    expect(seen.map((s) => s.authorization)).toEqual([undefined, undefined]);
+    expect(stderr).not.toContain('relay token');
+  });
+});
+
+describe('relay token target (KAN-105)', () => {
+  it('says so when the relay URL is not 127.0.0.1, and sends no token', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'osi-inspect-target-'));
+    chmodSync(dir, 0o700);
+    writeFileSync(join(dir, 'relay-token'), 'c'.repeat(64) + '\n', { mode: 0o600 });
+    try {
+      const child = spawn('node', [join(__dirname, '..', 'osi-inspect.js'), 'node', '-e', 'process.exit(0)'], {
+        env: { ...process.env, OSI_INSPECT_RELAY_URL: 'http://[::1]:9', RELAY_TOKEN_FILE: join(dir, 'relay-token') },
+      });
+      let stderr = '';
+      child.stderr.on('data', (chunk) => (stderr += chunk));
+      await new Promise((resolve) => child.on('exit', resolve));
+      expect(stderr).toContain('not sending the relay token to http://[::1]:9');
+      expect(stderr).not.toContain('c'.repeat(64));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -53,6 +53,8 @@ npx osi-inspect <command> [args...]
 
 (Launching a browser this way needs an extra `--yes-decrypt-entire-browser` flag, since that decrypts everything the browser does, not just one request.)
 
+If the relay runs with `RELAY_CALLER_AUTH=1` (off by default; KAN-105, in progress), `osi-inspect` reads the relay token from `~/.network-monitor/relay-token` itself, and `npm run open` signs a browser in. See [getting-started.md](docs/getting-started.md#optional-features).
+
 ## Connections and Trust Boundaries
 
 Everything listens on `127.0.0.1` only. The relay dials the agent, the browser dials the relay, and LAN access is an opt-in mTLS front door (`deploy/`). A planned fleet mode keeps this rule: devices accept no inbound connections, and a separate uplink process connects **out** to a central ingest service. See [Architecture → Connection flow and trust boundaries](docs/architecture.md#connection-flow-and-trust-boundaries) and [Security](docs/security.md).

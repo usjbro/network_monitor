@@ -1,3 +1,21 @@
+# KAN-105 Task 2 merged; Task 3 started — 2026-12-03
+
+**Shipped**
+- KAN-105 Task 2, #393 (`e1be4f1`): with `RELAY_CALLER_AUTH=1`, all nine relay API routes run the caller guard first. New `POST /api/session/bootstrap` (relay token only, returns a one-time code) and `POST /api/session/exchange` (cross-site checked, 256-byte body, returns the session token). `instrumentation.ts` writes the token file at startup.
+
+**Checks**
+- On #393's last commit (`db54515`): CI all passed; SonarCloud 0; CodeQL 0; Snyk passed; Codex found nothing (it reviewed `9b86d51`). Security review: no findings. Six review points fixed.
+- The route-coverage test caught all three deliberate breaks. A flag-on dev relay on port 3127 behaved as specified (results in #393's description).
+- Main CI on `e1be4f1`: running when this was written.
+
+**Left open**
+- KAN-45 and KAN-38 still wait on James in SonarCloud.
+
+**Next**
+- KAN-105 Task 3 (`npm run open`, `osi-inspect`, `osi-mon`, install docs) in `.worktrees/relay-auth-clients`, branch `KAN-105-relay-auth-clients`. First command: `npx vitest run bin/__tests__/open-ui.test.ts`.
+
+---
+
 # KAN-105 Task 1 merged; Task 2 started — 2026-12-03
 
 **Shipped**

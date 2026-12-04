@@ -18,6 +18,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const readline = require('node:readline');
+const { readRelayToken, relayTarget, resolveRelayTokenPath } = require('./relay-token');
 
 const BROWSER_BASENAMES = new Set([
   'chrome', 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser',
@@ -84,16 +85,37 @@ function confirmBrowserWrap(command) {
 // best-effort" posture as EnrichmentClient elsewhere in this repo). A short
 // timeout keeps a hung/unreachable relay from stalling the wrapped process's
 // startup or exit.
-async function sendControlMessage(relayUrl, message) {
+//
+// KAN-105: `token` is the relay token, sent when the relay token file was
+// readable. A relay without RELAY_CALLER_AUTH ignores it.
+/**
+ * @param {string} relayUrl
+ * @param {{ type: string } & Record<string, unknown>} message
+ * @param {string | null} [token]
+ */
+async function sendControlMessage(relayUrl, message, token = null) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 2000);
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
   try {
     const res = await fetch(`${relayUrl}/api/control`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(message),
       signal: controller.signal,
     });
+    if (res.status === 401) {
+      const file = resolveRelayTokenPath() || 'RELAY_TOKEN_FILE (HOME is unset)';
+      const why = token
+        ? `the token in ${file} is from another relay run`
+        : `no relay token was sent (${file} is missing, unsafe, or the relay isn't at http://127.0.0.1)`;
+      const effect = message.type === 'unregister_decrypt_eligible'
+        ? 'the relay may keep this PID registered until it restarts'
+        : 'decryption will not be active for this run';
+      process.stderr.write(`osi-inspect: relay requires its token for ${message.type}; ${why} — ${effect}.\n`);
+      return false;
+    }
     if (!res.ok) {
       process.stderr.write(`osi-inspect: relay rejected ${message.type} (HTTP ${res.status}) — decryption may not be active for this run.\n`);
       return false;
@@ -135,7 +157,17 @@ async function main() {
   // Overridable for tests and for non-default relay ports/hosts; defaults to
   // the same loopback address+port every other piece of this app assumes
   // (see CLAUDE.md — the relay is always bound to 127.0.0.1:3000).
-  const relayUrl = process.env.OSI_INSPECT_RELAY_URL || 'http://127.0.0.1:3000';
+  const { base: relayUrl, mayCarryToken } = relayTarget(process.env.OSI_INSPECT_RELAY_URL || 'http://127.0.0.1:3000');
+  // KAN-105: read once. Missing is normal (relay without RELAY_CALLER_AUTH);
+  // a file that exists but fails the checks is worth a line.
+  const relayToken = readRelayToken();
+  if (!relayToken.ok && relayToken.reason === 'unsafe') {
+    process.stderr.write(`osi-inspect: ignoring unsafe relay token file ${resolveRelayTokenPath()} (it must be 0600 in a 0700 directory you own).\n`);
+  }
+  if (relayToken.ok && !mayCarryToken) {
+    process.stderr.write(`osi-inspect: not sending the relay token to ${relayUrl}; it only goes to http://127.0.0.1, the relay's own address.\n`);
+  }
+  const token = relayToken.ok && mayCarryToken ? relayToken.token : null;
 
   const keylog = keylogPath(dataDir);
   fs.writeFileSync(keylog, '', { mode: 0o600 }); // created 0600 before the child can ever write to it
@@ -144,7 +176,7 @@ async function main() {
   const cleanup = async (pid) => {
     if (pid !== undefined && !unregistered) {
       unregistered = true;
-      await sendControlMessage(relayUrl, { type: 'unregister_decrypt_eligible', pid });
+      await sendControlMessage(relayUrl, { type: 'unregister_decrypt_eligible', pid }, token);
     }
     try {
       fs.unlinkSync(keylog);
@@ -190,7 +222,7 @@ async function main() {
       type: 'register_decrypt_eligible',
       pid: child.pid,
       keylogPath: keylog,
-    });
+    }, token);
   }
 
   child.on('exit', async (code, signal) => {
