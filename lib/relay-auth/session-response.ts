@@ -1,6 +1,7 @@
 // KAN-105: shared helpers for the /api/session routes.
 
 export const EXCHANGE_MAX_BODY_BYTES = 256;
+export const PROVE_MAX_BODY_BYTES = 256;
 
 /** JSON that no cache keeps: these bodies carry codes and tokens. */
 export function sessionJson(body: unknown, status: number): Response {
@@ -39,4 +40,14 @@ export async function readBoundedBody(request: Request, max: number): Promise<Bo
     return { ok: false, reason: 'unreadable' };
   }
   return { ok: true, text: Buffer.concat(chunks).toString('utf8') };
+}
+
+/**
+ * KAN-105 (spec D10): the address this request arrived on, as the client
+ * dialled it. Next builds request.url from the server's own listener, not
+ * the Host header (checked against a running relay in KAN-105 Task 3).
+ */
+export function listenerAuthority(request: Request): string {
+  const url = new URL(request.url);
+  return `127.0.0.1:${url.port || '80'}`;
 }

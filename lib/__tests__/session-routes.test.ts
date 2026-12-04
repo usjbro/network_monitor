@@ -6,6 +6,8 @@ import path from 'node:path';
 import { NextRequest } from 'next/server';
 import { POST as bootstrap } from '@/app/api/session/bootstrap/route';
 import { POST as exchange } from '@/app/api/session/exchange/route';
+import { POST as prove } from '@/app/api/session/prove/route';
+import { relayProof } from '../relay-auth/secrets';
 import { getRelayAuth, resetRelayAuthForTests } from '../relay-auth/state';
 
 let dir = '';
@@ -119,6 +121,41 @@ test('an exchange body over 256 bytes is refused, and the code still works', asy
   const oversized = JSON.stringify({ code, pad: 'x'.repeat(256) });
   expect((await exchange(exchangeRequest(oversized))).status).toBe(413);
   expect((await exchange(exchangeRequest(JSON.stringify({ code })))).status).toBe(200);
+});
+
+function proveRequest(body: string, headers: Record<string, string> = {}) {
+  return new NextRequest('http://127.0.0.1:3127/api/session/prove', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body,
+  });
+}
+
+test('prove answers with the HMAC bound to the listening address, not the Host header', async () => {
+  const nonce = 'a'.repeat(64);
+  const response = await prove(proveRequest(JSON.stringify({ nonce }), { Host: '127.0.0.1:3000' }));
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  const { proof } = (await response.json()) as { proof: string };
+  expect(proof).toBe(relayProof(ready().relayToken, nonce, '127.0.0.1:3127'));
+  expect(proof).not.toBe(relayProof(ready().relayToken, nonce, '127.0.0.1:3000'));
+});
+
+test.each(['', '{}', '{"nonce":42}', JSON.stringify({ nonce: 'A'.repeat(64) }), JSON.stringify({ nonce: 'a'.repeat(63) })])(
+  'prove refuses %j',
+  async (body) => {
+    ready();
+    expect((await prove(proveRequest(body))).status).toBe(400);
+  },
+);
+
+test('prove is cross-site checked, bounded, and 404 with the flag off', async () => {
+  ready();
+  expect((await prove(proveRequest(JSON.stringify({ nonce: 'a'.repeat(64) }), { 'Sec-Fetch-Site': 'cross-site' }))).status).toBe(403);
+  expect((await prove(proveRequest(JSON.stringify({ nonce: 'a'.repeat(64), pad: 'x'.repeat(256) })))).status).toBe(413);
+  vi.stubEnv('RELAY_CALLER_AUTH', '');
+  resetRelayAuthForTests();
+  expect((await prove(proveRequest(JSON.stringify({ nonce: 'a'.repeat(64) })))).status).toBe(404);
 });
 
 test('with the flag off both routes answer 404', async () => {

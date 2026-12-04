@@ -6,7 +6,7 @@
 // URL fragment (never sent in a request line). It prints neither the token,
 // the code nor the URL.
 const { spawn } = require('node:child_process');
-const { readRelayToken, relayTarget, resolveRelayTokenPath } = require('./relay-token');
+const { proveRelay, readRelayToken, relayTarget, resolveRelayTokenPath } = require('./relay-token');
 
 const CODE = /^[0-9a-f]{64}$/;
 
@@ -51,11 +51,23 @@ async function openUi({
     return 1;
   }
 
+  // Spec D10: the token goes only to a server that proves it is the relay.
+  const proven = await proveRelay(base, read.token, { fetchImpl });
+  if (proven === 'not-enabled') {
+    err('open-ui: the relay is not running with RELAY_CALLER_AUTH=1; open it in your browser directly.');
+    return 1;
+  }
+  if (proven !== 'proven') {
+    err(`open-ui: the server at ${base} did not prove it is the relay that wrote ${tokenFile}; the token was not sent. Is the relay on another port?`);
+    return 1;
+  }
+
   let response;
   try {
     response = await fetchImpl(`${base}/api/session/bootstrap`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${read.token}` },
+      redirect: 'error',
       signal: AbortSignal.timeout(5000),
     });
   } catch {

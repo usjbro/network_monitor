@@ -11,8 +11,9 @@ import { NextRequest } from 'next/server';
 import { resetRelayAuthForTests } from '../relay-auth/state';
 
 const ROOT = path.resolve(__dirname, '..', '..');
-// The one route that can't require the credential it hands out.
-const UNGUARDED = new Set(['app/api/session/exchange/route.ts']);
+// Routes that can't require a credential: exchange hands one out, and prove
+// is how a client checks the relay before trusting it with one (spec D10).
+const UNGUARDED = new Set(['app/api/session/exchange/route.ts', 'app/api/session/prove/route.ts']);
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const;
 
 function walk(dir: string, match: (name: string) => boolean): string[] {

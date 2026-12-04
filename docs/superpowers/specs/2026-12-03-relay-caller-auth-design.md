@@ -118,6 +118,14 @@ The agent therefore also reads `RELAY_CALLER_AUTH`. When it is exactly `1`, live
 
 The cost: with the flag on, every application's loopback traffic on those two ports is missing from captures, as it already is with Follow Stream on. No wire change.
 
+### D10. The relay proves itself before a client sends the token
+
+Added 2026-12-04 during Task 3 (#394), after review found the clients pinned the host to `127.0.0.1` but not the port. With the relay on 3100 (the Follow Stream setup), `osi-inspect` and `npm run open` default to `127.0.0.1:3000`, where another local user could listen and collect the current token. James chose this option in chat.
+
+- `POST /api/session/prove` takes `{"nonce": <64 hex>}` and answers `{"proof": HMAC-SHA256(relay token, "relay-proof:v1:<nonce>:127.0.0.1:<port>")}`. The port is the one the relay is listening on, taken from `request.url`, which Next builds from its own listener, not the `Host` header (checked against a running relay). The route has no caller guard, since a client can't authenticate before it trusts the server. It keeps the cross-site check, reads at most 256 bytes, answers 404 with the flag off, and sends `no-store`.
+- Every local client (`osi-inspect`, `npm run open`, `osi-mon`) sends a fresh nonce first and sends the token only if the proof matches the address it dialled. A server on another port that forwards the challenge to the real relay gets back a proof for the relay's port, not its own, so the client refuses. A 404 means the relay runs without the flag and needs no token.
+- Clients only ever send the token to `http://127.0.0.1` (D4), and fetch with `redirect: 'error'`.
+
 ### D8. Behind a flag, off by default
 
 `RELAY_CALLER_AUTH=1` turns all of this on. Like `FOLLOW_STREAM`, only exactly `1` counts. Registered in `docs/feature-flags.md` as off by default (Standing Rule 6). With the flag off, behaviour is unchanged, and no token file or proxy secret is read or written. **It must be on before any LAN enablement of Follow Stream** (Follow Stream spec D6, and James's recorded decision). Turning it on by default is a separate later item, after the flag has been run for a while.

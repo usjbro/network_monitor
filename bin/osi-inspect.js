@@ -18,7 +18,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const readline = require('node:readline');
-const { readRelayToken, relayTarget, resolveRelayTokenPath } = require('./relay-token');
+const { proveRelay, readRelayToken, relayTarget, resolveRelayTokenPath } = require('./relay-token');
 
 const BROWSER_BASENAMES = new Set([
   'chrome', 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser',
@@ -102,6 +102,7 @@ async function sendControlMessage(relayUrl, message, token = null) {
     const res = await fetch(`${relayUrl}/api/control`, {
       method: 'POST',
       headers,
+      redirect: 'error',
       body: JSON.stringify(message),
       signal: controller.signal,
     });
@@ -167,7 +168,18 @@ async function main() {
   if (relayToken.ok && !mayCarryToken) {
     process.stderr.write(`osi-inspect: not sending the relay token to ${relayUrl}; it only goes to http://127.0.0.1, the relay's own address.\n`);
   }
-  const token = relayToken.ok && mayCarryToken ? relayToken.token : null;
+  let token = relayToken.ok && mayCarryToken ? relayToken.token : null;
+  // Spec D10: send the token only to a server that proves it is the relay
+  // that wrote it. A relay without RELAY_CALLER_AUTH answers 404 and needs none.
+  if (token) {
+    const proven = await proveRelay(relayUrl, token);
+    if (proven !== 'proven') {
+      if (proven === 'failed') {
+        process.stderr.write(`osi-inspect: the server at ${relayUrl} did not prove it is the relay that wrote ${resolveRelayTokenPath()}; not sending the token. Is the relay on another port (set OSI_INSPECT_RELAY_URL)?\n`);
+      }
+      token = null;
+    }
+  }
 
   const keylog = keylogPath(dataDir);
   fs.writeFileSync(keylog, '', { mode: 0o600 }); // created 0600 before the child can ever write to it

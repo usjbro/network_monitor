@@ -5,6 +5,7 @@ import { createServer, Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isKnownBrowserBinary, keylogPath, sweepOrphanedKeylogs, sendControlMessage } from '../osi-inspect.js';
+import { expectedProof } from '../relay-token.js';
 
 describe('isKnownBrowserBinary', () => {
   it('matches common browser binary names', () => {
@@ -153,7 +154,8 @@ describe('decrypt-eligibility registration', () => {
       join(__dirname, '..', 'osi-inspect.js'),
       'node', '-e', 'setTimeout(() => process.exit(0), 50)',
     ], {
-      env: { ...process.env, OSI_INSPECT_RELAY_URL: relayUrl },
+      // No relay token file, so no proof request: only the control POSTs.
+      env: { ...process.env, OSI_INSPECT_RELAY_URL: relayUrl, RELAY_TOKEN_FILE: '/nonexistent/relay-token' },
     });
 
     const exitCode: number = await new Promise((resolve) => child.on('exit', (code) => resolve(code ?? -1)));
@@ -207,17 +209,28 @@ describe('relay token', () => {
   let seen: Array<{ path: string; authorization: string | undefined }>;
   let status: number;
   let dir: string;
+  let proveAs: 'valid' | 'wrong';
+  let port: number;
 
   beforeEach(async () => {
     seen = [];
     status = 200;
+    proveAs = 'valid';
     dir = mkdtempSync(join(tmpdir(), 'osi-inspect-token-'));
     chmodSync(dir, 0o700);
     writeFileSync(join(dir, 'relay-token'), TOKEN + '\n', { mode: 0o600 });
     server = createServer((req, res) => {
-      seen.push({ path: req.url || '', authorization: req.headers.authorization });
-      req.resume();
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
       req.on('end', () => {
+        if (req.url === '/api/session/prove') {
+          const nonce = JSON.parse(raw).nonce;
+          const key = proveAs === 'valid' ? TOKEN : 'f'.repeat(64);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ proof: expectedProof(key, nonce, `127.0.0.1:${port}`) }));
+          return;
+        }
+        seen.push({ path: req.url || '', authorization: req.headers.authorization });
         res.writeHead(status, { 'Content-Type': 'application/json' });
         res.end('{}');
       });
@@ -225,12 +238,26 @@ describe('relay token', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
     const address = server.address();
     if (!address || typeof address !== 'object') throw new Error('no port');
+    port = address.port;
     relayUrl = `http://127.0.0.1:${address.port}`;
   });
 
   afterEach(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('the CLI sends no token to a server that cannot prove it is the relay', async () => {
+    proveAs = 'wrong';
+    const child = spawn('node', [join(__dirname, '..', 'osi-inspect.js'), 'node', '-e', 'setTimeout(() => process.exit(0), 50)'], {
+      env: { ...process.env, OSI_INSPECT_RELAY_URL: relayUrl, RELAY_TOKEN_FILE: join(dir, 'relay-token') },
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => (stderr += chunk));
+    await new Promise((resolve) => child.on('exit', resolve));
+    expect(seen.map((s) => s.authorization)).toEqual([undefined, undefined]);
+    expect(stderr).toContain('did not prove it is the relay');
+    expect(stderr).not.toContain(TOKEN);
   });
 
   it('sends the bearer token when given one, and no header otherwise', async () => {
