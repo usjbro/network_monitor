@@ -5,6 +5,7 @@ import {
 } from '@/lib/stream-render';
 import type { FollowRow } from '@/lib/stream-render';
 import type { FollowAccumulation, FollowDirectionAccumulation, NetworkConnection } from '@/lib/types';
+import { relayFetch } from '@/lib/relay-session';
 
 type Direction = 'c2s' | 's2c';
 
@@ -115,7 +116,8 @@ export function FollowStreamView(props: FollowStreamViewProps) {
 }
 
 function SelectedFollowStream({ connection, onClose }: FollowStreamViewProps) {
-  const [session] = useState(() => createFollowStreamSession(fetch));
+  // KAN-105: relayFetch sends the session token when one is stored.
+  const [session] = useState(() => createFollowStreamSession(relayFetch));
   const [state, setState] = useState<ViewState>({ view: null, status: 'loading' });
   const [hex, setHex] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);

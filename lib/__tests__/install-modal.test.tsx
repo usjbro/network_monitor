@@ -143,4 +143,29 @@ describe('InstallModal', () => {
     fireEvent.click(headerCloseButton);
     expect(onClose).toHaveBeenCalled();
   });
+
+  // KAN-105: with relay caller authentication on, /api/install needs the
+  // relay token, read from its file when the command runs, never pasted in.
+  describe('when the relay requires its token', () => {
+    it('both commands read the token from its file and pass it on stdin', () => {
+      render(<InstallModal isOpen onClose={() => {}} theme={theme} relayTokenRequired />);
+      const commands = screen.getAllByText(/api\/install/);
+      expect(commands).toHaveLength(2);
+      for (const command of commands) {
+        const text = command.textContent ?? '';
+        expect(text).toContain('Authorization: Bearer %s');
+        expect(text).toContain('$(cat ~/.network-monitor/relay-token)');
+        expect(text).toContain('curl -fsS -H @-');
+        expect(text).not.toMatch(/[0-9a-f]{64}/);
+      }
+    });
+
+    it('without it, the commands are unchanged', () => {
+      render(<InstallModal isOpen onClose={() => {}} theme={theme} relayTokenRequired={false} />);
+      for (const command of screen.getAllByText(/api\/install/)) {
+        expect(command.textContent).not.toContain('Authorization');
+        expect(command.textContent).toMatch(/curl -sSL .*\/api\/install \| bash/);
+      }
+    });
+  });
 });

@@ -5,6 +5,7 @@
 import { mapTcpSamplesReply } from './agent-mapping';
 import { accumulate, emptyState, requestFor, type TcpGraphState, type TcpSamplesQuery } from './tcp-graphs';
 import type { TcpSamplesPage } from './types';
+import { relayFetch } from './relay-session';
 
 export const POLL_INTERVAL_MS = 1000;
 export const MAX_FOLLOW_UPS = 4;
@@ -14,7 +15,7 @@ export type FetchResult = { ok: true; page: TcpSamplesPage } | { ok: false; stat
 export type TcpSamplesFetch = (query: TcpSamplesQuery, signal: AbortSignal) => Promise<FetchResult>;
 type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
-export async function fetchTcpSamples(query: TcpSamplesQuery, signal: AbortSignal, fetchImpl: FetchLike = fetch): Promise<FetchResult> {
+export async function fetchTcpSamples(query: TcpSamplesQuery, signal: AbortSignal, fetchImpl: FetchLike = relayFetch): Promise<FetchResult> {
   let res: Response;
   try {
     res = await fetchImpl('/api/tcp-samples', {

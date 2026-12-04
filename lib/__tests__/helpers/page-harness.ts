@@ -4,31 +4,43 @@
 import { act, cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { TICK_STATE_EVENT_TYPES } from '../../agent-mapping';
+import { setEventStreamFactoryForTests, type EventStreamHandlers } from '../../sse-reader';
 
+/**
+ * The page's live feed in tests. KAN-105 moved the page from EventSource to
+ * lib/sse-reader's fetch-based reader; the harness installs a factory that
+ * hands each feed one of these, so tests still deliver events synchronously
+ * through `onmessage` with an EventSource-shaped `{ data }`.
+ */
 export class FakeEventSource {
   static instances: FakeEventSource[] = [];
   onmessage: ((event: MessageEvent) => void) | null = null;
   onerror: (() => void) | null = null;
-  constructor(public url: string) { FakeEventSource.instances.push(this); }
-  close(): void {}
+  closed = false;
+  constructor(public url: string, public handlers?: EventStreamHandlers) {
+    FakeEventSource.instances.push(this);
+    if (handlers) this.onmessage = (event) => handlers.onMessage(event.data as string);
+  }
+  close(): void {
+    this.closed = true;
+  }
 }
 
 /**
- * Installs the fake EventSource (with an empty `instances` list) and a
- * matchMedia stub: jsdom has no matchMedia, and InstallModal (part of the
- * page) reads it on mount. Returns a function that puts both back.
+ * Installs the fake feed (with an empty `instances` list) and a matchMedia
+ * stub: jsdom has no matchMedia, and InstallModal (part of the page) reads it
+ * on mount. Returns a function that puts both back.
  */
 function installEventSource(): () => void {
   FakeEventSource.instances = [];
-  const originalEventSource = global.EventSource;
   const originalMatchMedia = window.matchMedia;
-  global.EventSource = FakeEventSource as unknown as typeof EventSource;
+  setEventStreamFactoryForTests((url, handlers) => new FakeEventSource(url, handlers));
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
     matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(),
     addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
   }));
   return () => {
-    global.EventSource = originalEventSource;
+    setEventStreamFactoryForTests(null);
     window.matchMedia = originalMatchMedia;
   };
 }

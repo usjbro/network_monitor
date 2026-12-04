@@ -20,9 +20,11 @@ interface InstallModalProps {
   isOpen: boolean;
   onClose: () => void;
   theme: ThemeConfig;
+  /** KAN-105: the relay runs with RELAY_CALLER_AUTH=1, so /api/install needs its token. */
+  relayTokenRequired?: boolean;
 }
 
-export const InstallModal: React.FC<InstallModalProps> = ({ isOpen, onClose, theme }) => {
+export const InstallModal: React.FC<InstallModalProps> = ({ isOpen, onClose, theme, relayTokenRequired = false }) => {
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const copyAttempt = useRef(0);
   const [activeTab, setActiveTab] = useState<'cli' | 'pwa'>('cli');
@@ -59,16 +61,24 @@ export const InstallModal: React.FC<InstallModalProps> = ({ isOpen, onClose, the
 
   const installScriptUrl = `${hostUrl}/api/install`;
 
+  // KAN-105: the token is read from its 0600 file when the command runs and
+  // handed to curl on stdin (printf is a shell builtin), so it never sits in
+  // a command line `ps` can show, in the clipboard, or in shell history.
+  const fetchInstaller = relayTokenRequired
+    ? `printf 'Authorization: Bearer %s\\n' "$(cat ~/.network-monitor/relay-token)" | curl -fsS -H @- ${installScriptUrl} | bash`
+    : `curl -sSL ${installScriptUrl} | bash`;
   const commands = [
     {
       title: 'macOS Terminal One-Liner (cURL)',
       desc: 'Installs osi-mon binary to ~/.local/bin in seconds',
-      code: `curl -sSL ${installScriptUrl} | bash`,
+      code: fetchInstaller,
     },
     {
       title: 'macOS Zsh / Bash Shell Alias',
       desc: 'Add alias to ~/.zshrc or ~/.bashrc',
-      code: `echo "alias osi-mon='curl -sSL ${installScriptUrl} | bash'" >> ~/.zshrc && source ~/.zshrc`,
+      code: relayTokenRequired
+        ? `cat >> ~/.zshrc <<'ALIAS'\nalias osi-mon='printf "Authorization: Bearer %s\\n" "$(cat ~/.network-monitor/relay-token)" | curl -fsS -H @- ${installScriptUrl} | bash'\nALIAS\nsource ~/.zshrc`
+        : `echo "alias osi-mon='curl -sSL ${installScriptUrl} | bash'" >> ~/.zshrc && source ~/.zshrc`,
     },
   ];
 
