@@ -7025,6 +7025,10 @@ fn cut_reaches_follow(parsed: Option<&parse::ParsedPacket>) -> bool {
 /// AH, arrives that way). Another host's front-door session is kept: it is
 /// not this host's content and its keys never reach the agent. With it
 /// off, behaviour is unchanged.
+///
+/// KAN-105 spec D9: `RELAY_CALLER_AUTH=1` passes the same ports here without
+/// Follow Stream (`resolve_excluded_ports`), since relay credentials cross
+/// them in plaintext HTTP.
 fn exclude_live_control_capture(
     packet: &parse::ParsedPacket,
     live: bool,
