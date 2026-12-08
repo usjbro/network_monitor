@@ -1,3 +1,27 @@
+# KAN-105 Task 4 merged; Task 7 started — 2026-12-08
+
+**Shipped**
+- KAN-105 Task 4, #396 (`b7b203f`, merged 2026-12-04): browser sign-in from the `#auth=` fragment (`lib/relay-session.ts`), `relayFetch` on every API call, a fetch-based SSE reader replacing `EventSource` (`lib/sse-reader.ts`), the InstallModal flag-on commands (token read at run time, sent on stdin), and Follow Stream e2e observation through `e2e/feed-observer.ts`.
+- The session that merged it ended before writing this handoff. This entry was written on 2026-12-08 from GitHub and the branch.
+
+**Checks**
+- #396's last commit (`da001c9`): all CI passed (Web, Rust, fuzz, E2E, CodeQL), the SonarCloud gate passed with 0 open issues, CodeQL had 0 open alerts, and Snyk passed.
+- Codex reviewed `d106334` and raised two P2s: the sign-in exchange under Strict Mode, and recovery when another tab replaces a rejected session. Both were fixed in `f806661`, each with a test that fails without the fix. The threads are answered but not marked resolved.
+- PR evidence: `npx vitest run` passed 2,456 and failed 5 (the known macOS-only `follow-replay-audit` tests, which also fail on `main`). The Playwright default suite passed 10; the real-agent Follow Stream suite passed 18/18. A live flag-on check in Chromium against `next start` behaved as specified.
+- Main CI on `b7b203f`: passed.
+
+**Left open**
+- The remote branch `KAN-105-relay-auth-clients` (an empty resync commit; PR #394 is merged) still exists. The permission check blocked deleting it; James can delete it in GitHub.
+- Task 5 edits `deploy/Caddyfile` (it adds `header_up X-Relay-Proxy-Auth {env.RELAY_PROXY_SECRET}`). It waits on James's approval in chat.
+- Task 4 didn't cover pause, resume or Follow Stream with the flag on; Task 6 covers those.
+- KAN-45 and KAN-38 still wait on James in SonarCloud.
+
+**Next**
+- KAN-105 Task 7 (spec D9: with `RELAY_CALLER_AUTH=1`, the agent leaves relay and front-door traffic out of live capture), in `.worktrees/relay-capture-exclusion`, branch `KAN-105-relay-capture-exclusion`. First command: `(cd capture-agent && cargo test --locked follow_config)`.
+- Then Task 5, after James approves the Caddyfile line. Then Task 6, which needs Task 7 merged first.
+
+---
+
 # KAN-105 Task 3 merged; Task 4 started — 2026-12-04
 
 **Shipped**
