@@ -39,6 +39,11 @@ mkcert -client -cert-file "$CERTS_DIR/client-$CLIENT_NAME.pem" -key-file "$CERTS
 CAROOT="$(mkcert -CAROOT)"
 cp "$CAROOT/rootCA.pem" "$CERTS_DIR/ca-root.pem"
 
+# KAN-105: the secret Caddy sends the relay (X-Relay-Proxy-Auth), for
+# RELAY_CALLER_AUTH=1. Kept if it already exists, so re-running this script
+# for another device doesn't break a running setup.
+"$DEPLOY_DIR/write-proxy-secret.sh"
+
 echo
 echo "Done. Files in $CERTS_DIR:"
 ls -la "$CERTS_DIR"

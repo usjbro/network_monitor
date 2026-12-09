@@ -19,6 +19,13 @@ for the full design and threat model.
    (`./deploy/setup-ca.sh my-laptop`, etc). Certs land in `deploy/certs/`
    (gitignored -- never commit these).
 
+   It also creates the relay proxy secret (`deploy/write-proxy-secret.sh`)
+   at `~/.network-monitor/relay-proxy-secret` (0600, in a 0700 directory),
+   or at `RELAY_PROXY_SECRET_FILE` if set, and keeps one that already
+   exists. Caddy sends it to the relay as `X-Relay-Proxy-Auth`, so a relay
+   running with `RELAY_CALLER_AUTH=1` (KAN-105) knows a request passed
+   mTLS. The script never prints it.
+
 3. Install the client cert + CA root on the viewing device: copy
    `deploy/certs/client-<name>.pem`, `client-<name>-key.pem`, and
    `ca-root.pem` to it (AirDrop/USB/however), then follow that device's
@@ -27,17 +34,25 @@ for the full design and threat model.
 
 4. Verify mTLS is actually enforced before trusting this setup:
 
-       npm run dev &
-       caddy run --config deploy/Caddyfile &
+       RELAY_CALLER_AUTH=1 npm run dev &
+       RELAY_PROXY_SECRET="$(cat ~/.network-monitor/relay-proxy-secret)" caddy run --config deploy/Caddyfile &
        ./deploy/test-mtls-rejection.sh
 
-   Three checks must all pass: a connection with **no** client cert is
+   The first three checks must pass: a connection with **no** client cert is
    rejected, a connection with a **valid** one is accepted (HTTP 200),
    and a connection with an **untrusted** self-signed one is rejected.
    That third check is the one that distinguishes `mode
    require_and_verify` from a `mode require` misconfiguration, which
    would demand a certificate but accept any self-signed cert an
    attacker minted for themselves.
+
+   With the relay running with `RELAY_CALLER_AUTH=1`, checks 4-6 run too
+   (otherwise the script prints `SKIP` for them): through Caddy with a
+   valid cert, a forged `X-Relay-Proxy-Auth` is replaced by Caddy's secret
+   and the feed opens; straight to the relay, a forged `X-Mtls-Verified`
+   gets `401`; and the relay token (`RELAY_TOKEN_FILE`, default
+   `~/.network-monitor/relay-token`) gets the feed. Set `RELAY_PORT` if
+   the relay isn't on 3000.
 
    Both processes can be stopped afterward (`kill %1 %2`, or `Ctrl+C`
    each).
@@ -75,7 +90,14 @@ for the full design and threat model.
 
     ./capture-agent/target/release/capture-agent &   # or: cd capture-agent && cargo run --release
     npm run start &                                    # or npm run dev; after step 5: ALLOWED_HOSTS=<mac-hostname>.local npm run start &
-    caddy run --config deploy/Caddyfile &
+    RELAY_PROXY_SECRET="$(cat ~/.network-monitor/relay-proxy-secret)" caddy run --config deploy/Caddyfile &
+
+Caddy reads the proxy secret from `RELAY_PROXY_SECRET` and the relay from
+`RELAY_PROXY_SECRET_FILE`; both must be the same secret. Only a relay
+running with `RELAY_CALLER_AUTH=1` checks it, but start Caddy this way
+regardless. Without it, a flag-on relay answers `401` to every request
+through Caddy, including the macOS app's. Caddy's log never contains the
+secret: the Caddyfile drops that header from every log line.
 
 From a device with an installed, trusted client certificate, browse to:
 
@@ -91,6 +113,15 @@ you point them at a literal IP -- so the handshake is rejected outright
 is ever looked at. `deploy/setup-ca.sh` does put this Mac's LAN IP in the
 server certificate's SAN list, but that only makes the *certificate*
 valid for the IP; it does not make an IP-literal connection work.
+
+## Rotating the relay proxy secret
+
+    rm ~/.network-monitor/relay-proxy-secret
+    ./deploy/write-proxy-secret.sh
+
+Then restart the relay (it reads the file once, at startup) and Caddy with
+the new value, as in "Running" above. Rotate it if it may have leaked; a
+process that knows it can pass for Caddy to a flag-on relay.
 
 ## Reissuing certificates
 

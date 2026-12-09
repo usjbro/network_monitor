@@ -1,5 +1,19 @@
 {
 	auto_https off
+
+	# KAN-105: keep the relay proxy secret (header_up X-Relay-Proxy-Auth
+	# below) out of Caddy's own log. reverse_proxy logs the upstream request
+	# headers when a client drops a live stream, as every closed browser tab
+	# does, and Caddy masks only Authorization/Cookie there, not this header.
+	# Everything else is still logged, always as JSON.
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>headers>X-Relay-Proxy-Auth delete
+			}
+		}
+	}
 }
 
 # Defaults to a loopback-only test setup so nothing here is LAN-reachable
@@ -58,7 +72,18 @@
 	# through Caddy's mTLS gate" apart from "direct loopback, no Caddy in
 	# front" (see docs/wire-protocol.md's decrypted_payload section),
 	# never to carry a pass/fail judgment Caddy itself already made.
+	#
+	# With RELAY_CALLER_AUTH=1 (KAN-105, docs/security.md), the relay trusts
+	# X-Mtls-Verified only together with X-Relay-Proxy-Auth carrying the
+	# proxy secret, since any local process could send the first header.
+	# Caddy reads the secret from its environment (deploy/README.md:
+	# RELAY_PROXY_SECRET="$(cat ~/.network-monitor/relay-proxy-secret)");
+	# the relay reads the same value from RELAY_PROXY_SECRET_FILE. header_up
+	# replaces any X-Relay-Proxy-Auth the client sent, so a client can't
+	# supply its own (deploy/test-mtls-rejection.sh check 4). With the flag
+	# off the relay ignores this header.
 	reverse_proxy 127.0.0.1:3000 {
 		header_up X-Mtls-Verified "true"
+		header_up X-Relay-Proxy-Auth {env.RELAY_PROXY_SECRET}
 	}
 }
