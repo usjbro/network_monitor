@@ -62,6 +62,27 @@ it('a used link shows the notice and the feed still opens (it will 401 if the re
   expect(FakeEventSource.instances).toHaveLength(1);
 });
 
+// Found by the flag-on browser suite (e2e/relay-auth.spec.ts): the feed's
+// 401 arrives just after the exchange's and must not replace the notice that
+// says why the browser isn't signed in.
+for (const [exchange, notice] of [
+  [new Response('{"error":"code_invalid"}', { status: 401 }), /expired or was already used/],
+  [new Response('{"error":"relay_auth_unavailable"}', { status: 503 }), /Could not complete the sign-in/],
+] as const) {
+  it(`a later 401 keeps the ${exchange.status} sign-in notice rather than "Not signed in"`, async () => {
+    fetchMock.mockResolvedValueOnce(exchange);
+    window.history.replaceState(null, '', '/#auth=' + CODE);
+    render(<TerminalApp />);
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+    act(() => FakeEventSource.instances[0].handlers!.onUnauthorized());
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 401 }));
+    const { relayFetch } = await import('@/lib/relay-session');
+    await act(async () => { await relayFetch('/api/control', { method: 'POST', body: '{}' }); });
+    expect(screen.getByText(notice)).toBeTruthy();
+    expect(screen.queryByText(/Not signed in/)).toBeNull();
+  });
+}
+
 it('without the flag (exchange 404) the link is quietly ignored', async () => {
   fetchMock.mockResolvedValueOnce(new Response('{"error":"not_enabled"}', { status: 404 }));
   window.history.replaceState(null, '', '/#auth=' + CODE);

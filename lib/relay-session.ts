@@ -36,6 +36,15 @@ function emit(state: SignInState): void {
 }
 
 /** Subscribe to sign-in changes caused by API answers; returns the unsubscribe. */
+/**
+ * The state after `reported`. A later 401 (`signed-out`) keeps a notice that
+ * already says why this browser isn't signed in: a bad link or a failed
+ * exchange is followed by the feed's own 401.
+ */
+export function nextSignInState(current: SignInState, reported: SignInState): SignInState {
+  return reported === 'signed-out' && (current === 'link-invalid' || current === 'sign-in-failed') ? current : reported;
+}
+
 export function onSignInStateChange(listener: (state: SignInState) => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);

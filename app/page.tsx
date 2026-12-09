@@ -83,6 +83,7 @@ import { openEventStream } from '@/lib/sse-reader';
 import {
   beginSignIn,
   initialSignInState,
+  nextSignInState,
   onSignInStateChange,
   relayFetch,
   STORAGE_KEY as RELAY_SESSION_KEY,
@@ -359,7 +360,7 @@ export default function TerminalApp() {
   // token stored by another tab (npm run open) reloads a signed-out page so
   // it picks the session up.
   useEffect(() => {
-    const off = onSignInStateChange(setSignInState);
+    const off = onSignInStateChange((reported) => setSignInState((current) => nextSignInState(current, reported)));
     const onStorage = (event: StorageEvent) => {
       const current = signInStateRef.current;
       if (event.key === RELAY_SESSION_KEY && event.newValue && (current === 'signed-out' || current === 'link-invalid' || current === 'sign-in-failed')) {
@@ -727,7 +728,7 @@ export default function TerminalApp() {
       if (disposed) return;
       source = openEventStream('/api/stream', {
         onMessage: handleMessage,
-        onUnauthorized: () => setSignInState('signed-out'),
+        onUnauthorized: () => setSignInState((current) => nextSignInState(current, 'signed-out')),
         onFailed: (status) => console.error(`capture-agent: the live feed answered HTTP ${status}; reload the page to try again`),
       });
     };

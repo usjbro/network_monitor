@@ -13,7 +13,9 @@ const chromiumExecutablePath = process.env.FOLLOW_TEST_CHROMIUM ?? (
 
 export default defineConfig({
   testDir: './e2e',
-  testIgnore: 'follow-stream-real.spec.ts',
+  // Each runs under its own config: playwright.follow-real.config.ts and
+  // playwright.relay-auth.config.ts (KAN-105, RELAY_CALLER_AUTH=1).
+  testIgnore: ['follow-stream-real.spec.ts', 'relay-auth.spec.ts'],
   // A single fake-agent TCP double (bound to the real capture agent's well-
   // known 127.0.0.1:9990) backs the one real Next.js server this config's
   // webServer starts — running more than one worker would mean two test
