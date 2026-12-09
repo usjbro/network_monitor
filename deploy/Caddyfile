@@ -1,6 +1,14 @@
 {
 	auto_https off
 
+	# KAN-105: no admin API. Caddy serves it on localhost:2019 by default
+	# without authentication, so any local user could post a config that
+	# sends {env.RELAY_PROXY_SECRET} (below) or X-Mtls-Verified to the relay,
+	# and pass for this front door. Without it, `caddy reload` and
+	# `caddy stop` don't work: stop Caddy with Ctrl+C or kill, and restart it
+	# to change its config (deploy/test-mtls-rejection.sh checks it's off).
+	admin off
+
 	# KAN-105: keep the relay proxy secret (header_up X-Relay-Proxy-Auth
 	# below) out of Caddy's own log. reverse_proxy logs the upstream request
 	# headers when a client drops a live stream, as every closed browser tab

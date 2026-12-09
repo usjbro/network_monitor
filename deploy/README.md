@@ -99,6 +99,13 @@ regardless. Without it, a flag-on relay answers `401` to every request
 through Caddy, including the macOS app's. Caddy's log never contains the
 secret: the Caddyfile drops that header from every log line.
 
+Caddy runs with its admin API off (`admin off` in the Caddyfile): on by
+default it listens on `localhost:2019` without authentication, and any
+local user could use it to pass for the front door. So `caddy stop` and
+`caddy reload` don't work. Stop Caddy with `Ctrl+C` or `kill`, and restart
+it to change its config. `test-mtls-rejection.sh` checks that nothing
+answers on 2019.
+
 From a device with an installed, trusted client certificate, browse to:
 
 - **after step 5** (`:443`): `https://<mac-hostname>.local`

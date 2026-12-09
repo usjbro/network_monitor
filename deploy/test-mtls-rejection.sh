@@ -51,6 +51,14 @@ if curl -sk --max-time 5 --cert "$IMPOSTOR_CERT" --key "$IMPOSTOR_KEY" \
 fi
 echo "  OK: rejected as expected"
 
+# KAN-105: Caddy's admin API would let any local user rewrite its config,
+# and so pass for this front door; the Caddyfile turns it off.
+echo "admin: Caddy's admin API on 127.0.0.1:2019 must be off..."
+if curl -s --max-time 3 -o /dev/null "http://127.0.0.1:2019/config/"; then
+  fail "something answers on 127.0.0.1:2019 -- Caddy's admin API must be off (admin off in deploy/Caddyfile)"
+fi
+echo "  OK: nothing listening"
+
 # Checks 4-6 (KAN-105 Task 5): with RELAY_CALLER_AUTH=1 the relay trusts a
 # proxied request only when it carries Caddy's proxy secret. /api/stream
 # never closes, so these read just the response headers: curl exits 28 at
@@ -80,6 +88,7 @@ if [ "$PROBE" = "404" ]; then
   exit 0
 fi
 [ "$PROBE" != "000" ] || fail "relay not reachable at $RELAY_URL (set RELAY_PORT if it isn't 3000)"
+[ "$PROBE" != "503" ] || fail "the relay's caller auth is unavailable (HTTP 503): check the relay's log for an unsafe RELAY_TOKEN_FILE or RELAY_PROXY_SECRET_FILE"
 
 echo "4/6: valid client certificate with a forged X-Relay-Proxy-Auth (Caddy must overwrite it)..."
 STATUS="$(stream_status -k --cert "$CLIENT_CERT" --key "$CLIENT_KEY" \

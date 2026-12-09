@@ -18,11 +18,6 @@ case "$SECRET_FILE" in
 esac
 SECRET_DIR="$(dirname "$SECRET_FILE")"
 
-if [ -e "$SECRET_FILE" ] || [ -L "$SECRET_FILE" ]; then
-  echo "Relay proxy secret already exists at $SECRET_FILE; kept it."
-  exit 0
-fi
-
 if [ ! -d "$SECRET_DIR" ]; then
   mkdir -p "$(dirname "$SECRET_DIR")"
   mkdir -m 700 "$SECRET_DIR"
@@ -31,11 +26,37 @@ if [ -L "$SECRET_DIR" ]; then
   echo "$SECRET_DIR is a symlink; the relay needs a real directory" >&2
   exit 1
 fi
-# stat -f is BSD/macOS, stat -c is GNU/Linux.
-read -r DIR_MODE DIR_OWNER < <(stat -f '%Lp %u' "$SECRET_DIR" 2>/dev/null || stat -c '%a %u' "$SECRET_DIR")
+# Mode and owner uid of $1. GNU stat first: GNU's -f means --file-system
+# and would print a report before failing, while BSD/macOS stat rejects -c
+# without printing anything.
+mode_owner() {
+  stat -c '%a %u' "$1" 2>/dev/null || stat -f '%Lp %u' "$1"
+}
+
+read -r DIR_MODE DIR_OWNER < <(mode_owner "$SECRET_DIR")
 if [ "$DIR_MODE" != "700" ] || [ "$DIR_OWNER" != "$(id -u)" ]; then
   echo "$SECRET_DIR must be mode 0700 and owned by you (it is $DIR_MODE, owner uid $DIR_OWNER); fix it with: chmod 700 '$SECRET_DIR'" >&2
   exit 1
+fi
+
+# An existing secret is kept, but only if the relay would accept it.
+if [ -e "$SECRET_FILE" ] || [ -L "$SECRET_FILE" ]; then
+  if [ -L "$SECRET_FILE" ] || [ ! -f "$SECRET_FILE" ]; then
+    echo "$SECRET_FILE is not a regular file; the relay will refuse it. Remove it and run this again." >&2
+    exit 1
+  fi
+  read -r FILE_MODE FILE_OWNER < <(mode_owner "$SECRET_FILE")
+  if [ "$FILE_MODE" != "600" ] || [ "$FILE_OWNER" != "$(id -u)" ]; then
+    echo "$SECRET_FILE must be mode 0600 and owned by you (it is $FILE_MODE, owner uid $FILE_OWNER); fix it with: chmod 600 '$SECRET_FILE'" >&2
+    exit 1
+  fi
+  # 64 lowercase hex characters and one newline: 65 bytes, one matching line.
+  if [ "$(wc -c <"$SECRET_FILE" | tr -d ' ')" != "65" ] || ! grep -qxE '[0-9a-f]{64}' "$SECRET_FILE"; then
+    echo "$SECRET_FILE is not 64 lowercase hex characters and a newline; the relay will refuse it. Remove it and run this again." >&2
+    exit 1
+  fi
+  echo "Relay proxy secret already exists at $SECRET_FILE; kept it."
+  exit 0
 fi
 
 # noclobber: fail rather than overwrite if the file appeared meanwhile.
