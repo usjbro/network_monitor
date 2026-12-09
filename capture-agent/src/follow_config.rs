@@ -4,7 +4,9 @@
 //! does the agent read `RELAY_PORT`, the port the Next.js relay serves on,
 //! and `FRONT_DOOR_PORT`, the port the mTLS front door (Caddy) serves the
 //! relay on (KAN-294). Both carry retained stream content back over the
-//! host, so the agent drops their traffic before the capture pipeline. They
+//! host, so the agent drops their traffic before the capture pipeline.
+//! `RELAY_CALLER_AUTH=1` (KAN-105 spec D9) excludes the same ports without
+//! Follow Stream, because relay credentials cross them in plaintext. They
 //! select excluded transports, never a bind address. These are pure
 //! functions of the raw values, so tests never mutate the process
 //! environment.
@@ -67,7 +69,7 @@ impl fmt::Display for PortError {
         };
         write!(
             f,
-            "{} {why}; FOLLOW_STREAM=1 needs {what} (default {})",
+            "{} {why}; FOLLOW_STREAM=1 or RELAY_CALLER_AUTH=1 needs {what} (default {})",
             self.var, self.default
         )
     }
@@ -75,7 +77,8 @@ impl fmt::Display for PortError {
 
 impl std::error::Error for PortError {}
 
-/// A port from `var`. Called only when Follow Stream is on; unset means
+/// A port from `var`. Called only when Follow Stream or relay caller auth
+/// is on; unset means
 /// `default`, and anything set must be a plain decimal port in 1..=65535,
 /// or opted-in startup fails.
 pub fn parse_port(var: &'static str, default: u16, value: Option<&str>) -> Result<u16, PortError> {
@@ -120,6 +123,25 @@ pub fn resolve_follow_ports(
     }))
 }
 
+/// The ports live capture excludes (KAN-105 spec D9): `Some` when Follow
+/// Stream is on or `RELAY_CALLER_AUTH` is exactly `1`, since relay traffic
+/// on loopback then carries credentials in plaintext HTTP. The ports parse
+/// as in [`resolve_follow_ports`], which stays the Follow Stream store's own
+/// switch; this only widens what capture leaves out.
+pub fn resolve_excluded_ports(
+    follow_stream: Option<&str>,
+    relay_caller_auth: Option<&str>,
+    relay_port: Option<&str>,
+    front_door_port: Option<&str>,
+) -> Result<Option<FollowPorts>, PortError> {
+    let on = if relay_caller_auth == Some("1") {
+        Some("1")
+    } else {
+        follow_stream
+    };
+    resolve_follow_ports(on, relay_port, front_door_port)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +180,54 @@ mod tests {
                 relay: 3100,
                 front_door: 9443
             }))
+        );
+    }
+
+    #[test]
+    fn relay_caller_auth_alone_excludes_the_default_ports() {
+        assert_eq!(
+            resolve_excluded_ports(None, Some("1"), None, None),
+            Ok(Some(DEFAULTS))
+        );
+        assert_eq!(
+            resolve_excluded_ports(None, Some("1"), Some("3100"), Some("9443")),
+            Ok(Some(FollowPorts {
+                relay: 3100,
+                front_door: 9443
+            }))
+        );
+    }
+
+    #[test]
+    fn follow_stream_alone_still_excludes_its_ports() {
+        assert_eq!(
+            resolve_excluded_ports(Some("1"), None, Some("3100"), None),
+            Ok(Some(FollowPorts {
+                relay: 3100,
+                front_door: DEFAULT_FRONT_DOOR_PORT
+            }))
+        );
+    }
+
+    #[test]
+    fn nothing_is_excluded_unless_a_flag_is_exactly_one() {
+        assert_eq!(resolve_excluded_ports(None, None, None, None), Ok(None));
+        for off in [Some(""), Some("0"), Some("true"), Some(" 1"), Some("01")] {
+            assert_eq!(
+                resolve_excluded_ports(off, off, Some("garbage"), Some("garbage")),
+                Ok(None),
+                "{off:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_relay_caller_auth_a_bad_port_fails_startup() {
+        let e = resolve_excluded_ports(None, Some("1"), Some("x"), None).unwrap_err();
+        assert_eq!((e.var, e.problem), ("RELAY_PORT", PortProblem::NotDecimal));
+        assert!(
+            e.to_string().contains("RELAY_CALLER_AUTH=1"),
+            "the message names the flag that read the port: {e}"
         );
     }
 

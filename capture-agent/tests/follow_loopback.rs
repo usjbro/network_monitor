@@ -647,3 +647,127 @@ fn real_relay_response_is_not_recaptured() {
         eprintln!("Skipping the runtime switch because only one capture interface has an address");
     }
 }
+
+fn start_live_agent(token_path: &std::path::Path, env: &[(&str, String)]) -> (Agent, Wire) {
+    let binary = std::env::var_os("FOLLOW_TEST_AGENT")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_capture-agent").into());
+    let mut command = Command::new(binary);
+    command
+        .env("AGENT_TOKEN_FILE", token_path)
+        .env("CAPTURE_INTERFACE", LOOPBACK)
+        .env_remove("FOLLOW_STREAM")
+        .env_remove("RELAY_CALLER_AUTH")
+        .env_remove("REPLAY_FILE")
+        .env_remove("REPLAY_WAIT_FOR_IO_SERIES")
+        .env_remove("FRONT_DOOR_PORT")
+        .env_remove("RELAY_PORT")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let mut agent = Agent(command.spawn().expect("start real live capture agent"));
+    let socket = wait_for("live agent did not listen on port 9990", || {
+        assert!(
+            agent.0.try_wait().unwrap().is_none(),
+            "live agent exited during startup"
+        );
+        TcpStream::connect(AGENT).ok()
+    });
+    configure(&socket);
+    let mut wire = Wire {
+        socket: agent_auth::authenticate(token_path, socket),
+        next_request: 0,
+        markers: None,
+    };
+    wire.event("agent_status", |event| {
+        event["status"]["mode"] == "live" && event["status"]["interface"] == LOOPBACK
+    });
+    (agent, wire)
+}
+
+/// KAN-105 spec D9: with `RELAY_CALLER_AUTH=1` and Follow Stream off, a
+/// bearer sent to the relay port never reaches the raw capture, while the
+/// same request to another loopback port does (the positive control).
+#[test]
+#[ignore = "requires exclusive port 9990 and live loopback pcap permissions"]
+fn relay_auth_traffic_is_not_recorded() {
+    const BEARER: &str = "kan105-relay-bearer-sentinel";
+    let request = format!(
+        "GET /api/stream HTTP/1.1\r\nHost: fixture\r\nAuthorization: Bearer {BEARER}\r\n\r\n"
+    );
+    let relay = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (relay_port, control_port) = (
+        relay.local_addr().unwrap().port(),
+        control.local_addr().unwrap().port(),
+    );
+    let fixture = agent_auth::AuthFixture::new();
+    let path = fixture.token_path().with_file_name("relay-auth.pcapng");
+    let (_agent, mut wire) = start_live_agent(
+        &fixture.token_path(),
+        &[
+            ("RELAY_CALLER_AUTH", "1".to_string()),
+            ("RELAY_PORT", relay_port.to_string()),
+        ],
+    );
+    wire.filter(&format!(
+        "host 127.0.0.1 and tcp and (port {relay_port} or port {control_port})"
+    ));
+    wire.send(&json!({"type": "start_capture_file", "path": path}));
+    wire.event("capture_file_status", |event| {
+        event["status"]["writing"] == true
+    });
+
+    exchange(&relay, request.as_bytes());
+    // The writer queues frames before broadcasting their packet events, so
+    // seeing the control's payload puts every earlier relay frame on disk.
+    // Packet events admit one packet per 10 ms; leave a sampling interval so
+    // relay frames, if they were captured, can't crowd out the handshake.
+    thread::sleep(Duration::from_millis(25));
+    let control_server = control.local_addr().unwrap();
+    let mut sender = connect(control_server);
+    let (mut receiver, _) = control.accept().unwrap();
+    configure(&receiver);
+    wire.event("packet", |event| from_marker(event, control_server));
+    thread::sleep(Duration::from_millis(25));
+    sender.write_all(request.as_bytes()).unwrap();
+    let mut delivered = vec![0; request.len()];
+    receiver.read_exact(&mut delivered).unwrap();
+    // Packet events carry at most the first 64 payload bytes.
+    let expected_hex = request.as_bytes()[..request.len().min(64)]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    wire.event("packet", |event| {
+        from_marker(event, control_server)
+            && event["packet"]["hexDump"]
+                .as_str()
+                .is_some_and(|hex| hex.eq_ignore_ascii_case(&expected_hex))
+    });
+    drop((sender, receiver));
+
+    wire.send(&json!({"type": "stop_capture_file"}));
+    wire.event("capture_file_status", |event| {
+        event["status"]["writing"] == false
+    });
+    let (mut recording, _) =
+        pcapng::Reader::new(File::open(&path).unwrap()).expect("valid pcapng recording");
+    let mut control_bearer = false;
+    while let Some(frame) = recording.next_packet().expect("valid pcapng frame") {
+        let packet = parse::parse_packet(&frame.data, frame.link_type)
+            .expect("parse recorded loopback frame");
+        let ports = [packet.src_port, packet.dst_port];
+        assert!(
+            !ports.contains(&Some(relay_port)),
+            "relay-port traffic reached the raw capture"
+        );
+        control_bearer |=
+            ports.contains(&Some(control_port)) && contains(&frame.data, BEARER.as_bytes());
+    }
+    assert!(
+        control_bearer,
+        "positive control missing from the raw capture"
+    );
+}

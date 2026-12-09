@@ -2729,9 +2729,19 @@ async fn main() -> std::io::Result<()> {
         std::env::var("FRONT_DOOR_PORT").ok().as_deref(),
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    if let Some(ports) = follow_ports {
+    // KAN-105 spec D9: RELAY_CALLER_AUTH=1 also excludes those ports, since
+    // relay credentials cross them in plaintext HTTP. The Follow Stream store
+    // and its relay-port check stay tied to FOLLOW_STREAM alone.
+    let excluded_ports = capture_agent::follow_config::resolve_excluded_ports(
+        std::env::var("FOLLOW_STREAM").ok().as_deref(),
+        std::env::var("RELAY_CALLER_AUTH").ok().as_deref(),
+        std::env::var("RELAY_PORT").ok().as_deref(),
+        std::env::var("FRONT_DOOR_PORT").ok().as_deref(),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    if let Some(ports) = excluded_ports {
         println!(
-            "capture-agent: Follow Stream on; live capture excludes relay port {} and front door port {}",
+            "capture-agent: live capture excludes relay port {} and front door port {}",
             ports.relay, ports.front_door
         );
     }
@@ -3346,7 +3356,7 @@ async fn main() -> std::io::Result<()> {
                         };
                         // Authentication is plaintext on this private loopback channel.
                         // Exclude before reassembly, flow/payload events and raw recording.
-                        if exclude_live_control_capture(&parsed, mode == "live", follow_ports) {
+                        if exclude_live_control_capture(&parsed, mode == "live", excluded_ports) {
                             continue;
                         }
                         note_follow_cut(Some(&parsed));
@@ -6303,6 +6313,47 @@ mod control_capture_privacy_tests {
     }
 
     #[test]
+    fn with_relay_caller_auth_on_relay_frames_are_excluded() {
+        // KAN-105 spec D9: with Follow Stream off, RELAY_CALLER_AUTH=1 alone
+        // keeps relay credentials out of live capture.
+        let ports =
+            capture_agent::follow_config::resolve_excluded_ports(None, Some("1"), None, None)
+                .unwrap();
+        let bearer = format!(
+            "GET /api/stream HTTP/1.1\r\nAuthorization: Bearer {}\r\n\r\n",
+            "a".repeat(64)
+        );
+        let lo6 = std::net::Ipv6Addr::LOCALHOST;
+        for p in [
+            frame(
+                [127, 0, 0, 1],
+                [127, 0, 0, 1],
+                52000,
+                3000,
+                bearer.as_bytes(),
+            ),
+            frame(
+                [127, 0, 0, 1],
+                [127, 0, 0, 1],
+                3000,
+                52000,
+                b"HTTP/1.1 200 OK",
+            ),
+            frame([127, 0, 0, 1], [127, 0, 0, 1], 52000, 8443, b"front door"),
+            frame6(lo6, lo6, 52000, 3000),
+        ] {
+            assert!(
+                exclude_live_control_capture(&p, true, ports),
+                "relay frame kept"
+            );
+            assert!(
+                !exclude_live_control_capture(&p, false, ports),
+                "replay data must remain intact"
+            );
+        }
+    }
+
+    #[test]
     fn with_follow_stream_off_a_loopback_app_on_the_default_relay_port_is_kept() {
         let lo6 = std::net::Ipv6Addr::LOCALHOST;
         for p in [
@@ -6974,6 +7025,10 @@ fn cut_reaches_follow(parsed: Option<&parse::ParsedPacket>) -> bool {
 /// AH, arrives that way). Another host's front-door session is kept: it is
 /// not this host's content and its keys never reach the agent. With it
 /// off, behaviour is unchanged.
+///
+/// KAN-105 spec D9: `RELAY_CALLER_AUTH=1` passes the same ports here without
+/// Follow Stream (`resolve_excluded_ports`), since relay credentials cross
+/// them in plaintext HTTP.
 fn exclude_live_control_capture(
     packet: &parse::ParsedPacket,
     live: bool,
