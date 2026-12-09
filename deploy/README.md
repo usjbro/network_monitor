@@ -36,6 +36,11 @@ for the full design and threat model.
 
        RELAY_CALLER_AUTH=1 npm run dev &
        RELAY_PROXY_SECRET="$(cat ~/.network-monitor/relay-proxy-secret)" caddy run --config deploy/Caddyfile &
+
+   (Run no loopback capture during this check unless the agent has
+   `RELAY_CALLER_AUTH=1` too; see "Running" below. Without the flag, plain
+   `caddy run --config deploy/Caddyfile &` and `npm run dev &` run checks
+   1-3 only.)
        ./deploy/test-mtls-rejection.sh
 
    The first three checks must pass: a connection with **no** client cert is
@@ -90,14 +95,28 @@ for the full design and threat model.
 
     ./capture-agent/target/release/capture-agent &   # or: cd capture-agent && cargo run --release
     npm run start &                                    # or npm run dev; after step 5: ALLOWED_HOSTS=<mac-hostname>.local npm run start &
+    caddy run --config deploy/Caddyfile &
+
+With relay caller authentication on (KAN-105), set `RELAY_CALLER_AUTH=1`
+for **both** the agent and the relay, and give Caddy the proxy secret:
+
+    RELAY_CALLER_AUTH=1 ./capture-agent/target/release/capture-agent &
+    RELAY_CALLER_AUTH=1 npm run start &
     RELAY_PROXY_SECRET="$(cat ~/.network-monitor/relay-proxy-secret)" caddy run --config deploy/Caddyfile &
 
 Caddy reads the proxy secret from `RELAY_PROXY_SECRET` and the relay from
-`RELAY_PROXY_SECRET_FILE`; both must be the same secret. Only a relay
-running with `RELAY_CALLER_AUTH=1` checks it, but start Caddy this way
-regardless. Without it, a flag-on relay answers `401` to every request
-through Caddy, including the macOS app's. Caddy's log never contains the
-secret: the Caddyfile drops that header from every log line.
+`RELAY_PROXY_SECRET_FILE`; both must be the same secret. Without it, a
+flag-on relay answers `401` to every request through Caddy, including the
+macOS app's.
+
+**Give Caddy the secret only when the agent runs with
+`RELAY_CALLER_AUTH=1` too.** Caddy sends it to the relay in plaintext HTTP
+over loopback, and only with that flag (or `FOLLOW_STREAM=1`) does the
+agent leave the relay's port out of live capture. Otherwise a loopback
+capture file can record the secret. If the secret was ever sent while the
+agent was capturing loopback without the flag, rotate it (below). Caddy's
+own log never contains the secret: the Caddyfile drops that header from
+every log line.
 
 Caddy runs with its admin API off (`admin off` in the Caddyfile): on by
 default it listens on `localhost:2019` without authentication, and any
@@ -127,8 +146,10 @@ valid for the IP; it does not make an IP-literal connection work.
     ./deploy/write-proxy-secret.sh
 
 Then restart the relay (it reads the file once, at startup) and Caddy with
-the new value, as in "Running" above. Rotate it if it may have leaked; a
-process that knows it can pass for Caddy to a flag-on relay.
+the new value, as in "Running" above. Rotate it if it may have leaked,
+including if a loopback capture without `RELAY_CALLER_AUTH=1` on the agent
+may have recorded it: a process that knows it can pass for Caddy to a
+flag-on relay.
 
 ## Reissuing certificates
 
