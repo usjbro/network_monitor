@@ -35,16 +35,17 @@ function emit(state: SignInState): void {
   for (const listener of listeners) listener(state);
 }
 
-/** Subscribe to sign-in changes caused by API answers; returns the unsubscribe. */
 /**
  * The state after `reported`. A later 401 (`signed-out`) keeps a notice that
  * already says why this browser isn't signed in: a bad link or a failed
- * exchange is followed by the feed's own 401.
+ * exchange is followed by the feed's own 401. Those notices appear only when
+ * no session was stored (beginSignIn), so nothing later can sign it in.
  */
 export function nextSignInState(current: SignInState, reported: SignInState): SignInState {
   return reported === 'signed-out' && (current === 'link-invalid' || current === 'sign-in-failed') ? current : reported;
 }
 
+/** Subscribe to sign-in changes caused by API answers; returns the unsubscribe. */
 export function onSignInStateChange(listener: (state: SignInState) => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -80,7 +81,12 @@ let pendingSignIn: Promise<SignInState> | null = null;
 export function beginSignIn(win: Window = window): Promise<SignInState> | null {
   const taken = takeSignInCode(win);
   if (taken !== null) {
-    pendingSignIn = 'invalid' in taken ? Promise.resolve('link-invalid') : exchangeSignInCode(taken.code);
+    const attempt = 'invalid' in taken ? Promise.resolve<SignInState>('link-invalid') : exchangeSignInCode(taken.code);
+    // A bad or failed link leaves a session this browser already holds in
+    // place: it stays signed in, with no notice. So the link notices only
+    // appear when there is no session, and a later 401 can't contradict them.
+    pendingSignIn = attempt.then((state) =>
+      (state === 'link-invalid' || state === 'sign-in-failed') && storedToken() ? 'signed-in' : state);
   }
   return pendingSignIn;
 }

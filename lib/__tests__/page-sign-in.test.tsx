@@ -83,6 +83,19 @@ for (const [exchange, notice] of [
   });
 }
 
+it('an old link opened in a browser that already holds a session shows no notice', async () => {
+  localStorage.setItem(STORAGE_KEY, TOKEN);
+  fetchMock.mockResolvedValueOnce(new Response('{"error":"code_invalid"}', { status: 401 }));
+  window.history.replaceState(null, '', '/#auth=' + CODE);
+  render(<TerminalApp />);
+  await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+  expect(screen.queryByText(/expired or was already used/)).toBeNull();
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(TOKEN);
+  // That session can still lapse (a relay restart), and then says so.
+  act(() => FakeEventSource.instances[0].handlers!.onUnauthorized());
+  expect(screen.getByText(/Not signed in/)).toBeTruthy();
+});
+
 it('without the flag (exchange 404) the link is quietly ignored', async () => {
   fetchMock.mockResolvedValueOnce(new Response('{"error":"not_enabled"}', { status: 404 }));
   window.history.replaceState(null, '', '/#auth=' + CODE);
