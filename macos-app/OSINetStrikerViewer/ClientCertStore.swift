@@ -132,6 +132,12 @@ struct ClientCertStore {
             guard let identity = try findExistingIdentity() else {
                 throw ClientCertStoreError.keyGenerationFailed("identity not found in Keychain after import")
             }
+            // Should the old certificate somehow still be in the keychain,
+            // the lookup could return it rather than the new one. Fail
+            // loudly instead of presenting a certificate Caddy will reject.
+            if identityNeedsRenewal(identity) {
+                throw ClientCertStoreError.keyGenerationFailed("the keychain still returns an expired certificate after importing the renewed one")
+            }
             return identity
         }
 
@@ -196,6 +202,16 @@ struct ClientCertStore {
         return Self.needsRenewal(notAfter: notAfter)
     }
 
+    /// Deletes the current certificate, if there is one, so the next
+    /// provisioning pass requests a new one. For a certificate that is in
+    /// date but rejected, for example after the local CA was reissued:
+    /// launch with OSINETSTRIKER_RENEW_CERT=1 (macos-app/run.sh --renew).
+    func discardCurrentCertificate() throws {
+        guard let existing = try findExistingIdentity() else { return }
+        logger.notice("discardCurrentCertificate: removing the current certificate on request")
+        try removeCertificate(of: existing)
+    }
+
     /// Deletes the identity's certificate only. The private key stays in
     /// the Secure Enclave and signs the renewal CSR.
     private func removeCertificate(of identity: SecIdentity) throws {
@@ -210,7 +226,9 @@ struct ClientCertStore {
             kSecUseDataProtectionKeychain as String: true,
         ]
         let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
+        // errSecItemNotFound is a failure too: the expired certificate would
+        // still be there, and could be returned instead of its replacement.
+        guard status == errSecSuccess else {
             throw ClientCertStoreError.keyGenerationFailed("could not remove the expiring certificate (status \(status))")
         }
     }

@@ -19,8 +19,9 @@ certificate request. There are no Xcode settings to change:
 - **Team:** `run.sh` reads your team ID from the Apple Development signing
   certificate Xcode creates when you sign in (Xcode > Settings > Accounts)
   and saves it in `macos-app/Local.xcconfig`, which is gitignored and
-  survives `xcodegen generate`. Set `DEVELOPMENT_TEAM=<team id>` to choose
-  one yourself, or if you belong to several.
+  survives `xcodegen generate`. Only certificates still in date count. Set
+  `DEVELOPMENT_TEAM=<team id>` to choose one yourself (it replaces the saved
+  one), or if you belong to several.
 - **URL:** the app opens `https://localhost:8443`, what `deploy/Caddyfile`
   serves as shipped. After the LAN switch in `deploy/README.md` step 5,
   run `OSINETSTRIKER_URL=https://<hostname>.local ./macos-app/run.sh`.
@@ -133,6 +134,11 @@ the signing script, which `run.sh` runs). Before this, an expired
 certificate left a blank window: Caddy answered every handshake with a
 "certificate expired" alert. If the certificate expires while the app is
 open, quit and reopen it.
+
+A certificate that is still in date but rejected -- for example after the
+local CA was reissued -- isn't renewed on its own. Run
+`./macos-app/run.sh --renew`: the app discards it at launch
+(`OSINETSTRIKER_RENEW_CERT=1`) and requests a new one.
 
 Signing needs a real Apple ID **Team** (see Quick start; Secure-Enclave-
 backed *permanent* Keychain items need a properly provisioned signing

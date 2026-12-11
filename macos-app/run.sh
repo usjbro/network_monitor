@@ -7,7 +7,7 @@
 # - Finds your Apple Development team ID (from the signing certificate Xcode
 #   created when you signed in under Xcode > Settings > Accounts) and saves
 #   it in macos-app/Local.xcconfig (gitignored). Set DEVELOPMENT_TEAM to
-#   choose one yourself.
+#   choose one yourself; it replaces the saved one.
 # - Generates the Xcode project, builds it signed, and (re)launches the app.
 # - On first launch, or after the app's 90-day certificate expires, signs
 #   the app's certificate request with deploy/sign-native-app-csr.sh.
@@ -18,7 +18,20 @@
 #
 # Start the agent, the relay and Caddy in any order (deploy/README.md,
 # "Running"); the app waits for the front door.
+#
+#   ./macos-app/run.sh --renew
+#
+# discards the app's certificate even though it's in date and requests a
+# new one: for when the front door rejects it, e.g. after the local CA was
+# reissued.
 set -euo pipefail
+
+RENEW=0
+case "${1:-}" in
+  "") ;;
+  --renew) RENEW=1 ;;
+  *) echo "usage: $0 [--renew]" >&2; exit 2 ;;
+esac
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(dirname "$APP_DIR")"
@@ -38,19 +51,20 @@ for tool in xcodegen xcodebuild; do
   fi
 done
 
-# Team IDs (the OU of each Apple Development signing certificate), one per
-# line, without duplicates.
+# Team IDs (the OU of each Apple Development signing certificate that is
+# still valid), one per line, without duplicates.
 detect_teams() {
   security find-certificate -a -c "Apple Development" -p 2>/dev/null |
     awk -v dir="$1" '/BEGIN CERTIFICATE/{n++} {print > (dir "/cert" n ".pem")}'
   for pem in "$1"/cert*.pem; do
     [ -f "$pem" ] || continue
+    openssl x509 -in "$pem" -noout -checkend 0 >/dev/null 2>&1 || continue
     openssl x509 -in "$pem" -noout -subject 2>/dev/null |
       sed -nE 's/.*OU ?= ?([A-Z0-9]{10}).*/\1/p'
   done | sort -u
 }
 
-if ! grep -qE '^DEVELOPMENT_TEAM = [A-Z0-9]{10}$' "$LOCAL_CONFIG" 2>/dev/null; then
+if [ -n "${DEVELOPMENT_TEAM:-}" ] || ! grep -qE '^DEVELOPMENT_TEAM = [A-Z0-9]{10}$' "$LOCAL_CONFIG" 2>/dev/null; then
   TEAM="${DEVELOPMENT_TEAM:-}"
   if [ -z "$TEAM" ]; then
     WORK_DIR="$(mktemp -d)"
@@ -58,7 +72,7 @@ if ! grep -qE '^DEVELOPMENT_TEAM = [A-Z0-9]{10}$' "$LOCAL_CONFIG" 2>/dev/null; t
     TEAMS="$(detect_teams "$WORK_DIR")"
     COUNT="$(printf '%s' "$TEAMS" | grep -c . || true)"
     if [ "$COUNT" = "0" ]; then
-      echo "No Apple Development signing certificate found." >&2
+      echo "No valid Apple Development signing certificate found." >&2
       echo "Open Xcode > Settings > Accounts, sign in with your Apple ID, then run this again." >&2
       exit 1
     elif [ "$COUNT" != "1" ]; then
@@ -87,22 +101,34 @@ xcodebuild -project "$APP_DIR/OSINetStrikerViewer.xcodeproj" \
 # Quit a running copy so the new build is the one that opens.
 if pgrep -x OSINetStrikerViewer >/dev/null; then
   osascript -e "quit app id \"$BUNDLE_ID\"" >/dev/null 2>&1 || true
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
+  for _ in $(seq 1 30); do
     pgrep -x OSINetStrikerViewer >/dev/null || break
     sleep 0.5
   done
+  # open would only bring the old copy forward, without the new build or
+  # settings.
+  if pgrep -x OSINetStrikerViewer >/dev/null; then
+    echo "OSINetStrikerViewer is still running (a Touch ID prompt may be open). Quit it, then run this again." >&2
+    exit 1
+  fi
 fi
 
 LAUNCHED_AT="$(date '+%Y-%m-%d %H:%M:%S')"
+OPEN_ARGS=()
 if [ -n "${OSINETSTRIKER_URL:-}" ]; then
-  open "$APP_PATH" --env "OSINETSTRIKER_URL=$OSINETSTRIKER_URL"
-else
-  open "$APP_PATH"
+  OPEN_ARGS+=(--env "OSINETSTRIKER_URL=$OSINETSTRIKER_URL")
 fi
+if [ "$RENEW" = "1" ]; then
+  OPEN_ARGS+=(--env "OSINETSTRIKER_RENEW_CERT=1")
+fi
+open ${OPEN_ARGS[@]+"${OPEN_ARGS[@]}"} "$APP_PATH"
 echo "Launched. Approve the Touch ID or password prompt if one appears."
 
 # Wait for the app to either reuse its certificate or ask for a new one.
-for _ in $(seq 1 60); do
+# A CSR already in the container (one the app wrote earlier and is still
+# waiting on) is signed too: the app reuses it rather than writing another.
+DEADLINE=$((SECONDS + 120))
+while [ "$SECONDS" -lt "$DEADLINE" ]; do
   if [ -f "$CSR_PATH" ]; then
     echo "The app needs its certificate signed; signing it now."
     "$REPO_DIR/deploy/sign-native-app-csr.sh"

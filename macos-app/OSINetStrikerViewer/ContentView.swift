@@ -15,6 +15,15 @@ struct TrustedWebView: NSViewRepresentable {
         let keyTag = "com.osinetstriker.viewer.client-key"
         let hostName = ProcessInfo.processInfo.hostName
         let store = ClientCertStore(keyTag: keyTag, commonName: hostName)
+        // Once per launch, before provisioning starts (it retries every 3 s,
+        // and must not discard the renewed certificate it just imported).
+        if ProcessInfo.processInfo.environment["OSINETSTRIKER_RENEW_CERT"] == "1" {
+            do {
+                try store.discardCurrentCertificate()
+            } catch {
+                logger.error("makeCoordinator: could not discard the current certificate: \(String(describing: error), privacy: .public)")
+            }
+        }
         Self.provisionIdentity(using: store, into: delegate)
         return delegate
     }

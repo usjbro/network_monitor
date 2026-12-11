@@ -183,7 +183,7 @@ final class NavigationLockDelegate: NSObject, WKNavigationDelegate, WKUIDelegate
         guard clientIdentity != nil else { return }
         let address = trustedURL.absoluteString
         guard Self.shouldRetry(after: error) else {
-            reportStatus("Couldn't load \(address): \(error.localizedDescription) If the front door rejected this app's certificate, quit and reopen the app to renew it.")
+            reportStatus("Couldn't load \(address): \(error.localizedDescription) If the front door rejected this app's certificate, renew it: quit the app and run ./macos-app/run.sh --renew from the repository.")
             return
         }
         reportStatus("Waiting for the front door at \(address). Start Caddy (deploy/README.md); retrying every \(Int(Self.retryDelay)) seconds.")
