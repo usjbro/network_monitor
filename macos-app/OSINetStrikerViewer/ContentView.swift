@@ -6,9 +6,12 @@ private let logger = Logger(subsystem: "com.osinetstriker.viewer", category: "Co
 
 struct TrustedWebView: NSViewRepresentable {
     let trustedURL: URL
+    let status: ViewerStatus
 
     func makeCoordinator() -> NavigationLockDelegate {
         let delegate = NavigationLockDelegate(trustedURL: trustedURL)
+        let status = self.status
+        delegate.onStatusChange = { message in status.message = message }
         let keyTag = "com.osinetstriker.viewer.client-key"
         let hostName = ProcessInfo.processInfo.hostName
         let store = ClientCertStore(keyTag: keyTag, commonName: hostName)
@@ -75,10 +78,14 @@ struct TrustedWebView: NSViewRepresentable {
                     // captured here) rather than a second captured copy,
                     // and is by construction the same URL the navigation
                     // lock permits.
-                    delegate.webView?.load(URLRequest(url: delegate.trustedURL))
+                    delegate.reportStatus(nil)
+                    delegate.loadTrustedURL()
                 }
             } catch ClientCertStoreError.awaitingExternalSigning(let csrPath) {
                 logger.notice("provisionIdentity: awaiting external signing, CSR at \(csrPath, privacy: .public); retrying in 3s")
+                DispatchQueue.main.async {
+                    delegate.reportStatus("This app's certificate needs signing (first launch, or the old one expired). In Terminal, from the repository, run: ./deploy/sign-native-app-csr.sh")
+                }
                 DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 3) {
                     provisionIdentity(using: store, into: delegate)
                 }
@@ -88,6 +95,9 @@ struct TrustedWebView: NSViewRepresentable {
                 // crashing, and this log gives a debugging trail for why.
                 let message = String(describing: error)
                 logger.error("provisionIdentity: loadOrCreateIdentity failed: \(message, privacy: .public)")
+                DispatchQueue.main.async {
+                    delegate.reportStatus("Couldn't set up this app's certificate: \(message)")
+                }
             }
         }
     }
@@ -109,56 +119,53 @@ struct TrustedWebView: NSViewRepresentable {
     func updateNSView(_ nsView: WKWebView, context: Context) {}
 }
 
+/// The window's one-line status, set from the provisioning step and the
+/// navigation delegate on the main thread.
+@MainActor
+final class ViewerStatus: ObservableObject {
+    @Published var message: String?
+}
+
 struct ContentView: View {
-    // The one origin this app is allowed to render. Defaults to
-    // "https://<hostname>.local" (implicit port 443), which matches
-    // deploy/setup-ca.sh's server cert SAN AND the LAN-facing ":443"
-    // listen address from deploy/README.md step 5.
-    //
-    // IMPORTANT: ":443" is a deliberate MANUAL opt-in, not the default --
-    // deploy/Caddyfile ships listening on "localhost:8443" (loopback only)
-    // precisely so nothing is LAN-reachable until you choose it. If you're
-    // following the documented setup and haven't made that switch yet, set
-    // OSINETSTRIKER_URL to match whatever Caddy is actually listening on,
-    // e.g.:
-    //
-    //     OSINETSTRIKER_URL=https://localhost:8443
-    //
-    // (Xcode scheme > Run > Arguments > Environment Variables, or just
-    // export it before `open`ing the built .app from a shell.) Whatever
-    // host you point at must be in the server cert's SAN list --
-    // deploy/setup-ca.sh includes both "<hostname>.local" and "localhost",
-    // so both of the above work out of the box.
-    //
-    // On the default: ProcessInfo.processInfo.hostName is backed by
-    // gethostname(), which on stock macOS typically already returns the
-    // Bonjour-qualified "<hostname>.local" form (the same string `scutil
-    // --get LocalHostName` + ".local" produces, which is what
-    // deploy/setup-ca.sh's SAN is built from) -- but that's not
-    // guaranteed on every configuration, so this checks rather than
-    // blindly appending ".local" a second time (verify against your
-    // actual cert's SAN with `openssl x509 -in deploy/certs/server.pem
-    // -noout -text | grep -A2 "Subject Alternative Name"` if the
-    // navigation lock rejects its own trusted origin on first run).
+    /// What Caddy listens on as shipped (deploy/Caddyfile): loopback only.
+    static let defaultURL = URL(string: "https://localhost:8443")!
+
+    // The one origin this app is allowed to render. Defaults to the
+    // shipped front door, so it works with no settings. After the manual
+    // LAN switch to ":443" (deploy/README.md step 5), set
+    // OSINETSTRIKER_URL=https://<hostname>.local (macos-app/run.sh passes
+    // it through; or Xcode scheme > Run > Arguments > Environment
+    // Variables). The host must be in the server certificate's SAN list:
+    // deploy/setup-ca.sh includes "localhost" and "<hostname>.local".
     let trustedURL: URL = ContentView.resolveTrustedURL()
 
+    @StateObject private var status = ViewerStatus()
+
     static func resolveTrustedURL(
-        override: String? = ProcessInfo.processInfo.environment["OSINETSTRIKER_URL"],
-        hostName: String = ProcessInfo.processInfo.hostName
+        override: String? = ProcessInfo.processInfo.environment["OSINETSTRIKER_URL"]
     ) -> URL {
         // An override that isn't a usable absolute URL falls through to the
-        // default rather than trapping on a force-unwrap at launch. The
-        // navigation lock re-validates the scheme regardless, so a
-        // plaintext override can't downgrade anything.
+        // default rather than trapping at launch. The navigation lock
+        // re-validates the scheme regardless, so a plaintext override can't
+        // downgrade anything.
         if let override, let url = URL(string: override), url.host != nil {
             return url
         }
-        let qualifiedHost = hostName.hasSuffix(".local") ? hostName : "\(hostName).local"
-        return URL(string: "https://\(qualifiedHost)")!
+        return defaultURL
     }
 
     var body: some View {
-        TrustedWebView(trustedURL: trustedURL)
-            .frame(minWidth: 800, minHeight: 600)
+        VStack(spacing: 0) {
+            if let message = status.message {
+                Text(message)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(Color.yellow.opacity(0.25))
+            }
+            TrustedWebView(trustedURL: trustedURL, status: status)
+        }
+        .frame(minWidth: 800, minHeight: 600)
     }
 }

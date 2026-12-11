@@ -34,6 +34,17 @@ final class NavigationLockDelegate: NSObject, WKNavigationDelegate, WKUIDelegate
     // available.
     weak var webView: WKWebView?
 
+    /// Receives a one-line status for the window ("waiting for the front
+    /// door", "certificate needs signing", ...), or nil once the page
+    /// loads. Always called on the main thread.
+    var onStatusChange: ((String?) -> Void)?
+
+    /// How long to wait before trying the front door again when nothing
+    /// is listening yet.
+    static let retryDelay: TimeInterval = 3
+
+    private var retryScheduled = false
+
     /// The implicit port for the only scheme this lock ever allows.
     private static let httpsDefaultPort = 443
 
@@ -122,5 +133,66 @@ final class NavigationLockDelegate: NSObject, WKNavigationDelegate, WKUIDelegate
             return
         }
         completionHandler(.useCredential, URLCredential(identity: identity, certificates: nil, persistence: .forSession))
+    }
+
+    /// Whether a failed load is worth retrying on a timer: only when the
+    /// connection never opened (the front door isn't running yet). A
+    /// failure after the TLS handshake started -- a rejected or expired
+    /// client certificate, for one -- is not retried, since every retry
+    /// would ask the Secure Enclave key to sign again (a Touch ID prompt)
+    /// with the same result.
+    nonisolated static func shouldRetry(after error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .cannotConnectToHost, .cannotFindHost:
+            return true
+        default:
+            return false
+        }
+    }
+
+    func reportStatus(_ message: String?) {
+        onStatusChange?(message)
+    }
+
+    /// Loads the trusted URL now. Also what the provisioning step calls
+    /// once an identity exists.
+    func loadTrustedURL() {
+        webView?.load(URLRequest(url: trustedURL))
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        handleLoadFailure(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        handleLoadFailure(error)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        reportStatus(nil)
+    }
+
+    private func handleLoadFailure(_ error: Error) {
+        // A load replaced by a newer one (the re-load after provisioning,
+        // or a retry) reports as cancelled: not a failure to show.
+        if (error as? URLError)?.code == .cancelled { return }
+        // Without an identity yet, the load can only fail (Caddy requires
+        // a client certificate), and provisioning reloads once it has one.
+        // Its own status line (certificate needs signing) is the one to show.
+        guard clientIdentity != nil else { return }
+        let address = trustedURL.absoluteString
+        guard Self.shouldRetry(after: error) else {
+            reportStatus("Couldn't load \(address): \(error.localizedDescription) If the front door rejected this app's certificate, quit and reopen the app to renew it.")
+            return
+        }
+        reportStatus("Waiting for the front door at \(address). Start Caddy (deploy/README.md); retrying every \(Int(Self.retryDelay)) seconds.")
+        guard !retryScheduled else { return }
+        retryScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.retryDelay) { [weak self] in
+            guard let self else { return }
+            self.retryScheduled = false
+            self.loadTrustedURL()
+        }
     }
 }
