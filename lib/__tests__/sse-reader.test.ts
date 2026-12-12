@@ -1,7 +1,7 @@
 // KAN-105 Task 4: the fetch-based SSE reader that replaces EventSource, so
 // the page can send its session token as a header (spec D3).
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { MAX_BUFFERED_BYTES, openEventStream } from '../sse-reader';
+import { FEED_IDLE_TIMEOUT_MS, MAX_BUFFERED_BYTES, openEventStream } from '../sse-reader';
 
 const encoder = new TextEncoder();
 
@@ -185,4 +185,41 @@ test('a line longer than the buffer limit drops it, says so, and reconnects', as
   expect(h.calls).toHaveLength(2);
   h.stream.close();
   errors.mockRestore();
+});
+
+test('a feed that goes silent past the idle limit is dropped and reopened', async () => {
+  // The relay sends a keepalive comment every 15 s, so silence this long
+  // means the connection is dead even if the read never fails (seen in
+  // WKWebView after an HTTP/3 idle timeout).
+  const first = streamingResponse();
+  const second = streamingResponse();
+  const h = harness([() => first.response, () => second.response]);
+  await flush();
+  first.push('data: {"type":"a"}\n\n');
+  await flush();
+  expect(h.calls).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(FEED_IDLE_TIMEOUT_MS + 3000);
+  expect(h.calls).toHaveLength(2);
+  expect(h.calls[0].init?.signal?.aborted).toBe(true);
+  second.push('data: {"type":"b"}\n\n');
+  await flush();
+  expect(h.messages).toEqual(['{"type":"a"}', '{"type":"b"}']);
+  h.stream.close();
+});
+
+test('keepalive comments keep a quiet feed open', async () => {
+  const s = streamingResponse();
+  const h = harness([() => s.response]);
+  await flush();
+  for (let i = 0; i < 10; i++) {
+    s.push(': keepalive\n\n');
+    await vi.advanceTimersByTimeAsync(15_000);
+  }
+  expect(h.calls).toHaveLength(1);
+  expect(h.messages).toEqual([]);
+  h.stream.close();
+});
+
+test('the idle limit leaves room for keepalives every 15 s', () => {
+  expect(FEED_IDLE_TIMEOUT_MS).toBeGreaterThanOrEqual(2 * 15_000);
 });

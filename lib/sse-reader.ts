@@ -12,6 +12,13 @@ import { relayFetch } from './relay-session';
 // room for the "data: " prefix.
 export const MAX_BUFFERED_BYTES = 16 * 1024 * 1024 + 64;
 const DEFAULT_RECONNECT_MS = 3000;
+/**
+ * The relay sends at least a keepalive comment every 15 s
+ * (lib/stream-response.ts KEEPALIVE_INTERVAL_MS), so a feed silent this long
+ * is dead even if its read never fails, as seen in WKWebView after an HTTP/3
+ * idle timeout. It is dropped and reopened.
+ */
+export const FEED_IDLE_TIMEOUT_MS = 45_000;
 
 export interface EventStreamHandlers {
   onMessage(data: string): void;
@@ -68,13 +75,28 @@ function openFetchEventStream(url: string, handlers: EventStreamHandlers, option
       handlers.onFailed(response.status);
       return;
     }
-    await read(response.body);
-    if (!signal.aborted) reconnect();
+    const idled = await read(response.body);
+    if (closed) return;
+    if (idled || !signal.aborted) reconnect();
   }
 
-  /** Parses the body per the HTML SSE rules until it ends, fails or overflows. */
-  async function read(body: ReadableStream<Uint8Array>): Promise<void> {
+  /**
+   * Parses the body per the HTML SSE rules until it ends, fails, overflows
+   * or goes silent for FEED_IDLE_TIMEOUT_MS. True when it went silent.
+   */
+  async function read(body: ReadableStream<Uint8Array>): Promise<boolean> {
     const reader = body.getReader();
+    let idled = false;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    const armIdleTimer = () => {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        idled = true;
+        controller?.abort();
+        reader.cancel().catch(() => {});
+      }, FEED_IDLE_TIMEOUT_MS);
+    };
+    armIdleTimer();
     const decoder = new TextDecoder();
     let pending = '';
     let scanned = 0;
@@ -99,7 +121,8 @@ function openFetchEventStream(url: string, handlers: EventStreamHandlers, option
     try {
       for (;;) {
         const { done, value } = await reader.read();
-        if (done || closed) break;
+        if (done || closed || idled) break;
+        armIdleTimer();
         pending += decoder.decode(value, { stream: true });
         let start = 0;
         // Resume where the last chunk's scan stopped, so a long line costs
@@ -127,8 +150,10 @@ function openFetchEventStream(url: string, handlers: EventStreamHandlers, option
     } catch {
       // The connection failed mid-body; the caller reconnects.
     } finally {
+      if (idleTimer !== null) clearTimeout(idleTimer);
       reader.cancel().catch(() => {});
     }
+    return idled;
   }
 
   void connect();
