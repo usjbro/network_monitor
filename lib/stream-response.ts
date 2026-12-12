@@ -109,6 +109,14 @@ function deliveryCounts(event: unknown): DeliveryCounts | undefined {
   return { stateTicksSkipped: stateTicksSkipped as number, streamEventsDropped: streamEventsDropped as number };
 }
 
+/**
+ * How often an otherwise quiet feed gets a comment line. While the agent is
+ * down the relay has nothing to send, and an idle HTTP/3 connection through
+ * the front door closes after about 30 s; the page ignores comments
+ * (lib/sse-reader.ts) and treats a much longer silence as a dead feed.
+ */
+export const KEEPALIVE_INTERVAL_MS = 15_000;
+
 export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
   const client = deps.agent ?? getAgentClient();
   const enrichmentClient = deps.enrichment ?? getEnrichmentClient();
@@ -133,6 +141,7 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
   // holds the newest tick and MAX_TAB_STREAM_EVENTS stream events, counting
   // what it skips and drops. Set in start(), pumped from pull().
   let pump: () => void = () => {};
+  let keepalive: ReturnType<typeof setInterval> | null = null;
 
   const stream = new ReadableStream({
     start(controller) {
@@ -302,11 +311,27 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
       for (const cached of [client.latestIoSeriesStatus?.(), client.latestCaptureConfig?.()]) {
         if (connected && cached !== undefined) offer(cached);
       }
+
+      // Last, so a start() that throws above leaves no timer behind
+      // (cancel() never runs for a stream that failed to start).
+      keepalive = setInterval(() => {
+        // A full stream already has data waiting to go out; and enqueue
+        // throws once the stream has closed, which is nothing to act on.
+        // A fresh chunk each time: no two streams share one buffer.
+        try {
+          const room = controller.desiredSize;
+          if (room !== null && room > 0) controller.enqueue(encoder.encode(': keepalive\n\n'));
+        } catch {
+          // stream already closed/closing
+        }
+      }, KEEPALIVE_INTERVAL_MS);
     },
     pull() {
       pump();
     },
     cancel() {
+      if (keepalive) clearInterval(keepalive);
+      keepalive = null;
       if (onEvent) client.off('event', onEvent);
       if (onStatus) client.off('status', onStatus);
       if (onResult) enrichmentClient.off('result', onResult);

@@ -1,3 +1,27 @@
+# KAN-105 Task 6 merged; Task 5 ready — 2026-12-11
+
+**Shipped**
+- KAN-105 Task 6, #398 (`fc23e8d`, merged 2026-12-12 UTC): the flag-on Playwright suite (`playwright.relay-auth.config.ts`, `e2e/relay-auth.spec.ts`) in CI, the reused-link and signed-out notices kept apart (`nextSignInState`), and the flag's threat model in `docs/security.md`.
+
+**In review**
+- KAN-105 Task 5, #399: Caddy sends `X-Relay-Proxy-Auth` from `RELAY_PROXY_SECRET` (approved by James), `admin off`, a log filter dropping that header, `deploy/write-proxy-secret.sh`, and the `docs/security.md`/`docs/feature-flags.md` updates held back until #398 merged. KAN-105 closes after it merges.
+- Ad hoc, from James's chat: #401 (macOS viewer: renews an expired 90-day client certificate, retries until the front door is up, status line, `https://localhost:8443` default, `macos-app/run.sh`) and #402 (live feed: reopen a feed silent for 45 s, relay keepalive every 15 s). Both reviewed; findings fixed.
+
+**Checks**
+- #398's last commit: all CI passed. #399, #401, #402 were brought up to date with main on 2026-12-11; CI re-running.
+- Locally on macOS, `follow-replay-audit.test.ts` still fails 5 tests on main (known, see the runbook).
+
+**Left open**
+- The remote branch `KAN-105-relay-auth-clients` still exists; James can delete it.
+- James to decide: nothing checks that the agent's `RELAY_PORT` matches the relay's port.
+- Dependabot alert #42 (`minimatch`, low) and PR #400 (`actions/setup-node` 7.2.0) untouched.
+- Why the viewer's feed froze before #402 is unexplained; turning off HTTP/3 in `deploy/Caddyfile` is a possible follow-up and needs James's approval.
+
+**Next**
+- Merge order: #402, #401, #399 (each needs "Update branch" after the one before merges), #400 any time. After #399 merges, close KAN-105 against its acceptance criteria.
+
+---
+
 # KAN-105 Task 7 merged; Task 6 started — 2026-12-09
 
 **Shipped**
