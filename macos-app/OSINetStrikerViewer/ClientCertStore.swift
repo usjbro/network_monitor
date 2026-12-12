@@ -107,8 +107,16 @@ struct ClientCertStore {
     func loadOrCreateIdentity() throws -> SecIdentity {
         logger.notice("loadOrCreateIdentity: checking for an existing identity")
         if let existing = try? findExistingIdentity() {
-            logger.notice("loadOrCreateIdentity: found an existing identity, returning it")
-            return existing
+            guard identityNeedsRenewal(existing) else {
+                logger.notice("loadOrCreateIdentity: found an existing identity, returning it")
+                return existing
+            }
+            // deploy/sign-native-app-csr.sh signs for 90 days. Caddy rejects
+            // an expired certificate ("certificate expired" alert), so drop
+            // it and fall through: the Secure Enclave key stays, and a new
+            // CSR for it goes out for signing exactly as on first launch.
+            logger.notice("loadOrCreateIdentity: the existing certificate has expired or is about to; removing it to renew")
+            try removeCertificate(of: existing)
         }
 
         try FileManager.default.createDirectory(at: Self.containerSupportDirectory, withIntermediateDirectories: true)
@@ -123,6 +131,12 @@ struct ClientCertStore {
 
             guard let identity = try findExistingIdentity() else {
                 throw ClientCertStoreError.keyGenerationFailed("identity not found in Keychain after import")
+            }
+            // Should the old certificate somehow still be in the keychain,
+            // the lookup could return it rather than the new one. Fail
+            // loudly instead of presenting a certificate Caddy will reject.
+            if identityNeedsRenewal(identity) {
+                throw ClientCertStoreError.keyGenerationFailed("the keychain still returns an expired certificate after importing the renewed one")
             }
             return identity
         }
@@ -153,6 +167,70 @@ struct ClientCertStore {
         logger.notice("loadOrCreateIdentity: CSR built, writing to disk")
         try csrPEM.write(to: Self.csrURL, atomically: true, encoding: .utf8)
         throw ClientCertStoreError.awaitingExternalSigning(csrPath: Self.csrURL.path)
+    }
+
+    /// Renew once less than this much validity is left, so a session
+    /// doesn't start on a certificate that runs out partway through.
+    static let renewalMargin: TimeInterval = 60 * 60
+
+    static func needsRenewal(notAfter: Date, now: Date = Date()) -> Bool {
+        return now >= notAfter.addingTimeInterval(-renewalMargin)
+    }
+
+    /// The certificate's notAfter date, or nil if it can't be read.
+    static func notAfter(of certificate: SecCertificate) -> Date? {
+        let key = kSecOIDX509V1ValidityNotAfter
+        guard let values = SecCertificateCopyValues(certificate, [key] as CFArray, nil) as? [CFString: Any],
+              let entry = values[key] as? [CFString: Any],
+              let number = entry[kSecPropertyKeyValue] as? NSNumber
+        else {
+            return nil
+        }
+        return Date(timeIntervalSinceReferenceDate: number.doubleValue)
+    }
+
+    /// An identity whose certificate can't be read or dated is treated as
+    /// needing renewal too: it can't be presented successfully either.
+    private func identityNeedsRenewal(_ identity: SecIdentity) -> Bool {
+        var certificate: SecCertificate?
+        guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess,
+              let certificate,
+              let notAfter = Self.notAfter(of: certificate)
+        else {
+            return true
+        }
+        return Self.needsRenewal(notAfter: notAfter)
+    }
+
+    /// Deletes the current certificate, if there is one, so the next
+    /// provisioning pass requests a new one. For a certificate that is in
+    /// date but rejected, for example after the local CA was reissued:
+    /// launch with OSINETSTRIKER_RENEW_CERT=1 (macos-app/run.sh --renew).
+    func discardCurrentCertificate() throws {
+        guard let existing = try findExistingIdentity() else { return }
+        logger.notice("discardCurrentCertificate: removing the current certificate on request")
+        try removeCertificate(of: existing)
+    }
+
+    /// Deletes the identity's certificate only. The private key stays in
+    /// the Secure Enclave and signs the renewal CSR.
+    private func removeCertificate(of identity: SecIdentity) throws {
+        var certificate: SecCertificate?
+        let copyStatus = SecIdentityCopyCertificate(identity, &certificate)
+        guard copyStatus == errSecSuccess, let certificate else {
+            throw ClientCertStoreError.keyGenerationFailed("could not read the expiring certificate (status \(copyStatus))")
+        }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassCertificate,
+            kSecValueRef as String: certificate,
+            kSecUseDataProtectionKeychain as String: true,
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        // errSecItemNotFound is a failure too: the expired certificate would
+        // still be there, and could be returned instead of its replacement.
+        guard status == errSecSuccess else {
+            throw ClientCertStoreError.keyGenerationFailed("could not remove the expiring certificate (status \(status))")
+        }
     }
 
     private func findExistingIdentity() throws -> SecIdentity? {

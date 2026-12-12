@@ -101,37 +101,59 @@ final class NavigationLockDelegateTests: XCTestCase {
         XCTAssertNil(makeDelegate().decideNewWindow())
     }
 
-    func testResolveTrustedURLDefaultsToTheQualifiedLocalHostname() {
+    func testResolveTrustedURLDefaultsToTheShippedFrontDoor() {
+        // deploy/Caddyfile ships listening on localhost:8443 (loopback
+        // only), so the app works with no setting at all until the manual
+        // LAN switch in deploy/README.md step 5.
         XCTAssertEqual(
-            ContentView.resolveTrustedURL(override: nil, hostName: "mac-hostname"),
-            URL(string: "https://mac-hostname.local")!
-        )
-        // Already-qualified hostnames must not get a second ".local".
-        XCTAssertEqual(
-            ContentView.resolveTrustedURL(override: nil, hostName: "mac-hostname.local"),
-            URL(string: "https://mac-hostname.local")!
+            ContentView.resolveTrustedURL(override: nil),
+            URL(string: "https://localhost:8443")!
         )
     }
 
     func testResolveTrustedURLHonorsTheEnvironmentOverride() {
-        // deploy/Caddyfile's actual default is localhost:8443, not :443 --
-        // this override is how the app reaches the documented default
-        // setup before the manual :443 switch.
+        // After the step 5 switch to :443, OSINETSTRIKER_URL points the app
+        // at the LAN name instead.
         XCTAssertEqual(
-            ContentView.resolveTrustedURL(override: "https://localhost:8443", hostName: "mac-hostname"),
-            URL(string: "https://localhost:8443")!
+            ContentView.resolveTrustedURL(override: "https://mac-hostname.local"),
+            URL(string: "https://mac-hostname.local")!
         )
     }
 
     func testResolveTrustedURLFallsBackWhenTheOverrideIsUnusable() {
         // Must not trap at launch on a malformed override.
         XCTAssertEqual(
-            ContentView.resolveTrustedURL(override: "not a url", hostName: "mac-hostname"),
-            URL(string: "https://mac-hostname.local")!
+            ContentView.resolveTrustedURL(override: "not a url"),
+            URL(string: "https://localhost:8443")!
         )
         XCTAssertEqual(
-            ContentView.resolveTrustedURL(override: "", hostName: "mac-hostname"),
-            URL(string: "https://mac-hostname.local")!
+            ContentView.resolveTrustedURL(override: ""),
+            URL(string: "https://localhost:8443")!
         )
+    }
+
+    func testRetriesWhenNothingIsListeningYet() {
+        // Starting the app before Caddy used to leave a blank window for
+        // good: nothing re-issued the first load.
+        XCTAssertTrue(NavigationLockDelegate.shouldRetry(after: URLError(.cannotConnectToHost)))
+        XCTAssertTrue(NavigationLockDelegate.shouldRetry(after: URLError(.cannotFindHost)))
+    }
+
+    func testDoesNotRetryAfterTheTLSHandshakeStarted() {
+        // A rejected client certificate surfaces as a lost connection or a
+        // TLS error. Retrying those would ask the Secure Enclave key to
+        // sign again (a Touch ID prompt) every few seconds, to no effect.
+        XCTAssertFalse(NavigationLockDelegate.shouldRetry(after: URLError(.networkConnectionLost)))
+        XCTAssertFalse(NavigationLockDelegate.shouldRetry(after: URLError(.secureConnectionFailed)))
+        XCTAssertFalse(NavigationLockDelegate.shouldRetry(after: URLError(.clientCertificateRejected)))
+        XCTAssertFalse(NavigationLockDelegate.shouldRetry(after: CocoaError(.fileNoSuchFile)))
+    }
+
+    func testBindsTheLoadOutcomeCallbacks() {
+        // Same binding risk as the selectors above: if these don't bind,
+        // the retry and the status line never run.
+        let delegate = makeDelegate()
+        XCTAssertTrue(delegate.responds(to: NSSelectorFromString("webView:didFailProvisionalNavigation:withError:")))
+        XCTAssertTrue(delegate.responds(to: NSSelectorFromString("webView:didFinishNavigation:")))
     }
 }
