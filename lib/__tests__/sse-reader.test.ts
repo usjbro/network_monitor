@@ -223,3 +223,29 @@ test('keepalive comments keep a quiet feed open', async () => {
 test('the idle limit leaves room for keepalives every 15 s', () => {
   expect(FEED_IDLE_TIMEOUT_MS).toBeGreaterThanOrEqual(2 * 15_000);
 });
+
+test('a request that never gets an answer is abandoned and retried', async () => {
+  // A reconnect over a connection the front door already closed can hang
+  // before any response; even a fetch that ignores its abort signal must
+  // not freeze the feed.
+  const second = streamingResponse();
+  const calls: RequestInit[] = [];
+  const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+    calls.push(init ?? {});
+    if (calls.length === 1) return new Promise<Response>(() => {});
+    return second.response;
+  }) as unknown as typeof fetch;
+  const messages: string[] = [];
+  const stream = openEventStream(
+    '/api/stream',
+    { onMessage: (d) => messages.push(d), onUnauthorized: () => {}, onFailed: () => {} },
+    { fetchImpl, reconnectMs: 3000 },
+  );
+  await vi.advanceTimersByTimeAsync(FEED_IDLE_TIMEOUT_MS + 3000);
+  expect(calls).toHaveLength(2);
+  expect(calls[0].signal?.aborted).toBe(true);
+  second.push('data: {"type":"b"}\n\n');
+  await flush();
+  expect(messages).toEqual(['{"type":"b"}']);
+  stream.close();
+});

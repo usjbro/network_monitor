@@ -116,7 +116,6 @@ function deliveryCounts(event: unknown): DeliveryCounts | undefined {
  * (lib/sse-reader.ts) and treats a much longer silence as a dead feed.
  */
 export const KEEPALIVE_INTERVAL_MS = 15_000;
-const KEEPALIVE = new TextEncoder().encode(': keepalive\n\n');
 
 export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
   const client = deps.agent ?? getAgentClient();
@@ -146,16 +145,6 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
 
   const stream = new ReadableStream({
     start(controller) {
-      keepalive = setInterval(() => {
-        // A full stream already has data waiting to go out; and enqueue
-        // throws once the stream has closed, which is nothing to act on.
-        try {
-          const room = controller.desiredSize;
-          if (room !== null && room > 0) controller.enqueue(KEEPALIVE);
-        } catch {
-          // stream already closed/closing
-        }
-      }, KEEPALIVE_INTERVAL_MS);
       // KAN-314: the rows of the tick being written, queued for background
       // enrichment at its tick_end (see write below).
       let observed: Array<{ id: string; remoteAddr: string }> = [];
@@ -322,6 +311,20 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
       for (const cached of [client.latestIoSeriesStatus?.(), client.latestCaptureConfig?.()]) {
         if (connected && cached !== undefined) offer(cached);
       }
+
+      // Last, so a start() that throws above leaves no timer behind
+      // (cancel() never runs for a stream that failed to start).
+      keepalive = setInterval(() => {
+        // A full stream already has data waiting to go out; and enqueue
+        // throws once the stream has closed, which is nothing to act on.
+        // A fresh chunk each time: no two streams share one buffer.
+        try {
+          const room = controller.desiredSize;
+          if (room !== null && room > 0) controller.enqueue(encoder.encode(': keepalive\n\n'));
+        } catch {
+          // stream already closed/closing
+        }
+      }, KEEPALIVE_INTERVAL_MS);
     },
     pull() {
       pump();

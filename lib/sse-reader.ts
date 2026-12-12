@@ -2,8 +2,9 @@
 // which can't send the session token as a header. Behaves like EventSource
 // for what the page relies on: `onMessage` gets exactly what
 // `EventSource.onmessage` got as `event.data` (only unnamed or "message"
-// events), it reconnects after a network error or a clean end, and it stops
-// on any other answer. A 401 is reported separately so the page can ask the
+// events), it reconnects after a network error, a clean end, or
+// FEED_IDLE_TIMEOUT_MS without a response or a byte, and it stops on any
+// other answer. A 401 is reported separately so the page can ask the
 // operator to sign in instead of retrying.
 import { relayFetch } from './relay-session';
 
@@ -52,51 +53,77 @@ function openFetchEventStream(url: string, handlers: EventStreamHandlers, option
     }, reconnectMs);
   };
 
+  // Each connection attempt gets a number; the idle timer retires an
+  // attempt by moving past it, so whatever that attempt was waiting on (a
+  // fetch that never settles, a read that never fails) can't act later.
+  let attempt = 0;
+
   async function connect(): Promise<void> {
     if (closed) return;
-    controller = new AbortController();
-    const { signal } = controller;
+    const current = ++attempt;
+    const ctrl = new AbortController();
+    controller = ctrl;
+    const { signal } = ctrl;
+    const stale = () => closed || current !== attempt;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    const disarm = () => {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      idleTimer = null;
+    };
+    // Covers the wait for a response as well as the body: no response or
+    // byte for FEED_IDLE_TIMEOUT_MS means the connection is dead.
+    const arm = () => {
+      disarm();
+      idleTimer = setTimeout(() => {
+        idleTimer = null;
+        if (stale()) return;
+        attempt++;
+        ctrl.abort();
+        reader?.cancel().catch(() => {});
+        reconnect();
+      }, FEED_IDLE_TIMEOUT_MS);
+    };
+    arm();
     let response: Response;
     try {
       response = await fetchImpl(url, { headers: { Accept: 'text/event-stream' }, cache: 'no-store', signal });
     } catch {
-      if (!signal.aborted) reconnect();
+      disarm();
+      if (!stale() && !signal.aborted) reconnect();
       return;
     }
-    if (closed) return;
+    if (stale()) {
+      disarm();
+      response.body?.cancel().catch(() => {});
+      return;
+    }
     if (response.status === 401) {
+      disarm();
       closed = true;
       handlers.onUnauthorized();
       return;
     }
     const contentType = response.headers.get('content-type') ?? '';
     if (response.status !== 200 || !contentType.startsWith('text/event-stream') || !response.body) {
+      disarm();
       closed = true;
       handlers.onFailed(response.status);
       return;
     }
-    const idled = await read(response.body);
-    if (closed) return;
-    if (idled || !signal.aborted) reconnect();
+    reader = response.body.getReader();
+    arm();
+    await read(reader, arm);
+    disarm();
+    if (stale()) return;
+    if (!signal.aborted) reconnect();
   }
 
   /**
-   * Parses the body per the HTML SSE rules until it ends, fails, overflows
-   * or goes silent for FEED_IDLE_TIMEOUT_MS. True when it went silent.
+   * Parses the body per the HTML SSE rules until it ends, fails or
+   * overflows. `onBytes` runs for every chunk (it re-arms the idle timer).
    */
-  async function read(body: ReadableStream<Uint8Array>): Promise<boolean> {
-    const reader = body.getReader();
-    let idled = false;
-    let idleTimer: ReturnType<typeof setTimeout> | null = null;
-    const armIdleTimer = () => {
-      if (idleTimer !== null) clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => {
-        idled = true;
-        controller?.abort();
-        reader.cancel().catch(() => {});
-      }, FEED_IDLE_TIMEOUT_MS);
-    };
-    armIdleTimer();
+  async function read(reader: ReadableStreamDefaultReader<Uint8Array>, onBytes: () => void): Promise<void> {
     const decoder = new TextDecoder();
     let pending = '';
     let scanned = 0;
@@ -121,8 +148,8 @@ function openFetchEventStream(url: string, handlers: EventStreamHandlers, option
     try {
       for (;;) {
         const { done, value } = await reader.read();
-        if (done || closed || idled) break;
-        armIdleTimer();
+        if (done || closed) break;
+        onBytes();
         pending += decoder.decode(value, { stream: true });
         let start = 0;
         // Resume where the last chunk's scan stopped, so a long line costs
@@ -150,10 +177,8 @@ function openFetchEventStream(url: string, handlers: EventStreamHandlers, option
     } catch {
       // The connection failed mid-body; the caller reconnects.
     } finally {
-      if (idleTimer !== null) clearTimeout(idleTimer);
       reader.cancel().catch(() => {});
     }
-    return idled;
   }
 
   void connect();

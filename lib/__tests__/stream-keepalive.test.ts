@@ -44,3 +44,19 @@ it('stops the keepalive timer when the tab goes away', async () => {
   await reader.cancel();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it('leaves no keepalive timer behind when opening the stream fails', () => {
+  class BrokenAgent extends EventEmitter implements StreamAgentClient {
+    isConnected(): boolean { throw new Error('agent client broke'); }
+  }
+  const enrichment = Object.assign(new EventEmitter(), { getMode: () => 'off' as const, notifyObservedConnections() {} });
+  const geoip = Object.assign(new EventEmitter(), { getMode: () => 'off' as const, lookup() {} });
+  // ReadableStream runs start() inside its constructor, so the failure
+  // surfaces from buildStreamResponse itself.
+  expect(() => buildStreamResponse({
+    agent: new BrokenAgent(),
+    enrichment: enrichment as unknown as StreamEnrichmentClient,
+    geoip: geoip as unknown as StreamGeoIpClient,
+  })).toThrow('agent client broke');
+  expect(vi.getTimerCount()).toBe(0);
+});
