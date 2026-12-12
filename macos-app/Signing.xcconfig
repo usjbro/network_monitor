@@ -1,0 +1,5 @@
+// Signing settings shared by every target. Your Apple Development team ID
+// lives in Local.xcconfig, which is gitignored (it identifies your Apple
+// account) and written by run.sh. The "?" makes the include optional, so
+// the project still builds without it (unsigned: CODE_SIGNING_ALLOWED=NO).
+#include? "Local.xcconfig"

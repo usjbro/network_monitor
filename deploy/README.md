@@ -113,7 +113,9 @@ trusts. See `docs/security.md` for the rest of the residual risks here.
 `macos-app/` provisions its own client certificate differently from the
 devices above: it generates a Secure-Enclave-backed key and CSR itself
 (App Sandbox blocks it from ever reading the CA private key directly),
-and `deploy/sign-native-app-csr.sh` -- a separate script, run once from
-Terminal after the app's first launch -- signs that CSR against the same
-local CA this file sets up. See `macos-app/README.md` ("Provisioning the
-client certificate") for the full flow.
+and `deploy/sign-native-app-csr.sh` -- a separate script, run from
+Terminal after the app's first launch and again each time its 90-day
+certificate expires -- signs that CSR against the same local CA this file
+sets up. `./macos-app/run.sh` builds and launches the app and runs that
+script when the app asks for it. See `macos-app/README.md` ("Quick start",
+"Provisioning the client certificate") for the full flow.
