@@ -361,6 +361,14 @@ jobs:
           E2E_PRODUCTION: '1'
         run: npm run test:e2e
 
+      # KAN-105: the same fake agent and a production relay with
+      # RELAY_CALLER_AUTH=1 (playwright.relay-auth.config.ts), after the
+      # default suite has released 127.0.0.1:9990.
+      - name: Run Playwright relay caller auth suite
+        env:
+          E2E_PRODUCTION: '1'
+        run: ./node_modules/.bin/playwright test --config playwright.relay-auth.config.ts
+
       # Follow Stream acceptance uses a real Rust binary and its own private
       # credential/loopback Next processes, after the fake-agent suite exits.
       - name: Install real-replay capture dependencies

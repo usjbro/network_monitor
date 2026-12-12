@@ -69,6 +69,8 @@ git diff origin/main -- . ':!*.md' | grep -nE '0\.0\.0\.0|\[::\]|-H +0' # exposu
 
 - **Follow Stream changes:** run the real-agent replay/browser and live recapture checks in `CONTRIBUTING.md` ("Follow Stream acceptance") after the ordinary web/Rust checks. On Linux, the agent needs its documented capture grants and the exact compiled integration test separately needs only `CAP_NET_RAW`; record unavailable or skipped checks explicitly.
 
+- **Relay caller auth changes** (`lib/relay-auth/`, `lib/relay-session.ts`, sign-in UI or any API route): also run `npx playwright test -c playwright.relay-auth.config.ts` after the default Playwright suite (both use the fake agent on 127.0.0.1:9990).
+
 - **Budget gate:** planned, not available yet.
 - **Policy tests:** planned, not available yet.
 - **Secret scan:** planned, not available yet (no scanner installed; TODO in `docs/ADR-hardening.md`). Until then, review `git diff --cached` for tokens, keys and `.env` contents yourself.
