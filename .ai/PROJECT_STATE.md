@@ -2,7 +2,7 @@
 
 ## Follow Stream shipped (2026-11-30)
 
-KAN-110 merged in #363 (`3e0aef2`) and closed out after a both-local browser test and record fixes. `FOLLOW_STREAM` stays off by default; LAN enablement waits for KAN-105. The sections below are history.
+KAN-110 merged in #363 (`3e0aef2`) and closed out after a both-local browser test and record fixes. `FOLLOW_STREAM` stays off by default; LAN enablement waits for KAN-105 (`RELAY_CALLER_AUTH=1`; loopback side shipped, Caddy proxy secret in Task 5 still pending). The sections below are history.
 
 ## Follow Stream publication preparation (2026-11-30)
 

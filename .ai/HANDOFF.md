@@ -1,3 +1,28 @@
+# KAN-105 Task 7 merged; Task 6 started — 2026-12-09
+
+**Shipped**
+- KAN-105 Task 7, #397 (`c8aa9d5`, merged 2026-12-09): with `RELAY_CALLER_AUTH=1` the agent leaves the relay and front-door ports out of live capture (spec D9), via `follow_config::resolve_excluded_ports`. The Follow Stream store still depends only on `FOLLOW_STREAM`. Docs: `docs/security.md`, `docs/feature-flags.md`, `.env.example` (the flag is now shared by both processes).
+- #397 also bumped `serde_json` 1.0.151 → 1.0.157 (lockfile only) for RUSTSEC-2026-0649/0650/0659, which had failed `cargo audit` on every PR. James chose to put it on #397.
+
+**Checks**
+- #397's last commit (`595f28b`): all CI passed (Web, Rust with `cargo audit`, fuzz, E2E, CodeQL, SonarCloud, Snyk). No review comments.
+- Local: `cargo test --locked` 1,036 passed, 0 failed; clippy clean. The ignored live test `relay_auth_traffic_is_not_recorded` passed on macOS (`lo0`) and failed with "relay-port traffic reached the raw capture" when the wiring was broken on purpose.
+- Security review: no findings. Code review: 4 nits, 3 fixed in `ab39fc0`, all answered on the PR.
+- Main CI on `c8aa9d5`: passed.
+
+**Left open**
+- The remote branch `KAN-105-relay-auth-clients` still exists; James can delete it.
+- Task 5 (`deploy/Caddyfile`: `header_up X-Relay-Proxy-Auth {env.RELAY_PROXY_SECRET}`) still waits on James's approval in chat. Until it merges, the flag works on loopback only.
+- James to decide: nothing checks that the agent's `RELAY_PORT` matches the relay's port, so a mismatch lets relay credentials into capture. Documented only; a runtime check would need a wire change, which D9 rules out.
+- Dependabot alert #42: low-severity `minimatch` advisory in `package-lock.json` (fixed in 11.0.10). Not touched.
+- KAN-45 and KAN-38 still wait on James in SonarCloud.
+
+**Next**
+- KAN-105 Task 6 (flag-on Playwright suite, security docs), in `.worktrees/relay-auth-e2e`, branch `KAN-105-relay-auth-e2e`. Start from `playwright.follow-real.config.ts` as the model for `playwright.relay-auth.config.ts`.
+- KAN-105 closes only after Task 5 merges too.
+
+---
+
 # KAN-105 Task 4 merged; Task 7 started — 2026-12-08
 
 **Shipped**
