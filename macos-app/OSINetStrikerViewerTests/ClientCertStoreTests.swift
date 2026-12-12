@@ -36,6 +36,37 @@ final class ClientCertStoreTests: XCTestCase {
             "expected kSecAttrAccessControl to hold a real SecAccessControl instance"
         )
     }
+
+    /// A self-signed P-256 certificate whose notAfter is
+    /// 2026-12-12 23:38:37 UTC (Unix 1797118717), generated with
+    /// `openssl req -x509 -days 1`. Test data only; its key was discarded.
+    private static let fixtureCertificateDER = Data(base64Encoded:
+        "MIIBEjCBugIJALXHHazb+9OKMAoGCCqGSM49BAMCMBIxEDAOBgNVBAMMB2ZpeHR1cmUwHhcNMjYxMjExMjMzODM3WhcNMjYxMjEyMjMzODM3WjASMRAwDgYDVQQDDAdmaXh0dXJlMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPlvsWFkQU3t0N+Ky8BnvghohudBzDjD52z10wnnFfW85xdMJbYwHjJ7fMj43dc1yUamPJmh3c3XSSxF+3rWw8jAKBggqhkjOPQQDAgNHADBEAiBIzthk+skQkWSGfiOenoIcvByuWQ7X416sHNzsd3VarAIgBg37/mcMHWzHH8qwZSannapLCcW0pIMHH6Sv3Nb/qbU="
+    )!
+    private static let fixtureNotAfter = Date(timeIntervalSince1970: 1_797_118_717)
+
+    func testReadsTheCertificateExpiry() throws {
+        let certificate = try XCTUnwrap(SecCertificateCreateWithData(nil, Self.fixtureCertificateDER as CFData))
+        XCTAssertEqual(ClientCertStore.notAfter(of: certificate), Self.fixtureNotAfter)
+    }
+
+    func testAnExpiredCertificateNeedsRenewal() {
+        // deploy/sign-native-app-csr.sh signs for 90 days; past that, Caddy
+        // answers the handshake with "certificate expired" and the app used
+        // to keep presenting the same certificate forever.
+        XCTAssertTrue(ClientCertStore.needsRenewal(notAfter: Self.fixtureNotAfter, now: Self.fixtureNotAfter.addingTimeInterval(1)))
+        XCTAssertTrue(ClientCertStore.needsRenewal(notAfter: Self.fixtureNotAfter, now: Self.fixtureNotAfter))
+    }
+
+    func testACertificateCloseToExpiryNeedsRenewal() {
+        // Inside the last hour, renew rather than start a session the
+        // certificate won't last through.
+        XCTAssertTrue(ClientCertStore.needsRenewal(notAfter: Self.fixtureNotAfter, now: Self.fixtureNotAfter.addingTimeInterval(-60)))
+    }
+
+    func testAValidCertificateIsKept() {
+        XCTAssertFalse(ClientCertStore.needsRenewal(notAfter: Self.fixtureNotAfter, now: Self.fixtureNotAfter.addingTimeInterval(-86_400)))
+    }
 }
 
 private func deleteKey(tag: String) {
