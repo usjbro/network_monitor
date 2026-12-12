@@ -10,6 +10,12 @@ targets:
     platform: macOS
     sources:
       - path: OSINetStrikerViewer
+    # Signing.xcconfig pulls in the gitignored Local.xcconfig that run.sh
+    # writes with your DEVELOPMENT_TEAM, so regenerating the project no
+    # longer resets the Team.
+    configFiles:
+      Debug: Signing.xcconfig
+      Release: Signing.xcconfig
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.osinetstriker.viewer
       INFOPLIST_FILE: OSINetStrikerViewer/Info.plist
@@ -24,6 +30,9 @@ targets:
     platform: macOS
     sources:
       - path: OSINetStrikerViewerTests
+    configFiles:
+      Debug: Signing.xcconfig
+      Release: Signing.xcconfig
     dependencies:
       - target: OSINetStrikerViewer
 packages:
