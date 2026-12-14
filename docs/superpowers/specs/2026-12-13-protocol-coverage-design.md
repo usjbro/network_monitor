@@ -193,7 +193,33 @@ The long tail (thousands of user-port registrations, many vendor-specific with n
 | KAN-223 Protocol coverage batches | The batch process. Families F1–F16 and ranges L1–L11 are its batches, and the catalog `status` column is its scorecard input. |
 | KAN-194 Parity inventory, KAN-255 Differential harness against tshark | Unchanged. Description fixtures join KAN-255's known-answer corpus where tshark decodes the protocol. |
 
-**New, under KAN-22** (38):
+**New, under KAN-22** (38, filed 2026-12-13):
+
+| Issues | Keys |
+|---|---|
+| N1, N2, N3 | KAN-362, KAN-363, KAN-364 |
+| E1, E2, E4, E5, E7, E8 | KAN-365, KAN-366, KAN-367, KAN-368, KAN-369, KAN-370 |
+| F1, F3, F4a, F4b, F4c, F5 to F16 | KAN-371 to KAN-387, in that order |
+| L1 to L11 | KAN-388 to KAN-398 |
+| A1 | KAN-399 |
+
+**Port ranges, rebalanced at filing by entry count.** The first draft split ports into equal 5,000-port ranges, but 1024–5999 alone held 7,712 entries. Each range below lists its unsupported entries:
+
+| Range | Ports | Entries |
+|---|---|---|
+| L1 | 0–1023 | 1,414 |
+| L2 | 1024–1999 | 1,966 |
+| L3 | 2000–2999 | 2,002 |
+| L4 | 3000–3499 | 1,003 |
+| L5 | 3500–3999 | 996 |
+| L6 | 4000–4999 | 970 |
+| L7 | 5000–5999 | 775 |
+| L8 | 6000–7999 | 859 |
+| L9 | 8000–9999 | 712 |
+| L10 | 10000–19999 | 471 |
+| L11 | 20000–49151 | 567 |
+
+The breakdown that follows was written before filing:
 
 - **Naming:**
   - N1: IANA registry snapshot, refresh script and catalog regeneration;
