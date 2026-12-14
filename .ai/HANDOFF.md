@@ -1,3 +1,51 @@
+# Protocol coverage and active scanning specs merged — 2026-12-13
+
+**Shipped** (merged 2026-12-14 UTC)
+- #404 (`f7f1e29`): KAN-105 close-out handoff and runbook. KAN-105 is Done.
+- #405 (`329d33c`): protocol coverage spec and IANA catalog.
+  - The spec is `docs/superpowers/specs/2026-12-13-protocol-coverage-design.md`.
+  - Approach B, chosen by James: a bounded Rust interpreter running JSON descriptions compiled into the agent. Naming happens in the relay/UI (the KAN-144 pattern).
+  - The catalog is `docs/protocols/*.csv`: 136 IP protocol numbers and 11,739 port entries unsupported. Only 4 port entries are decoded: DNS 53 tcp/udp, HTTP 80/tcp and HTTPS 443/tcp.
+- #406: active scanning spec, `docs/superpowers/specs/2026-12-13-active-scanning-design.md`.
+  - Two locks: `ACTIVE_SCAN=1` and a 0600 policy file the agent enforces. This is the first policy-file consumer (Standing Rule 8).
+  - Phases 1–4 add no new privilege. Phase 5, the raw-packet helper, needs its own spec.
+  - It covers home use and corporate or datacenter use: fragile profiles, windows, tickets, audit, SIEM export, scanner announcement.
+
+**Jira**
+- Protocol coverage: 38 issues, KAN-362 to KAN-399, under KAN-22. KAN-201, KAN-143, KAN-258, KAN-142, KAN-140, KAN-139, KAN-223 and KAN-255 were reused via comments.
+- Active scanning: epic KAN-400 with 13 issues, KAN-401 to KAN-413.
+  - KAN-226, KAN-247, KAN-251, KAN-162, KAN-250, KAN-295, KAN-297 and KAN-156 got comments.
+  - KAN-244 and KAN-252 keep their limits; scope notes were added.
+- 59 Blocks/Relates links encode the order:
+  - KAN-201 → KAN-366;
+  - KAN-365 → KAN-366 → KAN-143 → KAN-367 → KAN-370, which blocks all families and port ranges;
+  - KAN-369 → KAN-377, KAN-379, KAN-380, KAN-385;
+  - KAN-226 → KAN-401 and KAN-402, which block KAN-404 to KAN-409;
+  - KAN-403 to KAN-407 → KAN-410.
+- KAN-22 got a note that spike #91 unblocked it on 2026-09-19.
+- KAN-19 and KAN-12 are noted as duplicates of KAN-5 and KAN-28. Both were already Done.
+
+**Checks**
+- #404, #405 and #406: CI green on their last commits.
+- Codex found three real spec errors, all fixed before merge:
+  - #405: HTTP/HTTPS over UDP and SCTP were marked decoded.
+  - #406: target expansion before the size check was unbounded.
+  - #406: UDP silence was trusted when the capture filter hid the replies.
+- `/security-review` and `/code-review` were not run on #405 or #406. Both are docs only.
+
+**Left open**
+- An external "Network Manager" expansion proposal was reviewed on 2026-12-13. Its vulnerability intelligence, runtime module framework, software-version and active OS fingerprinting are deferred, not filed.
+- Still open from before:
+  - the flaky `live_loopback.rs:710` test (not ticketed);
+  - HTTP/3 in `deploy/Caddyfile` (James to decide);
+  - the `RELAY_PORT` mismatch check;
+  - KAN-45 and KAN-38 still wait on James in SonarCloud.
+
+**Next**
+- Write the implementation plans for KAN-362 to KAN-365 (protocol naming and description format) and for KAN-226 followed by KAN-401/402 (scanning foundations).
+
+---
+
 # KAN-105 all tasks merged; viewer and live-feed fixes — 2026-12-11
 
 **Shipped** (all merged 2026-12-12 UTC)
