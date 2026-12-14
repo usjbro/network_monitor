@@ -29,6 +29,21 @@ function rows(text) {
 }
 
 /**
+ * The values a catalog cell covers: "N", or every value of an IANA range "N-M".
+ * @param {string} cell
+ * @returns {string[]}
+ */
+function values(cell) {
+  const m = /^(\d+)(?:-(\d+))?$/.exec(cell);
+  if (!m) return [cell];
+  const lo = Number(m[1]);
+  const hi = m[2] === undefined ? lo : Number(m[2]);
+  return Array.from({ length: Math.max(0, hi - lo + 1) }, (_, i) => String(lo + i));
+}
+
+const DECLARATION_KEYS = ['ip_protocols', 'length_only_ip_protocols', 'ports', 'descriptions'];
+
+/**
  * @typedef {{ port: number, transport: string }} PortRef
  * @typedef {{
  *   ip_protocols: { number: number, decoder: string }[],
@@ -43,6 +58,8 @@ function rows(text) {
  * @returns {string[]} one message per disagreement; empty when they agree
  */
 export function checkCatalog({ ipCsv, portCsv, declaration }) {
+  const shape = DECLARATION_KEYS.filter((k) => !Array.isArray(/** @type {Record<string, unknown>} */ (declaration)[k]));
+  if (shape.length > 0) return shape.map((k) => `decoders.json: \`${k}\` must be an array`);
   const errors = [];
 
   // What ships, with who ships it.
@@ -60,12 +77,13 @@ export function checkCatalog({ ipCsv, portCsv, declaration }) {
   /** @type {Map<string, string>} */
   const ipStatus = new Map();
   for (const r of rows(ipCsv)) {
-    ipStatus.set(r.number, r.status);
+    const covered = values(r.number);
+    for (const n of covered) ipStatus.set(n, r.status);
     const what = `IP protocol ${r.number} (${r.keyword || r.protocol})`;
-    if (DECODED.has(r.status) && !ipDecoders.has(r.number)) {
+    if (DECODED.has(r.status) && !covered.some((n) => ipDecoders.has(n))) {
       errors.push(`${what} is marked ${r.status}, but nothing in decoders.json decodes it`);
     }
-    if (r.status === 'length-only' && !lengthOnly.has(r.number)) {
+    if (r.status === 'length-only' && !covered.every((n) => lengthOnly.has(n))) {
       errors.push(`${what} is marked length-only but is not declared in length_only_ip_protocols`);
     }
     if (r.status === 'needs-code' && !ISSUE.test(r.issue ?? '')) {
@@ -88,10 +106,10 @@ export function checkCatalog({ ipCsv, portCsv, declaration }) {
   /** @type {Map<string, string[]>} */
   const portStatuses = new Map();
   for (const r of rows(portCsv)) {
-    const key = `${r.port}/${r.transport}`;
-    portStatuses.set(key, [...(portStatuses.get(key) ?? []), r.status]);
-    const what = `${key} (${r.service})`;
-    if (DECODED.has(r.status) && !portDecoders.has(key)) {
+    const keys = values(r.port).map((p) => `${p}/${r.transport}`);
+    for (const key of keys) portStatuses.set(key, [...(portStatuses.get(key) ?? []), r.status]);
+    const what = `${r.port}/${r.transport} (${r.service})`;
+    if (DECODED.has(r.status) && !keys.some((key) => portDecoders.has(key))) {
       errors.push(`${what} is marked ${r.status}, but nothing in decoders.json decodes it`);
     }
     if (r.status === 'needs-code' && !ISSUE.test(r.issue ?? '')) {

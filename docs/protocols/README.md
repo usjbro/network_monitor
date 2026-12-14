@@ -41,7 +41,10 @@ The date above changes only when an output changes, so a second run with no IANA
 - `descriptions`: protocols shipped as descriptions (empty until E1).
 
 Two checks keep it and the catalog honest (KAN-364):
-- `capture-agent/tests/catalog_decoders.rs` runs every entry through the real parser or L7 sniffer and fails if any isn't decoded. An entry naming a decoder the test doesn't know fails too, so add its check with it.
+- `capture-agent/tests/catalog_decoders.rs` runs every entry through the real parser or L7 sniffer and fails if any isn't decoded. It also fails in three other cases, so add a check with each new decoder:
+  - an entry names a decoder the test doesn't know;
+  - a decoder is paired with the wrong IP protocol number;
+  - a port is outside the ports that decoder applies to (its `decoder_ports` table). HTTP, DNS and TLS are also sniffed by content on any port, so a payload check alone wouldn't prove a port.
 - `node scripts/protocols/check-catalog.mjs` (CI, Web job) fails when:
   - a `decoded` or `encrypted` row has nothing in `decoders.json` decoding it;
   - a declared decoder or description has no `decoded`/`encrypted` row;

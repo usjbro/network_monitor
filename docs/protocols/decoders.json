@@ -1,5 +1,5 @@
 {
-  "_comment": "KAN-364: what the capture agent decodes today, the single declaration the catalog is checked against. capture-agent/tests/catalog_decoders.rs proves each entry against the real parser; .github/scripts/check-protocol-catalog.mjs fails CI when docs/protocols/*.csv disagree. Add an entry in the same PR that ships a decoder or description (E1 and later add theirs under `descriptions`).",
+  "_comment": "KAN-364: what the capture agent decodes today, the single declaration the catalog is checked against. capture-agent/tests/catalog_decoders.rs proves each entry against the real parser; scripts/protocols/check-catalog.mjs fails CI when docs/protocols/*.csv disagree. Add an entry in the same PR that ships a decoder or description (E1 and later add theirs under `descriptions`).",
   "ip_protocols": [
     { "number": 1, "decoder": "ICMP" },
     { "number": 6, "decoder": "TCP" },

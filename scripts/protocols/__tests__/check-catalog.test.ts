@@ -84,6 +84,25 @@ describe('checkCatalog', () => {
   });
 });
 
+describe('declaration shape and ranges', () => {
+  it('names a missing or malformed key instead of crashing', () => {
+    const { ports: _ports, ...noPorts } = declaration;
+    expect(checkCatalog({ ipCsv: goodIp, portCsv: goodPorts, declaration: noPorts as never })).toEqual([
+      expect.stringMatching(/decoders\.json: `ports` must be an array/),
+    ]);
+  });
+
+  it('finds a declared value inside a catalog range row', () => {
+    const ip = goodIp + '148-252,,Unassigned,,[IANA],decoded\r\n';
+    const ports = goodPorts + 'x11,6000-6063,tcp,X Window System,,,decoded\r\n';
+    const decl = {
+      ...declaration,
+      descriptions: [{ abbrev: 'demo', ip_protocol: 150, ports: [{ port: 6010, transport: 'tcp' }] }],
+    };
+    expect(checkCatalog({ ipCsv: ip, portCsv: ports, declaration: decl })).toEqual([]);
+  });
+});
+
 describe('the repository', () => {
   it('has a catalog that matches decoders.json', () => {
     const root = path.resolve(__dirname, '..', '..', '..');
