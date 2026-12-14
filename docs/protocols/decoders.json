@@ -1,0 +1,17 @@
+{
+  "_comment": "KAN-364: what the capture agent decodes today, the single declaration the catalog is checked against. capture-agent/tests/catalog_decoders.rs proves each entry against the real parser; scripts/protocols/check-catalog.mjs fails CI when docs/protocols/*.csv disagree. Add an entry in the same PR that ships a decoder or description (E1 and later add theirs under `descriptions`).",
+  "ip_protocols": [
+    { "number": 1, "decoder": "ICMP" },
+    { "number": 6, "decoder": "TCP" },
+    { "number": 17, "decoder": "UDP" },
+    { "number": 58, "decoder": "ICMPv6" }
+  ],
+  "length_only_ip_protocols": [0, 43, 44, 60],
+  "ports": [
+    { "port": 53, "transport": "udp", "decoder": "DNS" },
+    { "port": 53, "transport": "tcp", "decoder": "DNS-TCP" },
+    { "port": 80, "transport": "tcp", "decoder": "HTTP" },
+    { "port": 443, "transport": "tcp", "decoder": "TLS" }
+  ],
+  "descriptions": []
+}

@@ -1,3 +1,24 @@
+# KAN-363 done — 2026-12-14
+
+**Shipped:** #413 (`2709603`). With `PROTOCOL_NAMES=1` on the relay, the UI shows:
+- `Other (GRE)` for undecoded IP protocols;
+- "registered to: …" under ports;
+- the registry name under a connection label when it names a different service.
+
+Implementation:
+- The code is in `lib/protocol-names.ts` and `components/ProtocolNamesContext.tsx`.
+- The tables (`lib/protocol-names-data.ts`) load as a lazy chunk only when the flag is on, so the page bundle stays about 479 KB gzipped.
+- The flag is set in `app/layout.tsx` and registered in `docs/feature-flags.md` and `.env.example`.
+
+**Checks**
+- CI green; SonarCloud 0; CodeQL 0.
+- `/code-review`: 5 findings, all fixed. Codex: 1 finding (search), fixed.
+- vitest: 2,514 passed, plus the 5 known macOS `follow-replay-audit` failures.
+
+**Watch out:** `next build` locally rewrites `next-env.d.ts`. Don't commit it.
+
+**Next:** KAN-364 (N3, CI catalog check). Worktree `.worktrees/protocol-catalog-check`, branch `KAN-364-protocol-catalog-check`. Then KAN-226.
+
 # KAN-362 done — 2026-12-14
 
 **Shipped:** #412 (`09cdb9a`).
