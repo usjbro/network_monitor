@@ -44,7 +44,7 @@ Component map and data flow: `docs/architecture.md` (its "Connection flow and tr
 |---|---|---|
 | Detailed agent rules (git, Slack, gates, work queue, trust) | `coordination/agent-conventions.md` | exists |
 | Feature-flag list | `docs/feature-flags.md` | exists |
-| Threat model | `THREAT_MODEL.md` | stub (headings only) |
+| Threat model | `THREAT_MODEL.md` | stub: headings plus one planned boundary (KAN-326) |
 | Hardening decisions and TODOs | `docs/ADR-hardening.md` | stub, with TODO list |
 | Security posture, mTLS | `docs/security.md`, `deploy/README.md` | exists |
 | Resource budgets file | proposed in `docs/ADR-hardening.md` | planned, not created yet |
