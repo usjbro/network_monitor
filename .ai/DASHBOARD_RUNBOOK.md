@@ -57,13 +57,15 @@ Each step: an approved spec, failing tests first, the smallest change, then CI a
 | 1 | Architecture and configuration model | KAN-326 (expanded); **KAN-418** D1 configuration model | KAN-326 spec approved, covering storage boundaries, the client data layer and the ingestion listener decision |
 | 2 | Dashboard management and navigation | **KAN-419** D2 management and templates; **KAN-420** D3 navigation | KAN-418 merged |
 | 3 | Layout engine | KAN-331 (now the layout engine: grid, view/edit modes, accessibility) | `react-grid-layout` approved 2026-12-14; KAN-418 merged. KAN-330 no longer blocks it (Relates since 2026-12-14). |
-| 4 | Gadget engine | **KAN-431** D9 visualization library; **KAN-421** D4 gadget engine and data-quality states; **KAN-422** D5 client data layer; **KAN-424** D7 extension registry; KAN-340 folds in here | KAN-418 and KAN-328 merged |
-| 5 | Query and filter engine | KAN-328 (expanded to all telemetry); KAN-341 (shared graphical editor plus advanced editor); KAN-330 (**revised: independent filters, links only where configured**); KAN-329 | KAN-326 approved; KAN-327 for capture history |
-| 6 | Live, historical and replay | KAN-327, KAN-329, KAN-342, KAN-233 (72-hour enforcement), KAN-253 | KAN-328 merged |
+| 4 | Gadget engine | **KAN-431** D9 visualization library; **KAN-421** D4 gadget engine and data-quality states; **KAN-422** D5 client data layer; **KAN-424** D7 extension registry; KAN-340 folds in here | KAN-418 merged, and KAN-328 merged from Phase 5. Only KAN-421 and its dependents wait on KAN-328; KAN-422 and KAN-424 can start after KAN-418. |
+| 5 | Query and filter engine | KAN-327 capture catalog first, then KAN-328 (expanded to all telemetry). Both come before Phase 4's KAN-421. Then KAN-341 (shared graphical editor plus advanced editor) and KAN-330 (**revised: independent filters, links only where configured**). | KAN-326 approved; KAN-215 merged (KAN-327's other blocker, via KAN-226 → KAN-210) |
+| 6 | Live, historical and replay | KAN-329, KAN-342, KAN-233 (72-hour enforcement), KAN-253 | KAN-328 merged (KAN-327 lands in Phase 5) |
 | 7 | Core network and security gadgets | **KAN-423** D6 existing views as gadgets, plus the Network Operations system dashboard; KAN-415 Security panel; KAN-412 scan UI; KAN-332 drill-down; KAN-333 comparison | KAN-421 and KAN-422 merged |
 | 8 | Extended telemetry | **KAN-425** T1 ingestion; **KAN-426** T2 SNMP polling; **KAN-427** T3 syslog and log tail (shared with security spec 5 and KAN-297); **KAN-428** T4 OTLP, loopback only; **KAN-429** T5 cloud and Kubernetes (deferred); KAN-225 host metrics; **KAN-432** T6 host telemetry; **KAN-433** T7 virtualization and containers (deferred); **KAN-434** T8 configuration and backup (deferred); **KAN-435** T9 CI/CD and deployments; **KAN-436** T10 end-user experience (deferred); **KAN-437** T11 streaming quality (deferred); **KAN-438** T12 wireless | KAN-425 spec approved. The listener model is decided: loopback receivers plus local forwarders. |
 | 9 | SRE and engineering workspaces | **KAN-430** D8 SLOs, error budgets and dependency map; role templates in KAN-419 | KAN-421, plus KAN-428 for application telemetry |
 | 10 | Performance and release validation | KAN-335 (expanded), KAN-157 (fleet scale), KAN-355 | Phases 1–7 merged |
+
+**Phase numbers group the work; Jira's Blocks links set the order.** Phase 5's KAN-327 and KAN-328 come before Phase 4's KAN-421.
 
 **The first usable release is Phases 1–7.** Phases 8–9 add sources and workspaces without redesigning the engine.
 
