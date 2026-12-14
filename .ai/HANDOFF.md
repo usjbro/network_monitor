@@ -1,3 +1,23 @@
+# KAN-362 done — 2026-12-14
+
+**Shipped:** #412 (`09cdb9a`).
+- IANA registry snapshot in `lib/data/iana-protocol-numbers.json` and `lib/data/iana-service-names.json`.
+- The hand-run `scripts/protocols/refresh-iana.mjs`, with its pure core in `iana.mjs`.
+- `docs/protocols/README.md`.
+- The catalog statuses now use the spec's vocabulary:
+  - IP: 135 named, 8 reserved, 4 length-only, 4 decoded, 1 unassigned.
+  - Ports: 11,739 named, 4 decoded.
+- A refresh refuses to run if it would orphan curated rows, and every check runs before anything is written.
+
+**Checks**
+- CI green, SonarCloud 0 open, CodeQL 0 open.
+- `/code-review`: 7 findings, all fixed. `/security-review`: none.
+- Locally: vitest 2,494 passed, with the 5 known macOS `follow-replay-audit` failures. tsc and lint clean.
+
+**Left open:** the same items as the KAN-326 handoff below.
+
+**Next:** KAN-363 (N2, names in the UI behind `PROTOCOL_NAMES`). Worktree `.worktrees/protocol-names-ui`, branch `KAN-363-protocol-names-ui`. Then KAN-364, then KAN-226.
+
 # KAN-326 done — 2026-12-14
 
 **Shipped**

@@ -15,6 +15,7 @@ import { FieldTree } from '@/components/FieldTree';
 import { mostSpecificFieldAtOffset } from '@/lib/field-tree';
 import { isActivationKey, itemData, moveRovingFocus } from '@/lib/keyboard-activate';
 import { lookupMacVendor } from '@/lib/mac-vendor';
+import { useProtocolNames } from '@/components/ProtocolNamesContext';
 // Only packetsToJson is imported here. decryptedSegments is deliberately
 // never passed to it — see lib/export.ts's header and
 // lib/__tests__/decrypted-export-exclusion.test.ts.
@@ -233,6 +234,8 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
   focusPacketId,
   onFocusHandled,
 }) => {
+  const protocolNames = useProtocolNames();
+  const protocolLabel = (pkt: PacketFrame) => (protocolNames ? protocolNames.otherProtocolLabel(pkt) : pkt.protocol);
   const [searchTerm, setSearchTerm] = useState('');
   const [isFrozen, setIsFrozen] = useState(false);
   const [layerFilter, setLayerFilter] = useState<number>(0); // 0 = all
@@ -295,7 +298,7 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
     : describeDrill(drillHeader.info, sharedMatches.length, { filter: drillHeader.filter, bufferLimit, timeZone: drillHeader.timeZone });
   const displayedPackets = sharedMatches.filter((pkt) => {
     const matchesSearch =
-      pkt.protocol.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      protocolLabel(pkt).toLowerCase().includes(searchTerm.toLowerCase()) ||
       pkt.src.includes(searchTerm) ||
       pkt.dst.includes(searchTerm) ||
       pkt.summary.toLowerCase().includes(searchTerm.toLowerCase());
@@ -317,6 +320,10 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
   const macVendorAnnotations = new Map(headerFields
     .filter((field) => (field.path === 'eth.src' || field.path === 'eth.dst') && typeof field.value === 'string')
     .map((field) => [field.path, lookupMacVendor(String(field.value)) ?? 'Unknown vendor']));
+  // KAN-363: with PROTOCOL_NAMES on, "registered to: …" under each registered port.
+  const headerAnnotations = protocolNames
+    ? new Map([...macVendorAnnotations, ...protocolNames.portAnnotations(headerFields)])
+    : macVendorAnnotations;
   const payloadFields = visibleSelectedPacket?.fields.filter((field) => field.region === 'payload') ?? [];
   // JAM-15: request/response link for the selected packet, either way round.
   const selectedResponseLink = visibleSelectedPacket ? responseLinkOf(visibleSelectedPacket) : null;
@@ -562,7 +569,7 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
 
                   {/* Protocol Badge */}
                   <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-emerald-950 text-emerald-400 border border-emerald-800/60 whitespace-nowrap">
-                    {pkt.protocol}
+                    {protocolLabel(pkt)}
                   </span>
 
                   {/* Expert Info marker (JAM-12) */}
@@ -616,7 +623,7 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
                   <span className="text-[10px] text-emerald-400 font-mono">ID: {visibleSelectedPacket.id}</span>
                 </div>
                 <div className="text-[10px] text-slate-400 mt-0.5">
-                  Protocol: {visibleSelectedPacket.protocol} | Length: {visibleSelectedPacket.length} Bytes
+                  Protocol: {protocolLabel(visibleSelectedPacket)} | Length: {visibleSelectedPacket.length} Bytes
                 </div>
               </div>
 
@@ -645,7 +652,7 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
                 <div className="text-[10px] font-bold text-slate-400">HEADER FIELDS</div>
                 <FieldTree fields={headerFields} theme={theme} selectedPath={selectedHeaderFieldPath}
                   highlightedPaths={highlightedHeaderPaths} onSelectField={setSelectedHeaderFieldPath}
-                  onHoverField={setHoveredHeaderFieldPath} annotations={macVendorAnnotations} />
+                  onHoverField={setHoveredHeaderFieldPath} annotations={headerAnnotations} />
               </div>
 
               <div className="space-y-1">

@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
+import { ProtocolNamesProvider } from '@/components/ProtocolNamesContext';
 
 export const metadata: Metadata = {
   title: 'OSI NetStriker v3.8 // MacOS Terminal Monitor',
@@ -37,7 +38,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en">
       <body suppressHydrationWarning className="bg-[#0a0a0b] text-[#e2e2e2] antialiased select-none font-mono">
-        {children}
+        {/* KAN-363: registry names for protocols and ports, off unless PROTOCOL_NAMES=1. */}
+        <ProtocolNamesProvider enabled={process.env.PROTOCOL_NAMES === '1'}>{children}</ProtocolNamesProvider>
       </body>
     </html>
   );
