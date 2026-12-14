@@ -292,6 +292,8 @@ Every state shows its evidence on hover: method, time and probe result.
 
 ## Jira
 
+**Filed 2026-12-13:** epic **KAN-400**, with S1–S12 as KAN-401 to KAN-412 in the order listed below and the Phase 5 placeholder as KAN-413. Comments were added to KAN-226, KAN-247, KAN-251, KAN-162, KAN-250, KAN-295 and KAN-156, scope notes to KAN-244 and KAN-252, and duplicate notes to KAN-19 and KAN-12. Both duplicates were already Done, so they were noted rather than transitioned.
+
 These are filed only after James approves this spec. They follow the same reuse rules as the protocol spec.
 
 - **Reuse and expand:**
