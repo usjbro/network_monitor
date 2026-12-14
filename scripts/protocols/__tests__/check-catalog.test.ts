@@ -107,6 +107,22 @@ describe('declaration shape and ranges', () => {
     ]));
   });
 
+  it('still requires an issue on a needs-code range row', () => {
+    const ip = goodIp + '148-252,,Unassigned,,[IANA],needs-code\r\n';
+    expect(checkCatalog({ ipCsv: ip, portCsv: goodPorts, declaration })).toEqual([
+      expect.stringMatching(/IP protocol 148-252 .*needs-code.*issue/),
+    ]);
+  });
+
+  it('rejects a number or port cell that is neither a value nor a range', () => {
+    const ip = goodIp + '-5,,Odd,,[IANA],named\r\n';
+    const ports = goodPorts + 'odd,12a,tcp,Odd,,,named\r\n';
+    expect(checkCatalog({ ipCsv: ip, portCsv: ports, declaration })).toEqual([
+      expect.stringMatching(/IP protocol -5 .*not a number or range/),
+      expect.stringMatching(/12a\/tcp .*not a number or range/),
+    ]);
+  });
+
   it('names the covering range when a declared value has no row of its own', () => {
     const ip = goodIp + '148-252,,Unassigned,,[IANA],unassigned\r\n';
     const decl = { ...declaration, descriptions: [{ abbrev: 'demo', ip_protocol: 150 }] };

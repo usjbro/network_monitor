@@ -18,6 +18,8 @@ import { parseCsv } from './iana.mjs';
 
 const DECODED = new Set(['decoded', 'encrypted']);
 const ISSUE = /^KAN-\d+$/;
+const SINGLE = /^\d+$/;
+const RANGE = /^\d+-\d+$/;
 
 /**
  * @param {string} text
@@ -89,7 +91,14 @@ export function checkCatalog({ ipCsv, portCsv, declaration }) {
     const what = `IP protocol ${r.number} (${r.keyword || r.protocol})`;
     // Fail closed: a range row never vouches for a decoded value. Only a
     // single-value row can carry a decoded, encrypted or length-only status.
-    if (r.number.includes('-')) {
+    if (r.status === 'needs-code' && !ISSUE.test(r.issue ?? '')) {
+      errors.push(`${what} is needs-code with no linked issue (an \`issue\` column holding KAN-n)`);
+    }
+    if (!SINGLE.test(r.number) && !RANGE.test(r.number)) {
+      errors.push(`${what}: "${r.number}" is not a number or range`);
+      continue;
+    }
+    if (RANGE.test(r.number)) {
       for (const n of values(r.number)) ipRange.set(n, r.number);
       if (CLAIMS.has(r.status)) errors.push(`${what} is a range row marked ${r.status}; split it into single-value rows`);
       continue;
@@ -100,9 +109,6 @@ export function checkCatalog({ ipCsv, portCsv, declaration }) {
     }
     if (r.status === 'length-only' && !lengthOnly.has(r.number)) {
       errors.push(`${what} is marked length-only but is not declared in length_only_ip_protocols`);
-    }
-    if (r.status === 'needs-code' && !ISSUE.test(r.issue ?? '')) {
-      errors.push(`${what} is needs-code with no linked issue (an \`issue\` column holding KAN-n)`);
     }
   }
   for (const [number, decoder] of ipDecoders) {
@@ -124,7 +130,14 @@ export function checkCatalog({ ipCsv, portCsv, declaration }) {
   const portRange = new Map();
   for (const r of rows(portCsv)) {
     const what = `${r.port}/${r.transport} (${r.service})`;
-    if (r.port.includes('-')) {
+    if (r.status === 'needs-code' && !ISSUE.test(r.issue ?? '')) {
+      errors.push(`${what} is needs-code with no linked issue (an \`issue\` column holding KAN-n)`);
+    }
+    if (!SINGLE.test(r.port) && !RANGE.test(r.port)) {
+      errors.push(`${what}: "${r.port}" is not a number or range`);
+      continue;
+    }
+    if (RANGE.test(r.port)) {
       for (const p of values(r.port)) portRange.set(`${p}/${r.transport}`, r.port);
       if (CLAIMS.has(r.status)) errors.push(`${what} is a range row marked ${r.status}; split it into single-value rows`);
       continue;
@@ -133,9 +146,6 @@ export function checkCatalog({ ipCsv, portCsv, declaration }) {
     portStatuses.set(key, [...(portStatuses.get(key) ?? []), r.status]);
     if (DECODED.has(r.status) && !portDecoders.has(key)) {
       errors.push(`${what} is marked ${r.status}, but nothing in decoders.json decodes it`);
-    }
-    if (r.status === 'needs-code' && !ISSUE.test(r.issue ?? '')) {
-      errors.push(`${what} is needs-code with no linked issue (an \`issue\` column holding KAN-n)`);
     }
   }
   for (const [key, decoder] of portDecoders) {
