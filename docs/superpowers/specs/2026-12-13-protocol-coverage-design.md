@@ -11,7 +11,7 @@ Counts from the 2026-12-13 IANA snapshot, checked against `main` at `f7f1e29`:
 | Registry | Entries | Decoded today | Length-only | Unsupported | Reserved/unassigned |
 |---|---|---|---|---|---|
 | IP protocol numbers | 152 rows (144 named) | 4: ICMP (1), TCP (6), UDP (17), IPv6-ICMP (58) | 4: HOPOPT (0), IPv6-Route (43), IPv6-Frag (44), IPv6-Opts (60) are walked by `etherparse` for their length; no fields | 136 | 8 (incl. 148–252 unassigned) |
-| Service names and ports | 11,743 port entries (6,344 service names): 6,012 tcp, 5,618 udp, 88 sctp, 9 dccp | 8 entries, 3 names: `http` 80, `https` 443, `domain` 53 | — | 11,735 entries, 6,341 names | — |
+| Service names and ports | 11,743 port entries (6,344 service names): 6,012 tcp, 5,618 udp, 88 sctp, 9 dccp | 4 entries: `domain` 53/tcp and 53/udp, `http` 80/tcp, `https` 443/tcp (HTTP/TLS over UDP or SCTP never reach a decoder) | — | 11,739 entries, 6,343 names | — |
 
 1,422 of the port entries are system ports (0–1023) and 10,321 are user ports (1024–49151). For 83 entries, IANA notes unauthorized use reported. 1,076 service names have no port (SRV-only) and are out of scope (non-goal 4).
 
@@ -207,7 +207,7 @@ The long tail (thousands of user-port registrations, many vendor-specific with n
 
 | Range | Ports | Entries |
 |---|---|---|
-| L1 | 0–1023 | 1,414 |
+| L1 | 0–1023 | 1,418 |
 | L2 | 1024–1999 | 1,966 |
 | L3 | 2000–2999 | 2,002 |
 | L4 | 3000–3499 | 1,003 |
