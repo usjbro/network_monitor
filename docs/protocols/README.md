@@ -32,6 +32,24 @@ Run it by hand only, and commit what it changes. It regenerates the JSON and bot
 
 The date above changes only when an output changes, so a second run with no IANA change leaves the tree untouched.
 
+## What ships: `decoders.json`
+
+`docs/protocols/decoders.json` declares what the agent decodes today:
+- `ip_protocols`: IP protocol numbers the parser turns into a known transport;
+- `length_only_ip_protocols`: IPv6 extension headers it skips by length;
+- `ports`: (port, transport) pairs a hand-written decoder handles;
+- `descriptions`: protocols shipped as descriptions (empty until E1).
+
+Two checks keep it and the catalog honest (KAN-364):
+- `capture-agent/tests/catalog_decoders.rs` runs every entry through the real parser or L7 sniffer and fails if any isn't decoded. An entry naming a decoder the test doesn't know fails too, so add its check with it.
+- `node scripts/protocols/check-catalog.mjs` (CI, Web job) fails when:
+  - a `decoded` or `encrypted` row has nothing in `decoders.json` decoding it;
+  - a declared decoder or description has no `decoded`/`encrypted` row;
+  - `length-only` rows and `length_only_ip_protocols` differ;
+  - a `needs-code` row has no `issue` column holding a `KAN-n` key.
+
+A PR that ships or removes a decoder updates `decoders.json` and the catalog together. The first `needs-code` row adds an `issue` column after `status`; the refresh script keeps it (see above).
+
 ## Catalog `status`
 
 The values are the spec's:

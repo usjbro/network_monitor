@@ -181,3 +181,4 @@ If you change any of these, update this section in the same PR as the decision.
 - **Rollback:** how to undo the change.
 - **Flag status:** new features are behind a flag, off by default, and listed in [`docs/feature-flags.md`](docs/feature-flags.md).
 - **Agent instructions:** if the PR changes a rule, a file location or a required check, `CLAUDE.md` and `AGENTS.md` are updated in the same PR. Their Standing Rules blocks must stay identical; CI runs `node .github/scripts/check-agent-docs-sync.mjs`.
+- **Protocol coverage:** a PR that ships or removes a decoder or description updates `docs/protocols/decoders.json` and the catalog's `status` in the same PR. CI runs `node scripts/protocols/check-catalog.mjs`, and `capture-agent/tests/catalog_decoders.rs` proves each declared entry against the real parser.
