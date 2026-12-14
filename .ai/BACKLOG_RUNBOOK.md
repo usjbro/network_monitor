@@ -72,6 +72,20 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | — | KAN-359 flaky follow-stream-route overload test | ✅ #382 | Filed at James's request (2026-12-02) after it failed #381's CI. Test-only; merged `822210e`. |
 | — | KAN-360 flaky query-log-stall unheld-clear test | ✅ #386 | Filed at James's request (2026-12-02) after it failed #384's CI. Test-only: the unheld clear's timeout goes from 50 ms to 5 s. |
 
+### KAN-22 Protocol coverage (spec #405)
+
+| # | Issue | Status | Notes |
+|---|---|---|---|
+| 15 | Spec: name every IANA protocol and port, decode through descriptions | ✅ #405 | Merged 2026-12-14 (`329d33c`). The catalog (`docs/protocols/*.csv`) puts 136 IP protocol numbers and 11,739 port entries as unsupported. 38 issues, KAN-362 to KAN-399, are filed under KAN-22, and KAN-201/143/258/142/140/139/223/255 are reused. Blocks links are set. |
+| 16 | KAN-362 to KAN-364 naming, then KAN-365 description format | ⏳ | Next. The implementation plan isn't written yet. KAN-201 blocks KAN-366, and the KAN-370 pilot gates every family and port range. |
+
+### KAN-400 Active scanning (spec #406)
+
+| # | Issue | Status | Notes |
+|---|---|---|---|
+| 17 | Spec: device discovery, port scanning, continuous monitoring | ✅ #406 | Merged 2026-12-14. Policy file plus `ACTIVE_SCAN=1`, enforced in the agent, with no new privilege in Phases 1–4. KAN-401 to KAN-413 are filed. It supersedes the scanning non-goals of KAN-244/247/252 for this capability only. |
+| 18 | KAN-226 measurement framework, then KAN-401 policy and KAN-402 wire | ⏳ | KAN-226 blocks both. The privileged helper (KAN-413) needs its own spec and James's approval. |
+
 ### Needs James first (not in the queue until decided)
 
 | Issue | Decision needed |
@@ -94,3 +108,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-08: KAN-105 Task 4 merged (#396, `b7b203f`, 2026-12-04); the session ended before this record. Task 7 started ahead of Task 5, which waits on James's Caddyfile approval.
 - 2026-12-09: KAN-105 Task 7 merged (#397, `c8aa9d5`; it also bumped serde_json for three RUSTSEC advisories); Task 6 started.
 - 2026-12-12: KAN-105 Tasks 6 and 5 merged (#398, #399); KAN-105 closed out and moved to Done. Viewer fixes #401 and live-feed keepalive #402 merged. Old branch `KAN-105-relay-auth-clients` deleted after checking its commits were in main.
+- 2026-12-13: Specs merged for protocol coverage (#405, 38 issues under KAN-22) and active scanning (#406, epic KAN-400, 13 issues). Codex review found and fixed: the catalog had marked HTTP/HTTPS over UDP and SCTP as decoded, target expansion was unbounded, and UDP silence was trusted under capture filters that hide the replies. 59 Blocks/Relates links were added. KAN-19 and KAN-12 are noted as duplicates of KAN-5 and KAN-28.
