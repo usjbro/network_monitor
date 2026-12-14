@@ -18,6 +18,7 @@ import { connectionsToCsv, downloadBlob } from '@/lib/export';
 import type { CompiledDisplayFilter } from '@/lib/display-filter';
 import { SEVERITY_CLASS } from '@/components/FindingsPanel';
 import { StaleMarker, staleClass } from './StaleMarker';
+import { useProtocolNames } from '@/components/ProtocolNamesContext';
 
 function downloadConnectionsCsv(connections: NetworkConnection[], totalObserved: number): void {
   downloadBlob(
@@ -101,6 +102,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   displayFilterExpression,
   findings = [],
 }) => {
+  const protocolNames = useProtocolNames();
   const [searchTerm, setSearchTerm] = useState('');
   const [protocolFilter, setProtocolFilter] = useState<string>('ALL');
   const [selectedConnId, setSelectedConnId] = useState<string | null>(connections[0]?.id || null);
@@ -261,6 +263,11 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                       <span className={`w-2 h-2 rounded-full ${isSelected ? 'bg-emerald-400' : 'bg-slate-600'}`}></span>
                       <div>
                         <div className="text-slate-200 font-bold">{conn.protocol}</div>
+                        {protocolNames?.registeredAlongside(conn.protocol, conn.remotePort, conn.transportProtocol) && (
+                          <div className="text-[10px] text-sky-300">
+                            {protocolNames.registeredAlongside(conn.protocol, conn.remotePort, conn.transportProtocol)}
+                          </div>
+                        )}
                         <div className="text-[10px] text-slate-400">{conn.encryption}</div>
                       </div>
                     </div>
