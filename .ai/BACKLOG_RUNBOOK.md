@@ -33,6 +33,42 @@ Jira is the source of truth for status. If this file and Jira disagree, Jira win
 
    For an issue delivered in several PRs, write one at each merge as well, naming the PR that comes next.
 
+## Order across runbooks
+
+Four tracks are open: protocol coverage (KAN-22, spec #405), active scanning (KAN-400, spec #406), security findings (KAN-295, spec #408 plus specs 2–5) and the dashboard (KAN-325, `.ai/DASHBOARD_RUNBOOK.md`). One agent works them, so they share one order. Built from Jira Blocks links on 2026-12-14.
+
+**How it was decided:**
+- **Critical path first.** The longest chain is KAN-226 → KAN-210 → KAN-215 → KAN-327 → KAN-328 → KAN-421 → KAN-423, and it ends at the first usable dashboard. KAN-226 also unblocks scanning (KAN-401, KAN-402) and 13 other measurement issues. It is the root that matters most.
+- **Specs go early.** A spec waits on James's review, so draft it before implementation work and build something else while it's reviewed.
+- **Data before UI.** The Security panel (KAN-415) and scan UI (KAN-412) are built once, as gadgets, after the gadget engine (KAN-421, KAN-422). Building them in today's fixed layout means building them twice.
+- **Small independent work fills gaps** while a spec is in review.
+
+| Wave | Work, in order | Track | Unblocked by |
+|---|---|---|---|
+| 0 | Close out: KAN-45 (James marks 14 SonarCloud findings); dashboard runbook and catalog PR; James approves security spec 2 | all | James |
+| 1 | 1. Draft the KAN-326 architecture spec (review runs in parallel) | dashboard | nothing (KAN-125 done) |
+| 1 | 2. KAN-362 → KAN-363 → KAN-364: protocol naming | protocols | nothing |
+| 1 | 3. KAN-226: measurement result model and framework | scanning, dashboard | nothing |
+| 1 | 4. KAN-414: security finding model | security | nothing |
+| 2 | 5. KAN-401 scan policy, KAN-402 flag and wire, KAN-403 scan store | scanning | KAN-226 |
+| 2 | 6. KAN-210 data model → KAN-215 provenance (KAN-32, missing from the dashboard runbook) | dashboard | KAN-226 |
+| 2 | 7. KAN-418 configuration model; KAN-331 layout engine | dashboard | KAN-326 |
+| 2 | 8. Security spec 2 detectors (issues filed on approval) | security | KAN-414 |
+| 3 | 9. KAN-404 to KAN-409 scanning phases 1–4 | scanning | KAN-401, KAN-402 |
+| 3 | 10. KAN-327 capture catalog → KAN-328 query service | dashboard | KAN-215, KAN-326 |
+| 3 | 11. KAN-365 description format, KAN-368 redaction and fuzz | protocols | nothing (filler) |
+| 4 | 12. KAN-421 gadget engine, KAN-422 client data layer → KAN-431 visualizations → KAN-423 existing views as gadgets | dashboard | KAN-328, KAN-418 |
+| 4 | 13. KAN-415 Security panel and KAN-412 scan UI, as gadgets | security, scanning | KAN-421, KAN-422 |
+| 5 | 14. Dashboard phases 5–6 (KAN-329, KAN-330, KAN-341, KAN-342); then the first-release check | dashboard | KAN-328 |
+| 6 | 15. Security specs 3 and 4; KAN-425 ingestion → security spec 5 with KAN-427 syslog; dashboard phases 8–10 | all | KAN-425 for spec 5 |
+| Long | KAN-194 → KAN-201 → KAN-366 → KAN-143 → KAN-367; KAN-255 → KAN-258; then the KAN-370 pilot and every protocol family | protocols | Wireshark parity baseline |
+
+**Chains to know about:**
+- **The protocol description engine is the slowest track.** The KAN-370 pilot, which gates every protocol family, waits on the parity baseline (KAN-194) and the tshark differential harness (KAN-255). Naming (KAN-362 to KAN-364) doesn't, so it ships first.
+- **72-hour retention enforcement** (KAN-233, dashboard Phase 6) is blocked by KAN-227, which is blocked by the fleet spike KAN-115. Phase 6 can't finish until that chain moves or the link changes.
+- **Security spec 5** (log ingestion) shares the syslog receiver with KAN-427, so it waits for KAN-425.
+- **KAN-413**, the privileged scan helper, needs its own spec and James's approval. It isn't scheduled.
+
 ## Queue
 
 Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ blocked
@@ -94,7 +130,7 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | KAN-308 control-connection timeouts | Which timeout(s) and their defaults. |
 | KAN-106 agent socket auth follow-ups | Security design. |
 | KAN-336 unlogged enrichment queries | Which queries are logged, and pre-send vs post-send. |
-| KAN-295 and children | Scope (frozen 2026-11-30). |
+| KAN-295 children outside the security-monitoring specs | Scope. The 2026-11-30 freeze was lifted on 2026-12-14 for spec-series work only (KAN-414, KAN-415 and issues filed by specs 2–5). |
 
 Out of scope for this queue: feature epics whose issues still need specs (KAN-5, 8, 9, 10, 28–36, the KAN-6 feature issues, KAN-325, KAN-338) and Codex's KAN-186.
 
@@ -109,3 +145,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-09: KAN-105 Task 7 merged (#397, `c8aa9d5`; it also bumped serde_json for three RUSTSEC advisories); Task 6 started.
 - 2026-12-12: KAN-105 Tasks 6 and 5 merged (#398, #399); KAN-105 closed out and moved to Done. Viewer fixes #401 and live-feed keepalive #402 merged. Old branch `KAN-105-relay-auth-clients` deleted after checking its commits were in main.
 - 2026-12-13: Specs merged for protocol coverage (#405, 38 issues under KAN-22) and active scanning (#406, epic KAN-400, 13 issues). Codex review found and fixed: the catalog had marked HTTP/HTTPS over UDP and SCTP as decoded, target expansion was unbounded, and UDP silence was trusted under capture filters that hide the replies. 59 Blocks/Relates links were added. KAN-19 and KAN-12 are noted as duplicates of KAN-5 and KAN-28.
+- 2026-12-14: Specs merged for security findings (#408, KAN-414/415 under KAN-295). Dashboard runbook and catalog written (KAN-418 to KAN-440). "Order across runbooks" added. James lifted the KAN-295 freeze for the security spec series and changed KAN-330 → KAN-331 from Blocks to Relates (the Blocks link still needs deleting in the Jira UI).

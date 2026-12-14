@@ -53,7 +53,9 @@ Component map and data flow: `docs/architecture.md` (its "Connection flow and tr
 | Environment variable names | `.env.example` (names only, no values) | exists |
 | PR checklist | `.github/pull_request_template.md` | exists |
 | Project state, task, handoff | `.ai/` | exists |
-| Backlog queue order and per-issue cycle | `.ai/BACKLOG_RUNBOOK.md` | exists |
+| Backlog queue order, cross-runbook order and per-issue cycle | `.ai/BACKLOG_RUNBOOK.md` | exists |
+| Dashboard modernization runbook (KAN-325) | `.ai/DASHBOARD_RUNBOOK.md` | exists |
+| Dashboard catalog: visualizations, gadget categories, templates, configuration | `docs/dashboard-catalog.md` | exists |
 
 ## 4. Before You Finish
 
