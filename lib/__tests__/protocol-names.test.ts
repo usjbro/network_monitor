@@ -50,6 +50,13 @@ describe('otherProtocolLabel', () => {
     expect(otherProtocolLabel(otherPacket([field('ip6.next_header', 50)]))).toBe('Other (ESP)');
   });
 
+  it('never names an IPv6 extension header or the 0 fallback as the protocol', () => {
+    for (const n of [0, 43, 44, 60, 135, 139, 140]) {
+      expect(otherProtocolLabel(otherPacket([field('ip6.next_header', n)]))).toBe('OTHER');
+    }
+    expect(otherProtocolLabel(otherPacket([field('ip.protocol_num', 0)]))).toBe('OTHER');
+  });
+
   it('leaves a decoded protocol, an unknown number and a missing field unchanged', () => {
     expect(otherProtocolLabel(otherPacket([field('ip.protocol_num', 6)], 'TCP'))).toBe('TCP');
     expect(otherProtocolLabel(otherPacket([field('ip.protocol_num', 150)]))).toBe('OTHER');
@@ -65,17 +72,34 @@ describe('wording says registered, never is', () => {
     expect(notes.has('tcp.src_port')).toBe(false);
   });
 
-  it('shows the registry name beside an agent label only when they differ', () => {
-    expect(registeredAlongside('Microsoft SQL Server', 1433, 'TCP')).toBe('registered to: ms-sql-s');
-    expect(registeredAlongside('HTTPS/TLS', 443, 'TCP')).toBeUndefined();
-    expect(registeredAlongside('MySQL', 3306, 'TCP')).toBeUndefined();
-    expect(registeredAlongside('Custom', 65535, 'TCP')).toBeUndefined();
+  it('shows the registry name beside an agent label only when they name different services', () => {
+    expect(registeredAlongside('HTTP', 51000, 8080, 'TCP')).toBe('registered to: http-alt');
+    expect(registeredAlongside('HTTPS/TLS', 51000, 443, 'TCP')).toBeUndefined();
+    expect(registeredAlongside('MySQL', 51000, 3306, 'TCP')).toBeUndefined();
+    expect(registeredAlongside('Custom', 60000, 65535, 'TCP')).toBeUndefined();
+  });
+
+  it('treats the agent\'s own spellings of a registered service as the same service', () => {
+    const same: [string, number, string][] = [
+      ['DNS', 53, 'UDP'], ['DHCP', 67, 'UDP'], ['DHCP', 68, 'UDP'], ['SMB', 445, 'TCP'],
+      ['RDP', 3389, 'TCP'], ['Microsoft SQL Server', 1433, 'TCP'], ['mDNS', 5353, 'UDP'],
+      ['FTP-DATA', 20, 'TCP'], ['HTTP', 80, 'TCP'],
+    ];
+    for (const [label, port, transport] of same) {
+      expect(registeredAlongside(label, 50000, port, transport), label).toBeUndefined();
+    }
+  });
+
+  it('uses the service-side port, so an inbound connection is named by the local port', () => {
+    // This host serves HTTPS on 443; the client came from source port 5060 (sip).
+    expect(registeredAlongside('HTTPS/TLS', 443, 5060, 'TCP')).toBeUndefined();
+    expect(registeredAlongside('HTTP', 8080, 51000, 'TCP')).toBe('registered to: http-alt');
   });
 
   it('never phrases a name as what the traffic is', () => {
     const texts = [
       ...portAnnotations([field('tcp.dst_port', 3306), field('udp.dst_port', 53)]).values(),
-      registeredAlongside('Microsoft SQL Server', 1433, 'TCP') ?? '',
+      registeredAlongside('HTTP', 51000, 8080, 'TCP') ?? '',
     ];
     for (const text of texts) {
       expect(text).toMatch(/^registered to: /);
@@ -92,7 +116,7 @@ describe('no network requests', () => {
     registeredServices(80, 'tcp');
     otherProtocolLabel(otherPacket([field('ip.protocol_num', 47)]));
     portAnnotations([field('tcp.dst_port', 80)]);
-    registeredAlongside('X', 80, 'TCP');
+    registeredAlongside('X', 51000, 80, 'TCP');
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

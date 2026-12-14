@@ -33,10 +33,10 @@ const mysqlPacket: PacketFrame = {
 };
 
 const sqlConn: NetworkConnection = {
-  id: 'tcp-10.0.0.1:51000-10.0.0.2:1433',
-  protocol: 'Microsoft SQL Server', appLayerProtocol: 'Microsoft SQL Server', transportProtocol: 'TCP',
-  osiStack: 'L4:TCP -> L3:IP', localAddr: '10.0.0.1', localPort: 51000, remoteAddr: '10.0.0.2', remotePort: 1433,
-  processName: 'sqlcmd', pid: 1, rxSpeed: 0, txSpeed: 0, rxBytesTotal: 0, txBytesTotal: 0,
+  id: 'tcp-10.0.0.1:51000-10.0.0.2:8080',
+  protocol: 'HTTP', appLayerProtocol: 'HTTP', transportProtocol: 'TCP',
+  osiStack: 'L4:TCP -> L3:IP', localAddr: '10.0.0.1', localPort: 51000, remoteAddr: '10.0.0.2', remotePort: 8080,
+  processName: 'curl', pid: 1, rxSpeed: 0, txSpeed: 0, rxBytesTotal: 0, txBytesTotal: 0,
   packetLoss: 0, status: 'ESTABLISHED', encryption: 'NONE', sparkline: [],
 };
 
@@ -52,6 +52,14 @@ describe('PROTOCOL_NAMES on', () => {
     expect((await screen.findAllByText('Other (GRE)')).length).toBeGreaterThan(0);
   });
 
+  it('finds a packet by the name it shows', async () => {
+    render(packets(true, [grePacket, mysqlPacket]));
+    await screen.findAllByText('Other (GRE)');
+    fireEvent.change(screen.getByPlaceholderText(/Filter live pcap stream/), { target: { value: 'gre' } });
+    expect(screen.getAllByText('Other (GRE)').length).toBeGreaterThan(0);
+    expect(screen.queryByText('TCP packet')).toBeNull();
+  });
+
   it('shows "registered to" under a port in the detail tree', async () => {
     render(packets(true, [mysqlPacket]));
     expect(await screen.findByText(/registered to: mysql/)).toBeInTheDocument();
@@ -63,7 +71,7 @@ describe('PROTOCOL_NAMES on', () => {
         <ConnectionsView connections={[sqlConn]} theme={THEMES.matrix} />
       </ProtocolNamesProvider>,
     );
-    expect(await screen.findByText(/registered to: ms-sql-s/)).toBeInTheDocument();
+    expect(await screen.findByText(/registered to: http-alt/)).toBeInTheDocument();
   });
 });
 

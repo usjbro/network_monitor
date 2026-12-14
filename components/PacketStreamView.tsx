@@ -298,7 +298,7 @@ export const PacketStreamView: React.FC<PacketStreamViewProps> = ({
     : describeDrill(drillHeader.info, sharedMatches.length, { filter: drillHeader.filter, bufferLimit, timeZone: drillHeader.timeZone });
   const displayedPackets = sharedMatches.filter((pkt) => {
     const matchesSearch =
-      pkt.protocol.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      protocolLabel(pkt).toLowerCase().includes(searchTerm.toLowerCase()) ||
       pkt.src.includes(searchTerm) ||
       pkt.dst.includes(searchTerm) ||
       pkt.summary.toLowerCase().includes(searchTerm.toLowerCase());

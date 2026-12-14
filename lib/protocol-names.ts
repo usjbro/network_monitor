@@ -41,6 +41,12 @@ const numberField = (fields: readonly WireField[], path: string): number | undef
   return typeof value === 'number' ? value : undefined;
 };
 
+// IPv6 extension headers (HOPOPT, Route, Frag, Opts, Mobility, Shim6,
+// Reserved) name the first header in the chain, not the protocol carried, so
+// they never become a label. 0 is also the agent's fallback when the byte is
+// missing. ESP and AH stay: they are what the packet carries.
+const NOT_A_CARRIED_PROTOCOL = new Set([0, 43, 44, 60, 135, 139, 140]);
+
 /**
  * The packet list label: `Other (GRE)` for an IP protocol nothing decodes,
  * named from `ip.protocol_num` or `ip6.next_header`. Anything else, or an
@@ -49,7 +55,7 @@ const numberField = (fields: readonly WireField[], path: string): number | undef
 function otherProtocolLabel(protocols: ProtocolRegistry['protocols'], packet: Pick<PacketFrame, 'protocol' | 'fields'>): string {
   if (packet.protocol.toUpperCase() !== 'OTHER') return packet.protocol;
   const num = numberField(packet.fields, 'ip.protocol_num') ?? numberField(packet.fields, 'ip6.next_header');
-  const named = num === undefined ? undefined : ipProtocolName(protocols, num);
+  const named = num === undefined || NOT_A_CARRIED_PROTOCOL.has(num) ? undefined : ipProtocolName(protocols, num);
   const label = named?.keyword || named?.name;
   return label ? `Other (${label})` : packet.protocol;
 }
@@ -73,23 +79,37 @@ function portAnnotations(services: ProtocolRegistry['services'], fields: readonl
   return notes;
 }
 
+// The agent's own labels (capture-agent/src/flow.rs `well_known_protocol`,
+// plus its L7 labels) for services IANA registers under another name.
+const SAME_SERVICE: Record<string, string[]> = {
+  dns: ['domain'],
+  dhcp: ['bootps', 'bootpc'],
+  smb: ['microsoft-ds'],
+  rdp: ['ms-wbt-server'],
+  'microsoft sql server': ['ms-sql-s'],
+  'https/tls': ['https'],
+};
+
 /**
- * Beside the agent's label for a connection (its 19-port table): the registry
- * names for the remote port, only when none of them already appears in the
- * label.
+ * Beside a connection's label: the registry names for its service-side port,
+ * only when they name a different service from the label. The service side
+ * is the lower of the two ports, so an inbound connection to a local server
+ * is named by the server's port, not the client's ephemeral one.
  */
 function registeredAlongside(
   services: ProtocolRegistry['services'],
   label: string,
-  port: number,
+  localPort: number,
+  remotePort: number,
   transport: string,
 ): string | undefined {
   const t = transport.toLowerCase();
   if (t !== 'tcp' && t !== 'udp' && t !== 'sctp' && t !== 'dccp') return undefined;
-  const names = registeredServices(services, port, t);
+  const names = registeredServices(services, Math.min(localPort, remotePort), t);
   if (names.length === 0) return undefined;
-  const words = new Set(label.toLowerCase().split(/[^a-z0-9-]+/));
-  if (names.some((n) => words.has(n.toLowerCase()))) return undefined;
+  const lower = label.toLowerCase();
+  const same = new Set([...lower.split(/[^a-z0-9-]+/), ...(SAME_SERVICE[lower] ?? [])]);
+  if (names.some((n) => same.has(n.toLowerCase()))) return undefined;
   return `registered to: ${names.join(', ')}`;
 }
 
@@ -101,8 +121,8 @@ export function createProtocolNames(registry: ProtocolRegistry) {
     registeredServices: (port: number, transport: RegistryTransport) => registeredServices(services, port, transport),
     otherProtocolLabel: (packet: Pick<PacketFrame, 'protocol' | 'fields'>) => otherProtocolLabel(protocols, packet),
     portAnnotations: (fields: readonly WireField[]) => portAnnotations(services, fields),
-    registeredAlongside: (label: string, port: number, transport: string) =>
-      registeredAlongside(services, label, port, transport),
+    registeredAlongside: (label: string, localPort: number, remotePort: number, transport: string) =>
+      registeredAlongside(services, label, localPort, remotePort, transport),
   };
 }
 
