@@ -149,7 +149,7 @@ function assertNoOrphans(curated, file) {
  */
 function range(cell, max) {
   const m = /^(\d+)(?:-(\d+))?$/.exec(cell);
-  const lo = m ? Number(m[1]) : NaN;
+  const lo = m ? Number(m[1]) : Number.NaN;
   const hi = m && m[2] !== undefined ? Number(m[2]) : lo;
   if (!m || hi < lo || hi > max) throw new Error(`"${cell}" is not a number or range within 0-${max}`);
   return [lo, hi];
