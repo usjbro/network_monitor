@@ -56,6 +56,7 @@ Component map and data flow: `docs/architecture.md` (its "Connection flow and tr
 | Backlog queue order, cross-runbook order and per-issue cycle | `.ai/BACKLOG_RUNBOOK.md` | exists |
 | Dashboard modernization runbook (KAN-325) | `.ai/DASHBOARD_RUNBOOK.md` | exists |
 | Dashboard catalog: visualizations, gadget categories, templates, configuration | `docs/dashboard-catalog.md` | exists |
+| Protocol registry snapshot, refresh script and coverage catalog | `docs/protocols/README.md`, `scripts/protocols/`, `lib/data/iana-*.json` | exists |
 
 ## 4. Before You Finish
 

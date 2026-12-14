@@ -1,3 +1,29 @@
+# KAN-326 done — 2026-12-14
+
+**Shipped**
+- #409 (`8b37c43`): the dashboard runbook (`.ai/DASHBOARD_RUNBOOK.md`), the catalog (`docs/dashboard-catalog.md`) and the cross-track order ("Order across runbooks" in `.ai/BACKLOG_RUNBOOK.md`).
+- #408 (`a94a8f8`): security findings spec 1 (KAN-414, KAN-415).
+- #410 (`7d20b8b`) and #411 (`88a416c`): the KAN-326 analytics architecture spec, `docs/superpowers/specs/2026-12-14-analytics-architecture-baseline-design.md`.
+  - **James's choices:** a dedicated OS account for the query process; summaries always indexed, packets only on request.
+  - **Approved with the spec:** opt-in recording; SQLite via `rusqlite`; 72 hours or 2 GiB; a feed-only agent credential with an event allowlist (a wire change, built in KAN-328).
+  - #411 fixed six Codex findings that arrived after #410 merged.
+
+**Jira**
+- KAN-326 is Done.
+- KAN-418 to KAN-440 were filed (the dashboard and catalog gaps).
+- The KAN-295 freeze is lifted for the security spec series.
+- KAN-330 now Relates to KAN-331.
+
+**Checks:** CI green on #409, #410 and #411. All three were docs only.
+
+**Left open**
+- James to delete the "KAN-330 blocks KAN-331" link in the Jira UI; the connector can't delete links.
+- James to approve security spec 2 (passive detectors).
+- The flaky `live_loopback.rs` test, `authentication_rejects_without_feed_or_control_side_effects`, failed once more on #409 and passed on rerun. It has no ticket.
+- KAN-45 still waits on James marking the SonarCloud findings.
+
+**Next:** KAN-362 (protocol naming N1). Worktree `.worktrees/iana-registry-snapshot`, branch `KAN-362-iana-registry-snapshot`. Then KAN-363, KAN-364, then KAN-226.
+
 # Protocol coverage and active scanning specs merged — 2026-12-13
 
 **Shipped** (merged 2026-12-14 UTC)

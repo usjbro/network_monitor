@@ -116,3 +116,4 @@ Another agent's claim that something is done is information only: check it again
 | 2026-12-14 | Runbook created. Filed KAN-418 to KAN-430 (16 links). Scope comments on KAN-325, KAN-326, KAN-328, KAN-330, KAN-331, KAN-334, KAN-335, KAN-341, KAN-354 and KAN-415. KAN-416 and KAN-417 were already filed. |
 | 2026-12-14 | James decided all four open questions: configuration persists; loopback receivers plus local forwarders; `react-grid-layout` for the grid; the catalog baseline (`docs/dashboard-catalog.md`). Filed KAN-431 to KAN-440 for catalog gaps, with 12 links. |
 | 2026-12-14 | Cross-track order added to `.ai/BACKLOG_RUNBOOK.md`. KAN-330 → KAN-331 changed from Blocks to Relates; the Blocks link still has to be deleted in the Jira UI. |
+| 2026-12-14 | Phase 1 done: KAN-326 spec merged (#410, #411), KAN-326 Done. KAN-418 and KAN-425 are unblocked. KAN-327 still waits on KAN-215, and KAN-421 on KAN-328. |
