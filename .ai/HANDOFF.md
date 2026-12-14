@@ -1,3 +1,31 @@
+# KAN-105 all tasks merged; viewer and live-feed fixes — 2026-12-11
+
+**Shipped** (all merged 2026-12-12 UTC)
+- KAN-105 Task 6, #398 (`fc23e8d`): flag-on Playwright suite in CI, sign-in notices kept apart (`nextSignInState`), the flag's threat model in `docs/security.md`.
+- KAN-105 Task 5, #399 (`3d79a5e`): Caddy sends `X-Relay-Proxy-Auth` from `RELAY_PROXY_SECRET`, `admin off`, a log filter dropping that header, `deploy/write-proxy-secret.sh` (run by `setup-ca.sh`), and the updated `docs/security.md`/`docs/feature-flags.md`. Every KAN-105 task (1-7) is now merged.
+- Ad hoc, from James's chat:
+  - #401 (`426eef8`), macOS viewer: renews an expired 90-day client certificate at launch (the cause of a blank window), `run.sh --renew` for a rejected in-date one, retries while the front door isn't up, a status line, `https://localhost:8443` by default, and `macos-app/run.sh` (detects the team into gitignored `Local.xcconfig`, builds, launches, signs the CSR).
+  - #402 (`fc217e2`), live feed: the page reopens a feed with no response or byte for 45 s (`FEED_IDLE_TIMEOUT_MS`); the relay sends `: keepalive` every 15 s.
+- Dependabot #400 (`fcceba6`): `actions/setup-node` 7.2.0.
+
+**Checks**
+- All four PRs: CI green on their last commits; code review and security review run on each, findings fixed (no security findings). Main CI on `fc217e2`: passed; on `fcceba6`: running when this was written.
+- #401 verified live on James's Mac: expired certificate dropped, new one signed and imported, dashboard loaded through Caddy. `--renew` not run live (would discard a working certificate). macos-app tests: 22 pass; `testGeneratesAP256SecureEnclaveKey` fails unsigned (known). CI doesn't build macos-app.
+- #402: keepalive seen live every 15 s from a spare relay; the hung read itself not reproduced (unit tests only).
+- Locally on macOS, `follow-replay-audit.test.ts` still fails 5 tests on main (known, see the runbook).
+
+**Left open**
+- #403 (Dependabot `minimatch` 11.0.12, fixes alert #42): CI green, behind main after #400; needs "Update branch", then merge.
+- Flaky: `authentication_rejects_without_feed_or_control_side_effects` (`capture-agent/tests/live_loopback.rs:710`) failed once on #403 (the excess connection wasn't closed within 2 s) and passed on rerun. Not ticketed yet; James to decide.
+- Why the viewer's feed froze before #402 is unexplained. The connection that drops ~33 s after launch is the page's first connection going idle after the switch to HTTP/3, not the feed. Turning off HTTP/3 in `deploy/Caddyfile` is a possible follow-up; needs James's approval.
+- Still open from before: the remote branch `KAN-105-relay-auth-clients` (James can delete it); no check that the agent's `RELAY_PORT` matches the relay's port (James to decide).
+- KAN-45 and KAN-38 still wait on James in SonarCloud.
+
+**Next**
+- Close KAN-105 against its acceptance criteria (this branch, `.worktrees/closeout`): check each criterion on main, comment on the Jira issue, move it to Done once James agrees.
+
+---
+
 # KAN-105 Task 6 merged; Task 5 ready — 2026-12-11
 
 **Shipped**
