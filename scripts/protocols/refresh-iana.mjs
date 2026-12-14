@@ -36,7 +36,10 @@ const readIfExists = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : 
 
 /** @param {string} url */
 async function download(url) {
-  const res = await fetch(url, { headers: { 'user-agent': 'network-monitor-registry-refresh' } });
+  const res = await fetch(url, {
+    headers: { 'user-agent': 'network-monitor-registry-refresh' },
+    signal: AbortSignal.timeout(60_000),
+  });
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
   return res.text();
 }
@@ -44,6 +47,7 @@ async function download(url) {
 async function main() {
   const fromIdx = process.argv.indexOf('--from');
   const fromDir = fromIdx >= 0 ? process.argv[fromIdx + 1] : undefined;
+  if (fromIdx >= 0 && !fromDir) throw new Error('usage: refresh-iana.mjs [--from DIR]');
   const [protocolsCsv, servicesCsv] = fromDir
     ? [readFileSync(path.join(fromDir, 'protocol-numbers-1.csv'), 'utf8'),
        readFileSync(path.join(fromDir, 'service-names-port-numbers.csv'), 'utf8')]
@@ -63,16 +67,15 @@ async function main() {
     [OUT.portCatalog]: out.portCatalogCsv,
   };
   const changed = Object.entries(files).filter(([file, text]) => readIfExists(file) !== text);
-  for (const [file, text] of changed) writeFileSync(file, text);
 
+  // Check the README before writing anything, so a failure leaves every file as it was.
+  const readme = readFileSync(OUT.readme, 'utf8');
+  const dateLine = /^\*\*Last refreshed:\*\* .*$/m;
+  if (!dateLine.test(readme)) throw new Error('docs/protocols/README.md has no "**Last refreshed:**" line to update');
   if (changed.length > 0) {
     const today = new Date().toISOString().slice(0, 10);
-    const readme = readFileSync(OUT.readme, 'utf8');
-    const updated = readme.replace(/^\*\*Last refreshed:\*\* .*$/m, `**Last refreshed:** ${today}`);
-    if (updated === readme && !readme.includes(`**Last refreshed:** ${today}`)) {
-      throw new Error('docs/protocols/README.md has no "**Last refreshed:**" line to update');
-    }
-    writeFileSync(OUT.readme, updated);
+    for (const [file, text] of changed) writeFileSync(file, text);
+    writeFileSync(OUT.readme, readme.replace(dateLine, `**Last refreshed:** ${today}`));
   }
   console.log(changed.length === 0 ? 'No change.' : `Updated ${changed.map(([f]) => path.relative(root, f)).join(', ')}.`);
 }

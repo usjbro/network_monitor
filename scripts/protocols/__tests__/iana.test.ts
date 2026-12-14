@@ -1,5 +1,7 @@
 // KAN-362 (protocol naming N1): turning IANA's two registries into the
 // lib/data/ JSON snapshots and the docs/protocols/ catalog CSVs.
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildOutputs, parseCsv, writeCsv } from '../iana.mjs';
 
@@ -48,9 +50,9 @@ describe('parseCsv / writeCsv', () => {
 describe('protocol numbers', () => {
   const out = buildOutputs({ protocolsCsv: PROTOCOLS_CSV, servicesCsv: SERVICES_CSV, ...empty });
 
-  it('names every assigned number and leaves unassigned ones out', () => {
+  it('names every real protocol and leaves placeholders and unassigned numbers out', () => {
     expect(out.protocolNumbers['47']).toEqual({ keyword: 'GRE', name: 'Generic Routing Encapsulation' });
-    expect(out.protocolNumbers['61']).toEqual({ keyword: '', name: 'any host internal protocol' });
+    expect(out.protocolNumbers['61']).toBeUndefined();
     expect(out.protocolNumbers['150']).toBeUndefined();
   });
 
@@ -167,16 +169,64 @@ describe('header checks', () => {
   });
 });
 
-describe('no network access', () => {
-  it('builds every output with fetch unavailable', () => {
-    const original = globalThis.fetch;
-    globalThis.fetch = () => {
-      throw new Error('network access attempted');
+describe('nothing in the app or build reaches the refresh script', () => {
+  it('no file under app/, components/ or lib/, nor next.config.ts, imports scripts/protocols', () => {
+    const root = path.resolve(__dirname, '..', '..', '..');
+    const hits: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(ts|tsx|js|mjs)$/.test(entry.name) && fs.readFileSync(full, 'utf8').includes('scripts/protocols')) {
+          hits.push(path.relative(root, full));
+        }
+      }
     };
-    try {
-      expect(() => buildOutputs({ protocolsCsv: PROTOCOLS_CSV, servicesCsv: SERVICES_CSV, ...empty })).not.toThrow();
-    } finally {
-      globalThis.fetch = original;
-    }
+    for (const dir of ['app', 'components', 'lib']) walk(path.join(root, dir));
+    if (fs.readFileSync(path.join(root, 'next.config.ts'), 'utf8').includes('scripts/protocols')) hits.push('next.config.ts');
+    expect(hits).toEqual([]);
+  });
+});
+
+describe('curated data is never dropped silently', () => {
+  it('refuses a refresh that would orphan a curated status or note', () => {
+    const first = buildOutputs({ protocolsCsv: PROTOCOLS_CSV, servicesCsv: SERVICES_CSV, ...empty });
+    const curated = first.portCatalogCsv.replace(
+      'http,80,udp,World Wide Web HTTP,,,named',
+      'http,80,udp,World Wide Web HTTP,,,decoded',
+    );
+    const renamed = SERVICES_CSV.replace('http,80,udp,', 'http-alt,80,udp,');
+    expect(() =>
+      buildOutputs({ protocolsCsv: PROTOCOLS_CSV, servicesCsv: renamed, ipCatalog: undefined, portCatalog: curated }),
+    ).toThrow(/http\|80\|udp/);
+  });
+
+  it('lets an uncurated row disappear quietly', () => {
+    const first = buildOutputs({ protocolsCsv: PROTOCOLS_CSV, servicesCsv: SERVICES_CSV, ...empty });
+    const renamed = SERVICES_CSV.replace('http,80,udp,', 'http-alt,80,udp,');
+    expect(() =>
+      buildOutputs({ protocolsCsv: PROTOCOLS_CSV, servicesCsv: renamed, ipCatalog: undefined, portCatalog: first.portCatalogCsv }),
+    ).not.toThrow();
+  });
+});
+
+describe('only real protocol names reach the UI data', () => {
+  it('leaves reserved, experimental and "any ..." placeholders out of the JSON', () => {
+    const out = buildOutputs({ protocolsCsv: PROTOCOLS_CSV, servicesCsv: SERVICES_CSV, ...empty });
+    expect(Object.keys(out.protocolNumbers)).toEqual(['0', '1', '47']);
+  });
+});
+
+describe('ranges are validated', () => {
+  it('rejects a port cell that is not a number or a range of numbers', () => {
+    const bad = SERVICES_CSV.replace('x11,6000-6002,', 'x11,6000a,');
+    expect(() => buildOutputs({ protocolsCsv: PROTOCOLS_CSV, servicesCsv: bad, ...empty })).toThrow(/6000a/);
+  });
+
+  it('rejects a port above 65535 and a protocol number above 255', () => {
+    const badPort = SERVICES_CSV.replace('x11,6000-6002,', 'x11,65536,');
+    expect(() => buildOutputs({ protocolsCsv: PROTOCOLS_CSV, servicesCsv: badPort, ...empty })).toThrow(/65536/);
+    const badNumber = PROTOCOLS_CSV.replace('148-252,', '148-256,');
+    expect(() => buildOutputs({ protocolsCsv: badNumber, servicesCsv: SERVICES_CSV, ...empty })).toThrow(/148-256/);
   });
 });

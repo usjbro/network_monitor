@@ -12,7 +12,7 @@ Checked-in copies of IANA's two protocol registries, and the catalog that record
 
 | File | What it holds |
 |---|---|
-| `lib/data/iana-protocol-numbers.json` | IP protocol number → `{ keyword, name }`, for every assigned number. Unassigned numbers are left out. |
+| `lib/data/iana-protocol-numbers.json` | IP protocol number → `{ keyword, name }`, for every number with a real protocol (status `named` before curation). Reserved, experimental, "any …" placeholder and unassigned numbers are left out. |
 | `lib/data/iana-service-names.json` | Transport (`tcp`, `udp`, `sctp`, `dccp`, or `any` for registrations IANA lists without one) → port → every `{ service, description }` registered there, in registry order. Port ranges are expanded. |
 | `docs/protocols/ip-protocol-numbers.csv` | The IP protocol catalog: one row per registry entry, plus `status`. |
 | `docs/protocols/service-names-port-numbers.csv` | The port catalog: one row per registration with both a service name and a port, plus `status`. |
@@ -47,4 +47,7 @@ The values are the spec's:
 | `reserved` | No protocol to decode: reserved, experimental, or "any …" placeholders | the refresh script |
 | `unassigned` | No protocol to decode | the refresh script |
 
-A refresh keeps the first five, and every column after `status`, by row key: the number for IP protocols; service, port and transport for ports. It recomputes the last three from the registry. It refuses to run if a catalog row holds a value outside this list.
+A refresh keeps the first five, and every column after `status`, by row key: the number for IP protocols; service, port and transport for ports. It recomputes the last three from the registry. It refuses to run, and writes nothing, in three cases:
+- a catalog row holds a value outside this list;
+- a row with a curated status or a filled extra column no longer matches a registry row (IANA renamed, split or removed it), so it has to be carried over by hand;
+- a port or protocol-number cell isn't a number or range within 0–65535 or 0–255.

@@ -109,7 +109,7 @@ function records(text, required) {
  */
 function readCurated(text, baseHeader, keyOf) {
   const registryCols = baseHeader.length - 1;
-  if (!text) return { extraHeader: ['status'], byKey: new Map() };
+  if (!text) return { extraHeader: ['status'], byKey: new Map(), used: new Set() };
   const [header, ...body] = parseCsv(text);
   if (header.slice(0, registryCols).join() !== baseHeader.slice(0, registryCols).join() || header[registryCols] !== 'status') {
     throw new Error(`existing catalog header does not start with ${baseHeader.join(',')}`);
@@ -123,7 +123,36 @@ function readCurated(text, baseHeader, keyOf) {
     }
     byKey.set(keyOf(row), extra);
   }
-  return { extraHeader: header.slice(registryCols), byKey };
+  return { extraHeader: header.slice(registryCols), byKey, used: new Set() };
+}
+
+/**
+ * Throw if a row carrying curated data (a curated status, or any filled
+ * column after `status`) no longer matches a registry row, so a refresh
+ * never drops hand-made work silently. Carry such rows over by hand.
+ * @param {{ byKey: Map<string, string[]>, used: Set<string> }} curated
+ * @param {string} file
+ */
+function assertNoOrphans(curated, file) {
+  const orphans = [...curated.byKey]
+    .filter(([key, extra]) => !curated.used.has(key) && (CURATED_STATUSES.includes(extra[0]) || extra.slice(1).some((v) => v !== '')))
+    .map(([key, extra]) => `${key} (${extra.join(', ')})`);
+  if (orphans.length > 0) {
+    throw new Error(`${file}: curated rows no longer in the registry; carry them over by hand: ${orphans.join('; ')}`);
+  }
+}
+
+/**
+ * Parse "N" or "N-M" into an inclusive integer range within [0, max].
+ * @param {string} cell
+ * @param {number} max
+ */
+function range(cell, max) {
+  const m = /^(\d+)(?:-(\d+))?$/.exec(cell);
+  const lo = m ? Number(m[1]) : NaN;
+  const hi = m && m[2] !== undefined ? Number(m[2]) : lo;
+  if (!m || hi < lo || hi > max) throw new Error(`"${cell}" is not a number or range within 0-${max}`);
+  return [lo, hi];
 }
 
 /**
@@ -132,9 +161,10 @@ function readCurated(text, baseHeader, keyOf) {
  * @param {string[]} registryCells
  * @param {string} key
  * @param {string} defaultStatus
- * @param {{ extraHeader: string[], byKey: Map<string, string[]> }} curated
+ * @param {{ extraHeader: string[], byKey: Map<string, string[]>, used: Set<string> }} curated
  */
 function catalogRow(registryCells, key, defaultStatus, curated) {
+  curated.used.add(key);
   const previous = curated.byKey.get(key);
   const extra = curated.extraHeader.map((_, i) => previous?.[i] ?? '');
   extra[0] = previous && CURATED_STATUSES.includes(previous[0]) ? previous[0] : defaultStatus;
@@ -164,8 +194,8 @@ export function buildOutputs({ protocolsCsv, servicesCsv, ipCatalog, portCatalog
   for (const r of protocols) {
     const number = squash(r.Decimal);
     const status = ipDefaultStatus(r);
-    if (status !== 'unassigned') {
-      const [lo, hi = lo] = number.split('-').map(Number);
+    const [lo, hi] = range(number, 255);
+    if (status === 'named') {
       for (let n = lo; n <= hi; n += 1) protocolNumbers[String(n)] = { keyword: squash(r.Keyword), name: squash(r.Protocol) };
     }
     const cells = [number, squash(r.Keyword), squash(r.Protocol), squash(r['IPv6 Extension Header']), squash(r.Reference)];
@@ -188,7 +218,7 @@ export function buildOutputs({ protocolsCsv, servicesCsv, ipCatalog, portCatalog
     const transport = squash(r['Transport Protocol']);
     const description = squash(r.Description);
     const bucket = (serviceNames[transport || 'any'] ??= {});
-    const [lo, hi = lo] = port.split('-').map(Number);
+    const [lo, hi] = range(port, 65535);
     for (let p = lo; p <= hi; p += 1) (bucket[String(p)] ??= []).push({ service, description });
     const cells = [
       service, port, transport, description, squash(r.Reference), squash(r['Unauthorized Use Reported']) ? 'yes' : '',
@@ -196,6 +226,8 @@ export function buildOutputs({ protocolsCsv, servicesCsv, ipCatalog, portCatalog
     portRows.push(catalogRow(cells, portKey(cells), 'named', portCurated));
   }
 
+  assertNoOrphans(ipCurated, 'ip-protocol-numbers.csv');
+  assertNoOrphans(portCurated, 'service-names-port-numbers.csv');
   return {
     protocolNumbers,
     serviceNames,
