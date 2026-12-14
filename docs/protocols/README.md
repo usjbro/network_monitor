@@ -50,6 +50,7 @@ Two checks keep it and the catalog honest (KAN-364):
   - a declared decoder or description has no `decoded`/`encrypted` row;
   - `length-only` rows and `length_only_ip_protocols` differ;
   - a `needs-code` row has no `issue` column holding a `KAN-n` key.
+  - a range row (`148-252`, `6000-6063`) is marked `decoded`, `encrypted` or `length-only`, or a declared value is covered only by a range row. Split the range so the value has its own row; a range never vouches for a decoder.
 
 A PR that ships or removes a decoder updates `decoders.json` and the catalog together. The first `needs-code` row adds an `issue` column after `status`; the refresh script keeps it (see above).
 

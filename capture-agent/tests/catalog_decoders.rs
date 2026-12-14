@@ -44,13 +44,13 @@ fn decoder_number(decoder: &str) -> Option<u64> {
 /// declared on its registered port. Content sniffing would let the payload
 /// check below pass on any port, so a declared port must also be listed
 /// here: adding one means adding the agent change that makes it true.
-fn decoder_ports(decoder: &str) -> &'static [(u16, &'static str)] {
+fn decoder_ports(decoder: &str) -> Option<&'static [(u16, &'static str)]> {
     match decoder {
-        "DNS" => &[(53, "udp")],
-        "DNS-TCP" => &[(53, "tcp")],
-        "HTTP" => &[(80, "tcp")],
-        "TLS" => &[(443, "tcp")],
-        _ => &[],
+        "DNS" => Some(&[(53, "udp")]),
+        "DNS-TCP" => Some(&[(53, "tcp")]),
+        "HTTP" => Some(&[(80, "tcp")]),
+        "TLS" => Some(&[(443, "tcp")]),
+        _ => None,
     }
 }
 
@@ -133,10 +133,15 @@ fn sniffed(payload: &[u8], protocol: TransportProtocol, port: u16) -> Option<L7I
 }
 
 fn check_port(decoder: &str, port: u16, transport: &str) -> Result<(), String> {
-    if !decoder_ports(decoder).contains(&(port, transport)) && !decoder_ports(decoder).is_empty() {
+    // Fail closed: a decoder with no port table is rejected, not waved through.
+    let Some(ports) = decoder_ports(decoder) else {
         return Err(format!(
-            "{port}/{transport} is declared `{decoder}`, but the agent applies {decoder} only on {:?}",
-            decoder_ports(decoder)
+            "unknown port decoder `{decoder}` over {transport}: add its port table and a check for it here"
+        ));
+    };
+    if !ports.contains(&(port, transport)) {
+        return Err(format!(
+            "{port}/{transport} is declared `{decoder}`, but the agent applies {decoder} only on {ports:?}"
         ));
     }
     if decoder == "DNS-TCP" && !is_dns_over_tcp(TransportProtocol::Tcp, Some(50000), Some(port)) {

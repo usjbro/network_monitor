@@ -41,6 +41,13 @@ function values(cell) {
   return Array.from({ length: Math.max(0, hi - lo + 1) }, (_, i) => String(lo + i));
 }
 
+/** Statuses that claim decoding work; only single-value rows may carry them. */
+const CLAIMS = new Set([...DECODED, 'length-only']);
+
+/** @param {string | undefined} range */
+const missing = (range) =>
+  range ? `is covered only by range row ${range}; split it so the value can be marked decoded` : 'has no catalog row';
+
 const DECLARATION_KEYS = ['ip_protocols', 'length_only_ip_protocols', 'ports', 'descriptions'];
 
 /**
@@ -76,14 +83,22 @@ export function checkCatalog({ ipCsv, portCsv, declaration }) {
   // IP protocol numbers.
   /** @type {Map<string, string>} */
   const ipStatus = new Map();
+  /** @type {Map<string, string>} value -> the IANA range row covering it */
+  const ipRange = new Map();
   for (const r of rows(ipCsv)) {
-    const covered = values(r.number);
-    for (const n of covered) ipStatus.set(n, r.status);
     const what = `IP protocol ${r.number} (${r.keyword || r.protocol})`;
-    if (DECODED.has(r.status) && !covered.some((n) => ipDecoders.has(n))) {
+    // Fail closed: a range row never vouches for a decoded value. Only a
+    // single-value row can carry a decoded, encrypted or length-only status.
+    if (r.number.includes('-')) {
+      for (const n of values(r.number)) ipRange.set(n, r.number);
+      if (CLAIMS.has(r.status)) errors.push(`${what} is a range row marked ${r.status}; split it into single-value rows`);
+      continue;
+    }
+    ipStatus.set(r.number, r.status);
+    if (DECODED.has(r.status) && !ipDecoders.has(r.number)) {
       errors.push(`${what} is marked ${r.status}, but nothing in decoders.json decodes it`);
     }
-    if (r.status === 'length-only' && !covered.every((n) => lengthOnly.has(n))) {
+    if (r.status === 'length-only' && !lengthOnly.has(r.number)) {
       errors.push(`${what} is marked length-only but is not declared in length_only_ip_protocols`);
     }
     if (r.status === 'needs-code' && !ISSUE.test(r.issue ?? '')) {
@@ -92,7 +107,7 @@ export function checkCatalog({ ipCsv, portCsv, declaration }) {
   }
   for (const [number, decoder] of ipDecoders) {
     const status = ipStatus.get(number);
-    if (status === undefined) errors.push(`IP protocol ${number} is decoded by ${decoder} but has no catalog row`);
+    if (status === undefined) errors.push(`IP protocol ${number} is decoded by ${decoder} but ${missing(ipRange.get(number))}`);
     else if (!DECODED.has(status)) errors.push(`IP protocol ${number} is decoded by ${decoder} but the catalog says ${status}`);
   }
   for (const number of lengthOnly) {
@@ -105,11 +120,18 @@ export function checkCatalog({ ipCsv, portCsv, declaration }) {
   // Ports: a declared (port, transport) needs at least one decoded row there.
   /** @type {Map<string, string[]>} */
   const portStatuses = new Map();
+  /** @type {Map<string, string>} port/transport -> the range row covering it */
+  const portRange = new Map();
   for (const r of rows(portCsv)) {
-    const keys = values(r.port).map((p) => `${p}/${r.transport}`);
-    for (const key of keys) portStatuses.set(key, [...(portStatuses.get(key) ?? []), r.status]);
     const what = `${r.port}/${r.transport} (${r.service})`;
-    if (DECODED.has(r.status) && !keys.some((key) => portDecoders.has(key))) {
+    if (r.port.includes('-')) {
+      for (const p of values(r.port)) portRange.set(`${p}/${r.transport}`, r.port);
+      if (CLAIMS.has(r.status)) errors.push(`${what} is a range row marked ${r.status}; split it into single-value rows`);
+      continue;
+    }
+    const key = `${r.port}/${r.transport}`;
+    portStatuses.set(key, [...(portStatuses.get(key) ?? []), r.status]);
+    if (DECODED.has(r.status) && !portDecoders.has(key)) {
       errors.push(`${what} is marked ${r.status}, but nothing in decoders.json decodes it`);
     }
     if (r.status === 'needs-code' && !ISSUE.test(r.issue ?? '')) {
@@ -118,7 +140,7 @@ export function checkCatalog({ ipCsv, portCsv, declaration }) {
   }
   for (const [key, decoder] of portDecoders) {
     const statuses = portStatuses.get(key);
-    if (!statuses) errors.push(`${key} is decoded by ${decoder} but has no catalog row`);
+    if (!statuses) errors.push(`${key} is decoded by ${decoder} but ${missing(portRange.get(key))}`);
     else if (!statuses.some((s) => DECODED.has(s))) {
       errors.push(`${key} is decoded by ${decoder} but no catalog row there is decoded (${[...new Set(statuses)].join(', ')})`);
     }

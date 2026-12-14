@@ -92,14 +92,27 @@ describe('declaration shape and ranges', () => {
     ]);
   });
 
-  it('finds a declared value inside a catalog range row', () => {
+  it('never lets a range row stand in for a decoded value (fails closed)', () => {
     const ip = goodIp + '148-252,,Unassigned,,[IANA],decoded\r\n';
     const ports = goodPorts + 'x11,6000-6063,tcp,X Window System,,,decoded\r\n';
     const decl = {
       ...declaration,
       descriptions: [{ abbrev: 'demo', ip_protocol: 150, ports: [{ port: 6010, transport: 'tcp' }] }],
     };
-    expect(checkCatalog({ ipCsv: ip, portCsv: ports, declaration: decl })).toEqual([]);
+    expect(checkCatalog({ ipCsv: ip, portCsv: ports, declaration: decl })).toEqual(expect.arrayContaining([
+      expect.stringMatching(/IP protocol 148-252 .*range.*split/),
+      expect.stringMatching(/6000-6063\/tcp .*range.*split/),
+      expect.stringMatching(/IP protocol 150 .*demo.*range row 148-252/),
+      expect.stringMatching(/6010\/tcp .*demo.*range row 6000-6063/),
+    ]));
+  });
+
+  it('names the covering range when a declared value has no row of its own', () => {
+    const ip = goodIp + '148-252,,Unassigned,,[IANA],unassigned\r\n';
+    const decl = { ...declaration, descriptions: [{ abbrev: 'demo', ip_protocol: 150 }] };
+    expect(checkCatalog({ ipCsv: ip, portCsv: goodPorts, declaration: decl })).toEqual([
+      expect.stringMatching(/IP protocol 150 .*demo.*only by range row 148-252.*split/),
+    ]);
   });
 });
 
