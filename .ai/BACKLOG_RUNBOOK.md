@@ -113,7 +113,7 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | # | Issue | Status | Notes |
 |---|---|---|---|
 | 15 | Spec: name every IANA protocol and port, decode through descriptions | ✅ #405 | Merged 2026-12-14 (`329d33c`). The catalog (`docs/protocols/*.csv`) puts 136 IP protocol numbers and 11,739 port entries as unsupported. 38 issues, KAN-362 to KAN-399, are filed under KAN-22, and KAN-201/143/258/142/140/139/223/255 are reused. Blocks links are set. |
-| 16 | KAN-362 to KAN-364 naming, then KAN-365 description format | ⏳ | Next. The implementation plan isn't written yet. KAN-201 blocks KAN-366, and the KAN-370 pilot gates every family and port range. |
+| 16 | KAN-362 to KAN-364 naming, then KAN-365 description format | 🔄 | KAN-362 started 2026-12-14 (`.worktrees/iana-registry-snapshot`). KAN-201 blocks KAN-366, and the KAN-370 pilot gates every family and port range. |
 
 ### KAN-400 Active scanning (spec #406)
 
@@ -146,3 +146,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-12: KAN-105 Tasks 6 and 5 merged (#398, #399); KAN-105 closed out and moved to Done. Viewer fixes #401 and live-feed keepalive #402 merged. Old branch `KAN-105-relay-auth-clients` deleted after checking its commits were in main.
 - 2026-12-13: Specs merged for protocol coverage (#405, 38 issues under KAN-22) and active scanning (#406, epic KAN-400, 13 issues). Codex review found and fixed: the catalog had marked HTTP/HTTPS over UDP and SCTP as decoded, target expansion was unbounded, and UDP silence was trusted under capture filters that hide the replies. 59 Blocks/Relates links were added. KAN-19 and KAN-12 are noted as duplicates of KAN-5 and KAN-28.
 - 2026-12-14: Specs merged for security findings (#408, KAN-414/415 under KAN-295). Dashboard runbook and catalog written (KAN-418 to KAN-440). "Order across runbooks" added. James lifted the KAN-295 freeze for the security spec series and changed KAN-330 → KAN-331 from Blocks to Relates (the Blocks link still needs deleting in the Jira UI).
+- 2026-12-14: KAN-326 spec merged (#410, with Codex fixes in #411); KAN-326 Done. KAN-362 started.
