@@ -113,6 +113,8 @@ KAN-306 (threat dashboard) builds on this panel rather than a separate one.
 
 ## Jira
 
+**Filed 2026-12-14:** KAN-414 (model) blocks KAN-415 (panel). Comments were added to KAN-296, KAN-306 and KAN-242.
+
 Two new issues under **KAN-295**, plus comments:
 
 1. **Security finding model:** the `security_finding` wire event, grades and rules, de-duplication, rate limit, store, lifecycle controls, the flag, docs, and the product definition in `docs/architecture.md` and `README.md`.
