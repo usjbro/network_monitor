@@ -1,0 +1,153 @@
+number,keyword,protocol,ipv6_extension_header,reference,status
+0,HOPOPT,IPv6 Hop-by-Hop Option,Y,[RFC 8200],length-only (no fields)
+1,ICMP,Internet Control Message,,[RFC 792],decoded
+2,IGMP,Internet Group Management,,[RFC 1112],unsupported
+3,GGP,Gateway-to-Gateway,,[RFC 823],unsupported
+4,IPv4,IPv4 encapsulation,,[RFC 2003],unsupported
+5,ST,Stream,,[RFC 1190]; [RFC 1819],unsupported
+6,TCP,Transmission Control,,[RFC 9293],decoded
+7,CBT,CBT,,[Tony_Ballardie],unsupported
+8,EGP,Exterior Gateway Protocol,,[RFC 888]; [David_Mills],unsupported
+9,IGP,any private interior gateway (used by Cisco for their IGRP),,[Internet_Assigned_Numbers_Authority],unsupported
+10,BBN-RCC-MON,BBN RCC Monitoring,,[Steve_Chipman],unsupported
+11,NVP-II,Network Voice Protocol,,[RFC 741]; [Steve_Casner],unsupported
+12,PUP,PUP,,"[Boggs, D., J. Shoch, E. Taft, and R. Metcalfe, ""PUP: An Internetwork Architecture"", XEROX Palo Alto Research Center, CSL-79-10, July 1979; also in IEEE Transactions on Communication, Volume COM-28, Number 4, April 1980.]; [[XEROX]]",unsupported
+13,ARGUS (deprecated),ARGUS,,[Robert_W_Scheifler],unsupported
+14,EMCON,EMCON,,[Bich_Nguyen],unsupported
+15,XNET,Cross Net Debugger,,"[Haverty, J., ""XNET Formats for Internet Protocol Version 4"", IEN 158, October 1980.]; [Jack_Haverty]",unsupported
+16,CHAOS,Chaos,,[J_Noel_Chiappa],unsupported
+17,UDP,User Datagram,,[RFC 768]; [Jon_Postel],decoded
+18,MUX,Multiplexing,,"[Cohen, D. and J. Postel, ""Multiplexing Protocol"", IEN 90, USC/Information Sciences Institute, May 1979.]; [Jon_Postel]",unsupported
+19,DCN-MEAS,DCN Measurement Subsystems,,[David_Mills],unsupported
+20,HMP,Host Monitoring,,[RFC 869]; [Bob_Hinden],unsupported
+21,PRM,Packet Radio Measurement,,[Zaw_Sing_Su],unsupported
+22,XNS-IDP,XEROX NS IDP,,"[""The Ethernet, A Local Area Network: Data Link Layer and Physical Layer Specification"", AA-K759B-TK, Digital Equipment Corporation, Maynard, MA. Also as: ""The Ethernet - A Local Area Network"", Version 1.0, Digital Equipment Corporation, Intel Corporation, Xerox Corporation, September 1980. And: ""The Ethernet, A Local Area Network: Data Link Layer and Physical Layer Specifications"", Digital, Intel and Xerox, November 1982. And: XEROX, ""The Ethernet, A Local Area Network: Data Link Layer and Physical Layer Specification"", X3T51/80-50, Xerox Corporation, Stamford, CT., October 1980.]; [[XEROX]]",unsupported
+23,TRUNK-1,Trunk-1,,[Barry_Boehm],unsupported
+24,TRUNK-2,Trunk-2,,[Barry_Boehm],unsupported
+25,LEAF-1,Leaf-1,,[Barry_Boehm],unsupported
+26,LEAF-2,Leaf-2,,[Barry_Boehm],unsupported
+27,RDP,Reliable Data Protocol,,[RFC 908]; [Bob_Hinden],unsupported
+28,IRTP,Internet Reliable Transaction,,[RFC 938]; [Trudy_Miller],unsupported
+29,ISO-TP4,ISO Transport Protocol Class 4,,[RFC 905]; [Robert_Cole],unsupported
+30,NETBLT,Bulk Data Transfer Protocol,,[RFC 969]; [David_Clark],unsupported
+31,MFE-NSP,MFE Network Services Protocol,,"[Shuttleworth, B., ""A Documentary of MFENet, a National Computer Network"", UCRL-52317, Lawrence Livermore Labs, Livermore, California, June 1977.]; [Barry_Howard]",unsupported
+32,MERIT-INP,MERIT Internodal Protocol,,[Hans_Werner_Braun],unsupported
+33,DCCP,Datagram Congestion Control Protocol,,[RFC 4340],unsupported
+34,3PC,Third Party Connect Protocol,,[Stuart_A_Friedberg],unsupported
+35,IDPR,Inter-Domain Policy Routing Protocol,,[Martha_Steenstrup],unsupported
+36,XTP,XTP,,[Greg_Chesson],unsupported
+37,DDP,Datagram Delivery Protocol,,[Wesley_Craig],unsupported
+38,IDPR-CMTP,IDPR Control Message Transport Proto,,[Martha_Steenstrup],unsupported
+39,TP++,TP++ Transport Protocol,,[Dirk_Fromhein],unsupported
+40,IL,IL Transport Protocol,,[Dave_Presotto],unsupported
+41,IPv6,IPv6 encapsulation,,[RFC 2473],unsupported
+42,SDRP,Source Demand Routing Protocol,,[Deborah_Estrin],unsupported
+43,IPv6-Route,Routing Header for IPv6,Y,[Steve_Deering],length-only (no fields)
+44,IPv6-Frag,Fragment Header for IPv6,Y,[Steve_Deering],length-only (no fields)
+45,IDRP,Inter-Domain Routing Protocol,,[Sue_Hares],unsupported
+46,RSVP,Reservation Protocol,,[RFC 2205]; [RFC 3209]; [Bob_Braden],unsupported
+47,GRE,Generic Routing Encapsulation,,[RFC 2784]; [Tony_Li],unsupported
+48,DSR,Dynamic Source Routing Protocol,,[RFC 4728],unsupported
+49,BNA,BNA,,[Gary Salamon],unsupported
+50,ESP,Encap Security Payload,Y,[RFC 4303],unsupported
+51,AH,Authentication Header,Y,[RFC 4302],unsupported
+52,I-NLSP,Integrated Net Layer Security TUBA,,[K_Robert_Glenn],unsupported
+53,SWIPE (deprecated),IP with Encryption,,[John_Ioannidis],unsupported
+54,NARP,NBMA Address Resolution Protocol,,[RFC 1735],unsupported
+55,Min-IPv4,Minimal IPv4 Encapsulation,,[RFC 2004]; [Charlie_Perkins],unsupported
+56,TLSP,Transport Layer Security Protocol using Kryptonet key management,,[Christer_Oberg],unsupported
+57,SKIP,SKIP,,[Tom_Markson],unsupported
+58,IPv6-ICMP,ICMP for IPv6,,[RFC 8200],decoded
+59,IPv6-NoNxt,No Next Header for IPv6,,[RFC 8200],unsupported
+60,IPv6-Opts,Destination Options for IPv6,Y,[RFC 8200],length-only (no fields)
+61,,any host internal protocol,,[Internet_Assigned_Numbers_Authority],reserved-or-experimental
+62,CFTP,CFTP,,"[Forsdick, H., ""CFTP"", Network Message, Bolt Beranek and Newman, January 1982.]; [Harry_Forsdick]",unsupported
+63,,any local network,,[Internet_Assigned_Numbers_Authority],reserved-or-experimental
+64,SAT-EXPAK,SATNET and Backroom EXPAK,,[Steven_Blumenthal],unsupported
+65,KRYPTOLAN,Kryptolan,,[Paul Liu],unsupported
+66,RVD,MIT Remote Virtual Disk Protocol,,[Michael_Greenwald],unsupported
+67,IPPC,Internet Pluribus Packet Core,,[Steven_Blumenthal],unsupported
+68,,any distributed file system,,[Internet_Assigned_Numbers_Authority],reserved-or-experimental
+69,SAT-MON,SATNET Monitoring,,[Steven_Blumenthal],unsupported
+70,VISA,VISA Protocol,,[Gene_Tsudik],unsupported
+71,IPCV,Internet Packet Core Utility,,[Steven_Blumenthal],unsupported
+72,CPNX,Computer Protocol Network Executive,,[David Mittnacht],unsupported
+73,CPHB,Computer Protocol Heart Beat,,[David Mittnacht],unsupported
+74,WSN,Wang Span Network,,[Victor Dafoulas],unsupported
+75,PVP,Packet Video Protocol,,[Steve_Casner],unsupported
+76,BR-SAT-MON,Backroom SATNET Monitoring,,[Steven_Blumenthal],unsupported
+77,SUN-ND,SUN ND PROTOCOL-Temporary,,[William_Melohn],unsupported
+78,WB-MON,WIDEBAND Monitoring,,[Steven_Blumenthal],unsupported
+79,WB-EXPAK,WIDEBAND EXPAK,,[Steven_Blumenthal],unsupported
+80,ISO-IP,ISO Internet Protocol,,[Marshall_T_Rose],unsupported
+81,VMTP,VMTP,,[Dave_Cheriton],unsupported
+82,SECURE-VMTP,SECURE-VMTP,,[Dave_Cheriton],unsupported
+83,VINES,VINES,,[Brian Horn],unsupported
+84,IPTM,Internet Protocol Traffic Manager,,[Jim_Stevens][1],unsupported
+85,NSFNET-IGP,NSFNET-IGP,,[Hans_Werner_Braun],unsupported
+86,DGP,Dissimilar Gateway Protocol,,"[M/A-COM Government Systems, ""Dissimilar Gateway Protocol Specification, Draft Version"", Contract no. CS901145, November 16, 1987.]; [Mike_Little]",unsupported
+87,TCF,TCF,,[Guillermo_A_Loyola],unsupported
+88,EIGRP,EIGRP,,[RFC 7868],unsupported
+89,OSPFIGP,OSPFIGP,,[RFC 1583]; [RFC 2328]; [RFC 5340]; [John_Moy],unsupported
+90,Sprite-RPC,Sprite RPC Protocol,,"[Welch, B., ""The Sprite Remote Procedure Call System"", Technical Report, UCB/Computer Science Dept., 86/302, University of California at Berkeley, June 1986.]; [Bruce Willins]",unsupported
+91,LARP,Locus Address Resolution Protocol,,[Brian Horn],unsupported
+92,MTP,Multicast Transport Protocol,,[Susie_Armstrong],unsupported
+93,AX.25,AX.25 Frames,,[Brian_Kantor],unsupported
+94,IPIP,IP-within-IP Encapsulation Protocol,,[John_Ioannidis],unsupported
+95,MICP (deprecated),Mobile Internetworking Control Pro.,,[John_Ioannidis],unsupported
+96,SCC-SP,Semaphore Communications Sec. Pro.,,[Howard_Hart],unsupported
+97,ETHERIP,Ethernet-within-IP Encapsulation,,[RFC 3378],unsupported
+98,ENCAP,Encapsulation Header,,[RFC 1241]; [Robert_Woodburn],unsupported
+99,,any private encryption scheme,,[Internet_Assigned_Numbers_Authority],reserved-or-experimental
+100,GMTP,GMTP,,[[RXB5]],unsupported
+101,IFMP,Ipsilon Flow Management Protocol,,"[Bob_Hinden]; [November 1995, 1997.]",unsupported
+102,PNNI,PNNI over IP,,[Ross_Callon],unsupported
+103,PIM,Protocol Independent Multicast,,[RFC 7761]; [Dino_Farinacci],unsupported
+104,ARIS,ARIS,,[Nancy_Feldman],unsupported
+105,SCPS,SCPS,,[Robert_Durst],unsupported
+106,QNX,QNX,,[Michael_Hunter],unsupported
+107,A/N,Active Networks,,[Bob_Braden],unsupported
+108,IPComp,IP Payload Compression Protocol,,[RFC 2393],unsupported
+109,SNP,Sitara Networks Protocol,,[Manickam_R_Sridhar],unsupported
+110,Compaq-Peer,Compaq Peer Protocol,,[Victor_Volpe],unsupported
+111,IPX-in-IP,IPX in IP,,[CJ_Lee],unsupported
+112,VRRP,Virtual Router Redundancy Protocol,,[RFC 9568],unsupported
+113,PGM,PGM Reliable Transport Protocol,,[Tony_Speakman],unsupported
+114,,any 0-hop protocol,,[Internet_Assigned_Numbers_Authority],reserved-or-experimental
+115,L2TP,Layer Two Tunneling Protocol,,[RFC 3931]; [Bernard_Aboba],unsupported
+116,DDX,D-II Data Exchange (DDX),,[John_Worley],unsupported
+117,IATP,Interactive Agent Transfer Protocol,,[John_Murphy],unsupported
+118,STP,Schedule Transfer Protocol,,[Jean_Michel_Pittet],unsupported
+119,SRP,SpectraLink Radio Protocol,,[Mark_Hamilton],unsupported
+120,UTI,UTI,,[Peter_Lothberg],unsupported
+121,SMP,Simple Message Protocol,,[Leif_Ekblad],unsupported
+122,SM (deprecated),Simple Multicast Protocol,,[Jon_Crowcroft]; [draft-perlman-simple-multicast-03],unsupported
+123,PTP,Performance Transparency Protocol,,[Michael_Welzl],unsupported
+124,ISIS over IPv4,,,[Tony_Przygienda],unsupported
+125,FIRE,,,[Criag_Partridge],unsupported
+126,CRTP,Combat Radio Transport Protocol,,[Robert_Sautter],unsupported
+127,CRUDP,Combat Radio User Datagram,,[Robert_Sautter],unsupported
+128,SSCOPMCE,,,[Kurt_Waber],unsupported
+129,IPLT,,,[[Hollbach]],unsupported
+130,SPS,Secure Packet Shield,,[Bill_McIntosh],unsupported
+131,PIPE,Private IP Encapsulation within IP,,[Steffen_Fries],unsupported
+132,SCTP,Stream Control Transmission Protocol,,[Randall_R_Stewart],unsupported
+133,FC,Fibre Channel,,[Murali_Rajagopal]; [RFC 6172],unsupported
+134,RSVP-E2E-IGNORE,,,[RFC 3175],unsupported
+135,Mobility Header,,Y,[RFC 6275],unsupported
+136,UDPLite,,,[RFC 3828],unsupported
+137,MPLS-in-IP,,,[RFC 4023],unsupported
+138,manet,MANET Protocols,,[RFC 5498],unsupported
+139,HIP,Host Identity Protocol,Y,[RFC 7401],unsupported
+140,Shim6,Shim6 Protocol,Y,[RFC 5533],unsupported
+141,WESP,Wrapped Encapsulating Security Payload,,[RFC 5840],unsupported
+142,ROHC,Robust Header Compression,,[RFC 5858],unsupported
+143,Ethernet,Ethernet,,[RFC 8986],unsupported
+144,AGGFRAG,AGGFRAG encapsulation payload for ESP,,[RFC 9347],unsupported
+145,NSH,Network Service Header,N,[RFC 9491],unsupported
+146,Homa,Homa,N,[HomaModule]; [John_Ousterhout],unsupported
+147,BIT-EMU,Bit-stream Emulation,Y,[RFC 9801],unsupported
+148-252,,Unassigned,,[Internet_Assigned_Numbers_Authority],unassigned
+253,,Use for experimentation and testing,Y,[RFC 3692],reserved-or-experimental
+254,,Use for experimentation and testing,Y,[RFC 3692],reserved-or-experimental
+255,Reserved,,,[Internet_Assigned_Numbers_Authority],unsupported
