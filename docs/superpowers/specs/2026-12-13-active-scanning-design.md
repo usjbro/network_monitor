@@ -117,7 +117,17 @@ Connections that complete are closed immediately, after the optional service gre
 | Other ICMP unreachable | `filtered` |
 | Silence | `open|filtered` |
 
-Sending successfully is never evidence of anything. This relies on capture running on the scanning interface. If it isn't, UDP results are `unknown`, with the reason given.
+Sending successfully is never evidence of anything. `closed`, `filtered` and `open|filtered` all rely on the agent being able to **see** the replies, so a job first checks its evidence coverage:
+
+1. The scanning interface is being captured.
+2. The active capture filter admits:
+   - UDP from each target to the scanner's source ports;
+   - ICMP and ICMPv6 errors addressed to the scanner.
+
+   The agent checks this by compiling the filter and testing representative reply and ICMP-error packets against it, not by matching filter text.
+3. The capture configuration doesn't change during the job.
+
+If any condition fails, or a `set_interface` or `set_capture_filter` happens mid-job, UDP results from that point are `unknown`, with the reason (`no_capture`, `filter_excludes_replies` or `capture_changed`). They are never `open|filtered`. Phase 3 does not change the operator's filter on its own. *(Found by Codex review on #406.)*
 
 **Rate shaping:**
 - token buckets for global probes per second, per-host probes per second, and concurrent connections;
@@ -154,7 +164,11 @@ Sending successfully is never evidence of anything. This relies on capture runni
 
 **Target resolution rules:**
 - Hostnames are resolved once, at job start. Every resolved address is re-checked against scope.
-- Ranges are expanded and deduplicated, then excludes are applied, then the total is checked against `max_addresses_per_job` **before** anything is sent.
+- Targets are counted **without materializing them**, and the job is rejected before anything is sent if the count exceeds `max_addresses_per_job`.
+  - **Counting:** each include is a CIDR or range, so its size is arithmetic. Excludes are subtracted as interval arithmetic over the union of includes, which also removes duplicates between overlapping includes. Hostnames add their resolved addresses.
+  - **Memory:** the effective target set is kept as merged intervals, not a list of addresses, and walked lazily during the scan, so memory is bounded by the number of include and exclude entries.
+  - **Limits:** a policy with more than 256 include or exclude entries per scope is rejected when it loads.
+  - An IPv4 /8 or any IPv6 prefix wider than the limit is rejected in constant time. *(Found by Codex review on #406.)*
 - Multicast, broadcast, unspecified and loopback addresses are never targets, except the single ff02::1 discovery echo.
 - Every job records its requested and effective scope.
 
@@ -202,7 +216,7 @@ Sending successfully is never evidence of anything. This relies on capture runni
 
 - The scanner watches `delivery_status` drops and the capture-health counters (KAN-354, when available). If drops rise during a job, it halves its rates. If drops continue for 10 seconds, it pauses and emits `scan_backoff` with the reason.
 - Scan traffic stays visible in capture, never hidden. Each probe's 5-tuple is recorded against its job, so the UI can show "this traffic came from scan job X". The display filter gets a `scan.job` field (E4 of the protocol spec, plus this spec's wire work).
-- Scanning from the capture interface is the default, so UDP and ICMP evidence is seen. Scanning from an interface that isn't being captured is allowed, and its UDP results become `unknown`.
+- Scanning from the capture interface is the default, so UDP and ICMP evidence is seen. Scanning from an interface that isn't being captured, or under a capture filter that hides the replies, is allowed. Its UDP results become `unknown`, as in §1.
 
 ### 6. Corporate and datacenter operation
 
