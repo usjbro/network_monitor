@@ -2893,15 +2893,25 @@ async fn main() -> std::io::Result<()> {
                 events_rx,
                 tx.clone(),
             ));
+            // Each session records the capture interface and its epoch
+            // at creation, for correlation only (probes are OS-routed).
+            let capture_interface = current_interface.clone();
+            let capture_flows = flow_table.clone();
             let runner = capture_agent::measurement::runner::Runner::new(
                 Arc::new(Mutex::new(
                     capture_agent::measurement::store::Store::default_limits(),
                 )),
                 events_tx,
                 wall_clock_ms(),
-            );
+            )
+            .with_capture_interface(move || {
+                let epoch = capture_flows.lock().unwrap().interface_epoch();
+                let name = capture_interface.lock().unwrap().0.clone();
+                Some((name, epoch))
+            });
             Some(Arc::new(
-                capture_agent::measurement::dispatch::Dispatcher::new(runner),
+                capture_agent::measurement::dispatch::Dispatcher::new(runner)
+                    .with_kind(capture_agent::traceroute::TracerouteKind::new()),
             ))
         } else {
             None
@@ -4590,6 +4600,27 @@ where
                                 keylog_watcher.lock().unwrap().unregister_pid(pid);
                                 decrypt_state.lock().unwrap().retain(|_, connection| connection.pid != pid);
                             }
+                            Some(wire::ControlMessage::TraceRoute { target_ip }) if measurements.is_some() => {
+                                // KAN-226, `MEASUREMENTS=1`: the trace is a
+                                // traceroute session (validation, queue,
+                                // limits); its `traceroute_hop` events carry
+                                // `sessionId` and come from its samples. A
+                                // refused trace reports `measurement_state`
+                                // to every client; only a rate-limit refusal
+                                // is a reply to this connection.
+                                let started = capture_agent::measurement::trace_route::start(
+                                    measurements.as_deref().expect("checked by the guard"),
+                                    &mut measurement_starts,
+                                    target_ip,
+                                    std::time::Instant::now(),
+                                    trace_tx.clone(),
+                                );
+                                if let Err(reply) = started {
+                                    if write_half.write_all(wire::encode_event(&reply).as_bytes()).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
                             Some(wire::ControlMessage::TraceRoute { target_ip }) => {
                                 // Traceroute is on-demand only (never
                                 // automatic) and bounded (hop
@@ -4602,15 +4633,9 @@ where
                                 let tx = trace_tx.clone();
                                 tokio::spawn(async move {
                                     let result = capture_agent::traceroute::run_traceroute(&target_ip, |hop| {
-                                        let hop_json = wire::TracerouteHopJson {
-                                            target_ip: target_ip.clone(),
-                                            hop_number: hop.hop_number,
-                                            hop_ip: hop.hop_ip,
-                                            rtt_ms: hop.rtt_ms,
-                                        };
-                                        let _ = tx.send(wire::encode_event(&wire::AgentEvent::TracerouteHop {
-                                            hop: Box::new(hop_json),
-                                        }));
+                                        let _ = tx.send(capture_agent::measurement::trace_route::traceroute_hop_line(
+                                            &target_ip, hop, None,
+                                        ));
                                     })
                                     .await;
                                     if let Err(e) = result {
@@ -8744,5 +8769,37 @@ mod measurement_control_tests {
         a.write_all(START).await.unwrap();
         let v = next_measurement(&mut b).await;
         assert_eq!(v["type"], "measurement_state", "{v}");
+    }
+
+    #[tokio::test]
+    async fn flag_on_trace_route_refusal_is_reported_not_logged() {
+        // 224.0.0.1 is refused before any probe, so the real traceroute
+        // kind sends nothing here.
+        let (trace_tx, _keep) = broadcast::channel::<String>(64);
+        let (events_tx, events_rx) = broadcast::channel(64);
+        tokio::spawn(forward(events_rx, trace_tx.clone()));
+        let runner = Runner::new(Arc::new(Mutex::new(Store::default_limits())), events_tx, 0);
+        let d = Arc::new(
+            Dispatcher::new(runner).with_kind(capture_agent::traceroute::TracerouteKind::new()),
+        );
+        let (mut lines, mut write) = open(connect_with_measurements(&trace_tx, Some(d))).await;
+        write
+            .write_all(b"{\"type\":\"trace_route\",\"targetIp\":\"224.0.0.1\"}\n")
+            .await
+            .unwrap();
+        let mut seen = Vec::new();
+        loop {
+            let v = line_of(&mut lines).await;
+            assert_ne!(v["type"], "traceroute_hop", "a refused trace sends no hop");
+            if v["type"] == "measurement_state" {
+                seen.push(v["state"].as_str().unwrap().to_string());
+                if v["state"] == "failed" {
+                    assert_eq!(v["kind"], "traceroute");
+                    assert_eq!(v["failure"]["reason"], "invalid_config");
+                    break;
+                }
+            }
+        }
+        assert_eq!(seen, ["queued", "failed"]);
     }
 }

@@ -188,7 +188,7 @@ pub fn parse_icmp_reply(bytes: &[u8]) -> Option<ParsedIcmpReply> {
 
 const HOP_CEILING: u8 = 30;
 const PER_HOP_TIMEOUT: Duration = Duration::from_secs(1);
-const PER_HOP_RETRIES: u8 = 3;
+pub(crate) const PER_HOP_RETRIES: u8 = 3;
 const TOTAL_TRACE_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// A boxed, `Send` future carrying one probe attempt's result. Boxing is
@@ -202,7 +202,7 @@ type BoxedProbeFuture<'a> = Pin<Box<dyn Future<Output = Option<(String, f64)>> +
 /// implementation (`ProbeSession`) sends genuine ICMP packets; tests use a
 /// fake that never replies, so `cargo test`'s default run never touches a
 /// socket or the network — see `mod tests` below.
-trait Prober {
+pub(crate) trait Prober {
     fn probe<'a>(
         &'a mut self,
         target_ip: &'a str,
@@ -336,7 +336,7 @@ pub async fn run_traceroute_with_timeouts(
 
 /// The bounded probe loop with today's signature: no per-attempt callback
 /// and no cancellation. Kept so the existing callers and tests are unchanged.
-async fn run_traceroute_loop<P: Prober>(
+pub(crate) async fn run_traceroute_loop<P: Prober>(
     target_ip: &str,
     per_hop_timeout: Duration,
     total_trace_timeout: Duration,
@@ -646,6 +646,60 @@ async fn send_probe_and_await_reply(
     reply_ip.map(|ip| (ip, started.elapsed().as_secs_f64() * 1000.0))
 }
 
+/// Test doubles shared by this file's tests and `measurement::trace_route`'s.
+#[cfg(test)]
+pub(crate) mod scripted {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// A scripted prober: `answers[ttl] = (attempt that answers, address,
+    /// rtt_ms)`. Any other attempt waits out its timeout and gets nothing.
+    /// `hang` makes every probe wait that long instead. `calls[ttl]` counts
+    /// the probes sent at each TTL.
+    #[derive(Clone, Default)]
+    pub(crate) struct Scripted {
+        pub(crate) answers: HashMap<u8, (u8, &'static str, f64)>,
+        pub(crate) hang: Option<Duration>,
+        pub(crate) calls: Arc<Mutex<HashMap<u8, u8>>>,
+    }
+
+    impl Prober for Scripted {
+        fn probe<'a>(
+            &'a mut self,
+            _target_ip: &'a str,
+            ttl: u8,
+            timeout_duration: Duration,
+        ) -> BoxedProbeFuture<'a> {
+            let attempt = {
+                let mut calls = self.calls.lock().unwrap();
+                let n = calls.entry(ttl).or_insert(0);
+                *n += 1;
+                *n - 1
+            };
+            let answer = self.answers.get(&ttl).copied();
+            let hang = self.hang;
+            Box::pin(async move {
+                if let Some(h) = hang {
+                    tokio::time::sleep(h).await;
+                    return None;
+                }
+                match answer {
+                    Some((on, ip, rtt)) if on == attempt => Some((ip.to_string(), rtt)),
+                    _ => {
+                        tokio::time::sleep(timeout_duration).await;
+                        None
+                    }
+                }
+            })
+        }
+    }
+
+    pub(crate) fn kind(prober: Scripted) -> TracerouteKind {
+        TracerouteKind::with_prober(move || Ok(Box::new(prober.clone()) as Box<dyn Prober + Send>))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -796,58 +850,13 @@ mod tests {
 
     // ---- KAN-226 Task 8: traceroute as a Measurement ----
 
+    use super::scripted::{kind, Scripted};
     use crate::measurement::runner::{Runner, RunnerEvent};
     use crate::measurement::store::Store;
     use crate::measurement::{FailureReason, Session, SessionId, State};
     use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
     use tokio::sync::broadcast;
-
-    /// A scripted prober: `answers[ttl] = (attempt that answers, address,
-    /// rtt_ms)`. Any other attempt waits out its timeout and gets nothing.
-    /// `hang` makes every probe wait that long instead. `calls[ttl]` counts
-    /// the probes sent at each TTL.
-    #[derive(Clone, Default)]
-    struct Scripted {
-        answers: HashMap<u8, (u8, &'static str, f64)>,
-        hang: Option<Duration>,
-        calls: Arc<Mutex<HashMap<u8, u8>>>,
-    }
-
-    impl Prober for Scripted {
-        fn probe<'a>(
-            &'a mut self,
-            _target_ip: &'a str,
-            ttl: u8,
-            timeout_duration: Duration,
-        ) -> BoxedProbeFuture<'a> {
-            let attempt = {
-                let mut calls = self.calls.lock().unwrap();
-                let n = calls.entry(ttl).or_insert(0);
-                *n += 1;
-                *n - 1
-            };
-            let answer = self.answers.get(&ttl).copied();
-            let hang = self.hang;
-            Box::pin(async move {
-                if let Some(h) = hang {
-                    tokio::time::sleep(h).await;
-                    return None;
-                }
-                match answer {
-                    Some((on, ip, rtt)) if on == attempt => Some((ip.to_string(), rtt)),
-                    _ => {
-                        tokio::time::sleep(timeout_duration).await;
-                        None
-                    }
-                }
-            })
-        }
-    }
-
-    fn kind(prober: Scripted) -> TracerouteKind {
-        TracerouteKind::with_prober(move || Ok(Box::new(prober.clone()) as Box<dyn Prober + Send>))
-    }
 
     fn runner() -> (Runner, broadcast::Receiver<RunnerEvent>) {
         let (tx, rx) = broadcast::channel(4096);

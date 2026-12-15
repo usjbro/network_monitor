@@ -67,6 +67,7 @@ export function mapTracerouteHopEvent(json: unknown): TracerouteHop {
     hopIp: w.hopIp as string | undefined,
     rttMs: w.rttMs as number | undefined,
     location: undefined,
+    sessionId: optionalString(w, 'sessionId'),
   };
 }
 

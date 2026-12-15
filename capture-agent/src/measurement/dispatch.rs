@@ -68,6 +68,12 @@ impl Dispatcher {
     pub fn runner(&self) -> &Runner {
         &self.runner
     }
+
+    /// Starts a session of the registered kind `kind`; `None` if this build
+    /// has no such kind.
+    pub fn start_kind(&self, kind: &str, req: StartRequest) -> Option<SessionId> {
+        self.kinds.get(kind).map(|start| start(&self.runner, req))
+    }
 }
 
 /// At most `STARTS_PER_SECOND` admitted starts in any rolling second.
@@ -223,7 +229,7 @@ pub fn handle(
     }
 }
 
-fn error(
+pub(crate) fn error(
     request: &str,
     reason: MeasurementErrorReason,
     detail: &str,

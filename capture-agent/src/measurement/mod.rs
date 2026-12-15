@@ -9,5 +9,6 @@ pub mod runner;
 pub mod session;
 pub mod stats;
 pub mod store;
+pub mod trace_route;
 
 pub use session::*;

@@ -844,6 +844,10 @@ pub struct TracerouteHopJson {
     pub hop_ip: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rtt_ms: Option<f64>,
+    /// KAN-226: the traceroute session this hop belongs to, only when the
+    /// agent runs with `MEASUREMENTS=1`. Additive; absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -2437,6 +2441,7 @@ mod tests {
                 hop_number: 4,
                 hop_ip: None,
                 rtt_ms: None,
+                session_id: None,
             }),
         };
         let s = serde_json::to_string(&event).unwrap();
@@ -2455,6 +2460,7 @@ mod tests {
                 hop_number: 4,
                 hop_ip: Some("12.122.1.1".to_string()),
                 rtt_ms: Some(18.4),
+                session_id: None,
             }),
         };
         let s = serde_json::to_string(&event).unwrap();

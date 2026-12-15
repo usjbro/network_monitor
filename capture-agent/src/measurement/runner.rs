@@ -143,11 +143,15 @@ struct Sched {
     client_refs: HashMap<SessionId, Option<String>>,
 }
 
+/// Reads the capture interface's name and `interfaceEpoch` right now.
+type CaptureInterfaceFn = dyn Fn() -> Option<(String, u64)> + Send + Sync;
+
 struct Inner {
     store: Arc<Mutex<Store>>,
     events: broadcast::Sender<RunnerEvent>,
     sched: Mutex<Sched>,
     agent_start_ms: u64,
+    capture_interface: Option<Box<CaptureInterfaceFn>>,
 }
 
 #[derive(Clone)]
@@ -167,8 +171,27 @@ impl Runner {
                 events,
                 sched: Mutex::default(),
                 agent_start_ms,
+                capture_interface: None,
             }),
         }
+    }
+
+    /// Every session records the capture interface and its epoch as they
+    /// are when it is created, for correlation; a later switch doesn't
+    /// change the record. Call before the runner is cloned or used.
+    pub fn with_capture_interface(
+        mut self,
+        read: impl Fn() -> Option<(String, u64)> + Send + Sync + 'static,
+    ) -> Runner {
+        Arc::get_mut(&mut self.inner)
+            .expect("with_capture_interface is called before the runner is shared")
+            .capture_interface = Some(Box::new(read));
+        self
+    }
+
+    /// A receiver for every runner event from now on.
+    pub fn subscribe(&self) -> broadcast::Receiver<RunnerEvent> {
+        self.inner.events.subscribe()
     }
 
     pub fn store(&self) -> &Arc<Mutex<Store>> {
@@ -196,6 +219,11 @@ impl Runner {
             now,
             Provenance::new(self.inner.agent_start_ms, requested_by),
         );
+        session.capture_interface = self
+            .inner
+            .capture_interface
+            .as_ref()
+            .and_then(|read| read());
         let id = session.id.clone();
         self.inner
             .sched
