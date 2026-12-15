@@ -1033,8 +1033,12 @@ function measurementSample(value: unknown): MeasurementSample {
   return { seq: measurementNumber(s, 'seq'), atMs: measurementNumber(s, 'atMs'), value: s.value };
 }
 
+/** An optional opaque string (`clientRef`, `requestedBy`): empty is valid. */
 function optionalString(obj: Record<string, unknown>, key: string): string | undefined {
-  return obj[key] === undefined ? undefined : measurementString(obj, key);
+  const v = obj[key];
+  if (v === undefined) return undefined;
+  if (typeof v !== 'string') measurementFail(`"${key}"`);
+  return v;
 }
 
 export function mapMeasurementStateEvent(json: unknown): MeasurementStateUpdate {

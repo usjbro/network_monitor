@@ -137,6 +137,13 @@ describe('measurement mappers accept the documented examples', () => {
   });
 });
 
+describe('an empty clientRef is a valid opaque value', () => {
+  it('is kept on state and error events', () => {
+    expect(mapMeasurementStateEvent({ ...STATE, clientRef: '' }).clientRef).toBe('');
+    expect(mapMeasurementErrorEvent({ ...ERROR, clientRef: '' }).clientRef).toBe('');
+  });
+});
+
 describe('measurement mappers throw on malformed events', () => {
   it('a missing id', () => {
     for (const [map, event] of [
