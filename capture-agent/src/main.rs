@@ -2881,6 +2881,31 @@ async fn main() -> std::io::Result<()> {
     let current_link_type = Arc::new(Mutex::new(link_type));
 
     let (tx, _rx) = broadcast::channel::<String>(1024);
+    // KAN-226: the measurement framework, only with `MEASUREMENTS=1`. One
+    // runner and store for the process; its events go to every client
+    // through `tx`, like `traceroute_hop`.
+    let measurements: Option<Arc<capture_agent::measurement::dispatch::Dispatcher>> =
+        if capture_agent::measurement::config::measurements_enabled(
+            std::env::var("MEASUREMENTS").ok().as_deref(),
+        ) {
+            let (events_tx, events_rx) = broadcast::channel(1024);
+            tokio::spawn(capture_agent::measurement::dispatch::forward(
+                events_rx,
+                tx.clone(),
+            ));
+            let runner = capture_agent::measurement::runner::Runner::new(
+                Arc::new(Mutex::new(
+                    capture_agent::measurement::store::Store::default_limits(),
+                )),
+                events_tx,
+                wall_clock_ms(),
+            );
+            Some(Arc::new(
+                capture_agent::measurement::dispatch::Dispatcher::new(runner),
+            ))
+        } else {
+            None
+        };
     // KAN-314: each tick's framed state lines, latest value only; see
     // `TickState`.
     let state_tx: TickSlot = watch::Sender::new(None);
@@ -4272,6 +4297,7 @@ async fn main() -> std::io::Result<()> {
         let io_shared = io_shared.clone();
         let flow_table = flow_table.clone();
         let follow_store = follow_store.clone();
+        let measurements = measurements.clone();
         tokio::spawn(async move {
             let (read_half, mut write_half) = socket.into_split();
             let mut reader = BufReader::new(read_half);
@@ -4308,6 +4334,7 @@ async fn main() -> std::io::Result<()> {
                 flow_table,
                 follow_store,
                 relay_port: follow_ports.map(|ports| ports.relay),
+                measurements,
                 #[cfg(test)]
                 observe_stream_wipe: None,
             };
@@ -4386,6 +4413,8 @@ struct ConnectionShared {
     follow_store: Option<Arc<Mutex<follow::FollowStore>>>,
     /// The relay port live capture excludes (plan P2's comparison).
     relay_port: Option<u16>,
+    /// KAN-226: `None` unless the agent started with `MEASUREMENTS=1`.
+    measurements: Option<Arc<capture_agent::measurement::dispatch::Dispatcher>>,
     #[cfg(test)]
     observe_stream_wipe: Option<Box<StreamWipeObserver>>,
 }
@@ -4467,6 +4496,7 @@ where
         flow_table,
         follow_store,
         relay_port,
+        measurements,
         #[cfg(test)]
         observe_stream_wipe,
     } = shared;
@@ -4506,6 +4536,8 @@ where
     // KAN-110 Task 3c-2: one zeroizing 192 KiB reply buffer, allocated on
     // this connection's first get_stream and zeroized when it drops.
     let mut stream_output: Option<zeroize::Zeroizing<Vec<u8>>> = None;
+    // KAN-226: this connection's start budget (8 per second).
+    let mut measurement_starts = capture_agent::measurement::dispatch::StartLimiter::new();
 
     loop {
         // KAN-314: a waiting tick is picked up here, not only when the
@@ -4756,13 +4788,27 @@ where
                                     break;
                                 }
                             }
-                            // KAN-226: dispatched in Task 6.
                             Some(
-                                wire::ControlMessage::StartMeasurement { .. }
+                                message @ (wire::ControlMessage::StartMeasurement { .. }
                                 | wire::ControlMessage::CancelMeasurement { .. }
                                 | wire::ControlMessage::ListMeasurements { .. }
-                                | wire::ControlMessage::GetMeasurement { .. },
-                            ) => {}
+                                | wire::ControlMessage::GetMeasurement { .. }),
+                            ) => {
+                                // KAN-226: answered inline to this connection
+                                // only, as get_tcp_samples; state changes reach
+                                // every client through `trace_tx`.
+                                let reply = capture_agent::measurement::dispatch::handle(
+                                    measurements.as_deref(),
+                                    &mut measurement_starts,
+                                    message,
+                                    std::time::Instant::now(),
+                                );
+                                if let Some(reply) = reply {
+                                    if write_half.write_all(wire::encode_event(&reply).as_bytes()).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
                             None => {}
                         }
                     }
@@ -7151,6 +7197,7 @@ mod tcp_samples_reply_path_tests {
             flow_table: flow_table.clone(),
             follow_store: None,
             relay_port: None,
+            measurements: None,
             observe_stream_wipe: None,
         }
     }
@@ -7161,6 +7208,22 @@ mod tcp_samples_reply_path_tests {
         buffer: usize,
     ) -> (DuplexStream, Arc<ConnectionShared>) {
         connect(trace_tx, &flow_table_with_samples(0), buffer)
+    }
+
+    /// KAN-226: a connection whose agent has `measurements` (`None` is
+    /// `MEASUREMENTS` off), for `measurement_control_tests`.
+    pub(super) fn connect_with_measurements(
+        trace_tx: &broadcast::Sender<String>,
+        measurements: Option<Arc<capture_agent::measurement::dispatch::Dispatcher>>,
+    ) -> DuplexStream {
+        let (agent_end, peer) = tokio::io::duplex(256 * 1024);
+        let mut shared = shared(trace_tx, &flow_table_with_samples(0));
+        shared.measurements = measurements;
+        tokio::spawn(async move {
+            let (read_half, write_half) = tokio::io::split(agent_end);
+            serve_connection(BufReader::new(read_half), write_half, &shared).await;
+        });
+        peer
     }
 
     /// Starts `serve_connection` on one end of a duplex pipe with an
@@ -8550,5 +8613,136 @@ mod follow_feed_tests {
             Some((1, 6)),
             "the hole became a gap"
         );
+    }
+}
+
+/// KAN-226 Task 6: measurement controls through a real `serve_connection`.
+#[cfg(test)]
+mod measurement_control_tests {
+    use super::tcp_samples_reply_path_tests::connect_with_measurements;
+    use super::*;
+    use capture_agent::measurement::dispatch::{forward, Dispatcher};
+    use capture_agent::measurement::runner::{CancelToken, Measurement, Runner, SampleSink};
+    use capture_agent::measurement::store::Store;
+    use capture_agent::measurement::Failure;
+    use serde_json::{json, Value};
+    use std::future::Future;
+    use std::net::IpAddr;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, DuplexStream, ReadHalf};
+    use tokio::time::timeout;
+
+    #[derive(Clone)]
+    struct Fake;
+
+    impl Measurement for Fake {
+        const KIND: &'static str = "fake";
+        const VERSION: u16 = 1;
+        const MAX_DEADLINE: Duration = Duration::from_secs(45);
+
+        fn validate(&self, _t: IpAddr, params: &Value) -> Result<Value, Failure> {
+            Ok(params.clone())
+        }
+
+        // `async fn` would borrow `&self`, and the trait needs a 'static future.
+        #[allow(clippy::manual_async_fn)]
+        fn run(
+            &self,
+            _t: IpAddr,
+            _e: Value,
+            sink: SampleSink,
+            _c: CancelToken,
+        ) -> impl Future<Output = Result<Value, Failure>> + Send + 'static {
+            async move {
+                sink.push(json!({ "i": 0 }));
+                Ok(json!({ "done": true }))
+            }
+        }
+    }
+
+    fn enabled(trace_tx: &broadcast::Sender<String>) -> Arc<Dispatcher> {
+        let (events_tx, events_rx) = broadcast::channel(64);
+        tokio::spawn(forward(events_rx, trace_tx.clone()));
+        let runner = Runner::new(Arc::new(Mutex::new(Store::default_limits())), events_tx, 0);
+        Arc::new(Dispatcher::new(runner).with_kind(Fake))
+    }
+
+    type Lines = tokio::io::Lines<BufReader<ReadHalf<DuplexStream>>>;
+
+    /// Splits a peer and reads past the bootstrap lines, so the connection
+    /// is subscribed to `trace_tx` when this returns.
+    async fn open(peer: DuplexStream) -> (Lines, tokio::io::WriteHalf<DuplexStream>) {
+        let (read, write) = tokio::io::split(peer);
+        let mut lines = BufReader::new(read).lines();
+        for expected in ["io_series_status", "capture_config"] {
+            assert_eq!(line_of(&mut lines).await["type"], expected);
+        }
+        (lines, write)
+    }
+
+    async fn line_of(lines: &mut Lines) -> Value {
+        let line = timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .expect("a line in time")
+            .unwrap()
+            .expect("open");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    /// The next line whose `type` starts with `measurement_`.
+    async fn next_measurement(lines: &mut Lines) -> Value {
+        loop {
+            let v = line_of(lines).await;
+            if v["type"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("measurement_"))
+            {
+                return v;
+            }
+        }
+    }
+
+    const START: &[u8] =
+        b"{\"type\":\"start_measurement\",\"kind\":\"fake\",\"target\":\"127.0.0.1\",\"clientRef\":\"a-1\"}\n";
+
+    #[tokio::test]
+    async fn flag_off_refuses_with_measurement_disabled() {
+        let (trace_tx, _keep) = broadcast::channel::<String>(64);
+        let (mut lines, mut write) = open(connect_with_measurements(&trace_tx, None)).await;
+        write.write_all(START).await.unwrap();
+        let v = next_measurement(&mut lines).await;
+        assert_eq!(v["type"], "measurement_error");
+        assert_eq!(v["reason"], "measurement_disabled");
+        assert_eq!(v["clientRef"], "a-1");
+    }
+
+    #[tokio::test]
+    async fn events_reach_a_second_client() {
+        let (trace_tx, _keep) = broadcast::channel::<String>(64);
+        let d = enabled(&trace_tx);
+        let (_a_lines, mut a) = open(connect_with_measurements(&trace_tx, Some(d.clone()))).await;
+        let (mut b, _b_write) = open(connect_with_measurements(&trace_tx, Some(d))).await;
+        a.write_all(START).await.unwrap();
+        let v = next_measurement(&mut b).await;
+        assert_eq!(v["type"], "measurement_state");
+        assert_eq!(v["state"], "queued");
+        assert_eq!(v["clientRef"], "a-1");
+    }
+
+    #[tokio::test]
+    async fn get_reply_goes_only_to_the_asker() {
+        let (trace_tx, _keep) = broadcast::channel::<String>(64);
+        let d = enabled(&trace_tx);
+        let (mut a_lines, mut a) =
+            open(connect_with_measurements(&trace_tx, Some(d.clone()))).await;
+        let (mut b, _b_write) = open(connect_with_measurements(&trace_tx, Some(d))).await;
+        a.write_all(b"{\"type\":\"get_measurement\",\"id\":\"ms-0-999\"}\n")
+            .await
+            .unwrap();
+        let v = next_measurement(&mut a_lines).await;
+        assert_eq!(v["reason"], "not_found");
+        // B sees nothing measurement-related.
+        a.write_all(START).await.unwrap();
+        let v = next_measurement(&mut b).await;
+        assert_eq!(v["type"], "measurement_state", "{v}");
     }
 }
