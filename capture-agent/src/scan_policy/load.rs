@@ -177,7 +177,7 @@ fn read_checked(path: &Path) -> Result<Vec<u8>, Rejection> {
     Ok(bytes)
 }
 
-fn euid() -> libc::uid_t {
+pub(crate) fn euid() -> libc::uid_t {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() }
 }
@@ -191,7 +191,7 @@ fn io_error(path: &Path, e: &io::Error) -> Rejection {
     }
 }
 
-fn fstat(file: &File) -> io::Result<libc::stat> {
+pub(crate) fn fstat(file: &File) -> io::Result<libc::stat> {
     let mut stat = std::mem::MaybeUninit::uninit();
     // SAFETY: the descriptor is owned and open; stat has writable storage.
     if unsafe { libc::fstat(file.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
