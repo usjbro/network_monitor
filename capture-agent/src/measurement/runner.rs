@@ -722,6 +722,9 @@ mod tests {
     #[derive(Clone)]
     struct Panics;
 
+    // `async fn` can't be used: its future would borrow `self`, and the
+    // trait needs a 'static one.
+    #[allow(clippy::manual_async_fn)]
     impl Measurement for Panics {
         const KIND: &'static str = "panics";
         const VERSION: u16 = 1;
