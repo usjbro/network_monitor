@@ -863,7 +863,11 @@ including escaped spellings, are rejected before full-line JSON decoding.
 
 Spec: `docs/superpowers/specs/2026-12-14-measurement-framework-design.md`. Sent only when the agent starts with `MEASUREMENTS=1`. Sessions live in a process-wide store (72 h after they end, at most 1,000 sessions or 64 MiB), so they outlive the connection that started them, and an agent restart empties it.
 
-`measurement_state`, `measurement_sample` and `measurement_summary` are **stream events sent to every client**, not only the one that asked. `measurement_session`, `measurement_list` and `measurement_error` are **replies written only to the connection that sent the control**, inline as for `tcp_samples`.
+`measurement_state`, `measurement_sample` and `measurement_summary` are **stream events sent to every client**, not only the one that asked. `measurement_session`, `measurement_list` and `measurement_error` are **replies written only to the agent connection that sent the control**, inline as for `tcp_samples`.
+
+**Through the relay today, every browser tab sees the replies too.** The relay sends every tab's controls over its one agent connection, and these replies are not registered reply types, so the SSE stream passes them to every tab like any other event. `/api/control` returns only `{ok:true}`, so a tab matches a reply by `clientRef` (start) or `id`. Routing a reply back to the one caller that asked, with a `requestId` as `get_stream` does, is a follow-up.
+
+**No measurement kind is registered yet.** Traceroute moves onto the framework in KAN-226 PR 3. Until then, with `MEASUREMENTS=1`, every `start_measurement` gets `measurement_error` `invalid` `"unknown kind"`.
 
 **`measurement_state`**: sent on every transition. Every session starts `queued`, including a refused one, so a refusal reads `queued` then `failed`. `failure` is present only when `state` is `failed`. `clientRef` echoes the `start_measurement` that created the session.
 
@@ -916,7 +920,7 @@ Spec: `docs/superpowers/specs/2026-12-14-measurement-framework-design.md`. Sent 
 {"type":"measurement_error","request":"start_measurement","reason":"rate_limited","detail":"more than 8 starts in one second","clientRef":"ui-1"}
 ```
 
-- `reason`: `measurement_disabled` (the agent started without `MEASUREMENTS=1`; every measurement control gets it), `not_found` (no session with that `id`, or it was evicted), `rate_limited` (more than 8 starts in one second on this connection) or `invalid` (an unknown `kind`, or a `clientRef` over 64 bytes).
+- `reason`: `measurement_disabled` (the agent started without `MEASUREMENTS=1`; every measurement control gets it), `not_found` (no session with that `id`, or it was evicted), `rate_limited` (more than 8 starts in one second on this agent connection; through the relay that budget is shared by every tab and user) or `invalid` (an unknown `kind`, or a `clientRef` over 64 bytes).
 - A bad target, a zero deadline or a full queue is not a `measurement_error`: the session is created and fails with `invalid_config` or `local_error`, so the refusal stays visible in the store.
 
 ## Relay → browser (SSE, not the raw agent protocol)
@@ -1051,7 +1055,7 @@ Sent only by the relay's own Follow Stream route; `app/api/control/route.ts` nev
 
 Without `MEASUREMENTS=1` every one of these gets `measurement_error` `measurement_disabled`.
 
-- **`start_measurement`**: `params`, `deadlineMs` and `clientRef` are optional. `target` must be an IP literal (no hostnames); unspecified, multicast and broadcast addresses are refused, loopback is allowed. The deadline is `min(deadlineMs, the kind's maximum)`, counted from the start of the run. At most 4 sessions run and 16 queue; beyond that the session fails `local_error` `"queue full"`. At most 8 starts per second per connection. `clientRef` is an opaque string of at most 64 bytes, echoed on the session's `measurement_state` events.
+- **`start_measurement`**: `params` (default `{}`), `deadlineMs` and `clientRef` are optional. A field of the wrong JSON type makes the control undecodable, and it is ignored with no reply, like any unknown control. `target` must be an IP literal (no hostnames); unspecified, multicast and broadcast addresses are refused, loopback is allowed. The deadline is `min(deadlineMs, the kind's maximum)`, counted from the start of the run. At most 4 sessions run and 16 queue; beyond that the session fails `local_error` `"queue full"`. At most 8 starts per second per agent connection; the relay uses one connection, so through it the budget is shared by every caller. `clientRef` is an opaque string of at most 64 bytes, echoed on the session's `measurement_state` events.
 - **`cancel_measurement`**: a queued or running session ends `cancelled` within 1 s, keeping its samples. Cancelling a finished session changes nothing and replies with its current `measurement_state`. An unknown or evicted `id` gets `not_found`.
 - **`list_measurements`**: sessions queued at or after `since` (epoch ms), newest first. `limit` defaults to and is clamped at 100; a `since` in the future returns an empty list.
 - **`get_measurement`**: replies `measurement_session`, or `not_found`.

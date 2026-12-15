@@ -181,7 +181,11 @@ pub fn handle(
                 CancelOutcome::Cancelled => None,
                 CancelOutcome::AlreadyFinished(_) => {
                     let store = d.runner.store().lock().unwrap();
-                    let session = store.get(&id)?;
+                    // Evicted since `cancel` looked: say so rather than
+                    // leave the cancel unanswered.
+                    let Some(session) = store.get(&id) else {
+                        return Some(not_found(request));
+                    };
                     Some(AgentEvent::MeasurementState {
                         id: session.id.clone(),
                         kind: session.kind,

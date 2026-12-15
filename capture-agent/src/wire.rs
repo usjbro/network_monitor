@@ -918,14 +918,15 @@ pub enum ControlMessage {
     /// relay's own Follow Stream route, never `/api/control`.
     GetStream(StreamRequest),
     /// KAN-226: starts one active measurement session. Behind
-    /// `MEASUREMENTS=1`; refused with `measurement_error` otherwise. `kind`,
-    /// `clientRef` (at most 64 bytes) and the target are checked by the
-    /// dispatcher, not here, so a bad value gets an `invalid` reply rather
-    /// than being ignored as undecodable.
+    /// `MEASUREMENTS=1`; refused with `measurement_error` otherwise. An
+    /// unknown `kind` or a `clientRef` over 64 bytes gets an `invalid` reply
+    /// from the dispatcher, and a bad target fails the session; a field of
+    /// the wrong JSON type fails to decode and is ignored like any other
+    /// undecodable control. A missing `params` is an empty object.
     StartMeasurement {
         kind: String,
         target: String,
-        #[serde(default)]
+        #[serde(default = "empty_object")]
         params: serde_json::Value,
         #[serde(rename = "deadlineMs", default)]
         deadline_ms: Option<u64>,
@@ -1627,6 +1628,10 @@ pub fn connections_snapshot_lines(tick: u64, connections: Vec<ConnectionJson>) -
             })
         })
         .collect()
+}
+
+fn empty_object() -> serde_json::Value {
+    serde_json::Value::Object(serde_json::Map::new())
 }
 
 pub fn encode_event(event: &AgentEvent) -> String {
@@ -3616,7 +3621,7 @@ mod measurement_tests {
                 deadline_ms: None,
                 client_ref: None,
                 ..
-            }) => assert_eq!(params, Value::Null),
+            }) => assert_eq!(params, json!({}), "a missing params is an empty object"),
             other => panic!("{other:?}"),
         }
         match decode_control(r#"{"type":"cancel_measurement","id":"ms-1765700000000-0"}"#) {
