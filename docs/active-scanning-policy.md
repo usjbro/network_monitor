@@ -37,8 +37,8 @@ Every object refuses unknown fields, so a misspelling is an error, not a silentl
 | `max_addresses_per_job` | Most addresses one job may scan, after excludes | 1,024 | 65,536 |
 | `ports` | Named custom port sets: `{"tcp": [...], "udp": [...]}`, each entry a port or `a-b` | none | more than 1,024 ports on either transport needs `allow_all_ports` |
 | `allow_all_ports` | Permit the built-in `all` set (1–65535) | `false` | |
-| `rates` | `global_pps`, `per_host_pps`, `max_concurrent` | 100, 5, 64 | 1,000, 50, 256 |
-| `profiles` | Custom profiles: `per_host_pps`, `tcp_only`, `greetings` | none | `per_host_pps` 50 |
+| `rates` | `global_pps`, `per_host_pps` (at most `global_pps`), `max_concurrent` | 100, 5, 64 | 1,000, 50, 256 |
+| `profiles` | Custom profiles: `per_host_pps`, `tcp_only`, `greetings` | none | `per_host_pps` at most `rates.per_host_pps` |
 | `fragile_hosts` | Addresses, prefixes or ranges that always use the `fragile` profile | empty | |
 | `windows` | `timezone` (`"local"` or a fixed offset such as `"UTC-05:00"`) and `allowed[]`: `days` (`mon` … `sun`), `start` and `end` (`HH:MM`; an end before the start crosses midnight) | none | |
 | `schedules[]` | `name`, `scope`, `port_set`, `profile` (default `normal`), `interval_minutes` | none | at least 15 minutes; needs `windows` |
@@ -46,7 +46,9 @@ Every object refuses unknown fields, so a misspelling is an error, not a silentl
 | `announce` | `scanner_id` (1–64 letters, digits, `.`, `_`, `-`) and `source_addresses` | none | |
 | `retention_days` | How long results are kept | 3 | 3 (Standing Rule 7: longer needs an approved plan) |
 
-A value over a limit is refused, never reduced to the limit.
+A value over a limit is refused, never reduced to the limit. Numbers are plain ASCII digits: a sign, a space or a leading zero on a prefix length is refused.
+
+**Which profile probes a host:** the job's profile (the scope's, or a gentler one the request picked), except that an address in `fragile_hosts` always gets `fragile`.
 
 **Built-in names:**
 - Port sets: `top100` and `common_udp` are always allowed; `all` needs `allow_all_ports`. Their contents are defined by the TCP and UDP scanning issues (KAN-406, KAN-407).
@@ -87,7 +89,7 @@ A request names a scope, its targets (empty means the whole scope), a port set, 
 | The scope exists | `request.scope` |
 | The ticket is at most 128 bytes of printable ASCII, and present if `require_ticket` | `request.ticket`, `require_ticket` |
 | The port set is allowed | `ports`, `allow_all_ports` |
-| The profile exists | `profiles` |
+| The profile exists and is no less gentle than the scope's (rate no higher, `tcp_only` and no-greetings kept) | `profiles` |
 | At most 256 targets, each well formed | `request.target` |
 | Each hostname resolves, once, to 1–64 addresses, none of them never scanned | `request.resolve` (names the address) |
 | Every target and every resolved address lies entirely inside the scope's include | `scopes.include` (the whole request fails; nothing is trimmed) |

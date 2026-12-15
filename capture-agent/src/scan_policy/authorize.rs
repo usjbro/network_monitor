@@ -9,7 +9,7 @@
 use std::net::{IpAddr, ToSocketAddrs};
 
 use super::addr::{never_target_set, normalize, parse_target, private_set, TargetSet, TargetSpec};
-use super::schema::Policy;
+use super::schema::{Policy, Profile};
 use super::{ceilings, Rejection};
 
 /// A request to scan, as a control message will carry it (KAN-402).
@@ -90,6 +90,11 @@ impl AuthorizedJob {
     pub fn ticket(&self) -> Option<&str> {
         self.ticket.as_deref()
     }
+    /// The profile that probes `ip`: the job's, or `fragile` for an
+    /// address in the policy's `fragile_hosts`.
+    pub fn profile_for<'p>(&self, policy: &'p Policy, ip: IpAddr) -> &'p Profile {
+        policy.profile_for(&self.profile, ip)
+    }
 }
 
 const MAX_TICKET_BYTES: usize = 128;
@@ -133,8 +138,25 @@ pub fn authorize(
         };
     }
     let profile = req.profile.clone().unwrap_or_else(|| scope.profile.clone());
-    if policy.profile(&profile).is_none() {
+    let Some(chosen) = policy.profile(&profile) else {
         return refuse("profiles", format!("no profile named {profile:?}"));
+    };
+    // A request may make a scope gentler, never harsher (spec §2: the
+    // scope picks the profile).
+    let scope_profile = policy
+        .profile(&scope.profile)
+        .expect("a scope's profile is checked when the policy loads");
+    let gentler_or_equal = chosen.per_host_pps <= scope_profile.per_host_pps
+        && (chosen.tcp_only || !scope_profile.tcp_only)
+        && (!chosen.greetings || scope_profile.greetings);
+    if !gentler_or_equal {
+        return refuse(
+            "profiles",
+            format!(
+                "profile {profile:?} is less gentle than scope {:?}'s profile {:?}",
+                scope.name, scope_profile.name
+            ),
+        );
     }
     if req.targets.len() > ceilings::MAX_TARGETS_PER_REQUEST {
         return refuse(
@@ -144,7 +166,7 @@ pub fn authorize(
     }
 
     let never = never_target_set();
-    let mut requested = TargetSet::default();
+    let mut requested: Vec<TargetSet> = Vec::new();
     for raw in &req.targets {
         match parse_target(raw, "request.target")? {
             TargetSpec::Host(host) => {
@@ -177,7 +199,7 @@ pub fn authorize(
                             ),
                         );
                     }
-                    requested = requested.union(&TargetSet::from_spec(&TargetSpec::Addr(addr)));
+                    requested.push(TargetSet::from_spec(&TargetSpec::Addr(addr)));
                 }
             }
             spec => {
@@ -188,7 +210,7 @@ pub fn authorize(
                         format!("{raw:?} is not entirely inside scope {:?}", scope.name),
                     );
                 }
-                requested = requested.union(&set);
+                requested.push(set);
             }
         }
     }
@@ -196,7 +218,7 @@ pub fn authorize(
     let base = if req.targets.is_empty() {
         scope.effective()
     } else {
-        requested
+        TargetSet::union_all(&requested)
     };
     if !policy.allow_public() && !base.subtract(&never).subtract(&private_set()).is_empty() {
         return refuse("allow_public", "the request includes public addresses");
@@ -368,6 +390,43 @@ mod tests {
         let err = rule(&policy, &request(&["svc.example"]), &resolver);
         assert_eq!(err.rule, "request.resolve");
         assert!(err.detail.contains("127.0.0.1"), "{}", err.detail);
+    }
+
+    // PR #419 review: a request may make a scope gentler, never harsher.
+    #[test]
+    fn a_request_cannot_pick_a_faster_profile_than_its_scope() {
+        let policy = parse_policy(
+            &serde_json::to_vec(&json!({
+                "version": 1,
+                "profiles": {"slow": {"per_host_pps": 1, "tcp_only": true, "greetings": false}},
+                "scopes": [{"name": "home-lan", "include": ["10.0.0.0/24"], "profile": "slow"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let none = FakeResolver::default();
+        let mut faster = request(&[]);
+        faster.profile = Some("normal".into());
+        let err = rule(&policy, &faster, &none);
+        assert_eq!(err.rule, "profiles");
+        assert!(err.detail.contains("slow"), "{}", err.detail);
+        let mut gentler = request(&[]);
+        gentler.profile = Some("fragile".into());
+        assert_eq!(
+            authorize(&policy, &gentler, &none).unwrap().profile(),
+            "fragile"
+        );
+    }
+
+    // PR #419 review: one answer to "which profile probes this host".
+    #[test]
+    fn a_jobs_profile_applies_except_on_fragile_hosts() {
+        let policy = example();
+        let mut req = request(&[]);
+        req.profile = Some("slow".into());
+        let job = authorize(&policy, &req, &FakeResolver::default()).unwrap();
+        assert_eq!(job.profile_for(&policy, ip("192.168.1.51")).name, "slow");
+        assert_eq!(job.profile_for(&policy, ip("192.168.1.50")).name, "fragile");
     }
 
     #[test]

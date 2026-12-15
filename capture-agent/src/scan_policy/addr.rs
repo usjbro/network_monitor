@@ -41,7 +41,8 @@ pub fn parse_target(s: &str, rule: &str) -> Result<TargetSpec, Rejection> {
             return refuse("not an address/prefix");
         };
         let width = if addr.is_ipv4() { 32 } else { 128 };
-        let Some(len) = len.parse::<u8>().ok().filter(|l| *l <= width) else {
+        let canonical = len == "0" || !len.starts_with('0');
+        let Some(len) = digits::<u8>(len).filter(|l| canonical && *l <= width) else {
             return refuse("prefix length out of range");
         };
         // A prefix inside ::ffff:0:0/96 is an IPv4 prefix in disguise.
@@ -93,6 +94,14 @@ pub fn parse_target(s: &str, rule: &str) -> Result<TargetSpec, Rejection> {
     } else {
         refuse("not an address, prefix, range or hostname")
     }
+}
+
+/// An unsigned decimal of ASCII digits only: no sign, no space.
+pub fn digits<T: std::str::FromStr>(s: &str) -> Option<T> {
+    if s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
 }
 
 fn mask32(len: u8) -> u32 {
@@ -302,6 +311,19 @@ impl TargetSet {
                 v6: Ranges::from_pairs(vec![(u128::from(a), u128::from(b))]),
             },
             _ => panic!("range mixes address families"),
+        }
+    }
+
+    /// The union of many sets with one sort, not one per set.
+    pub fn union_all<'a>(sets: impl IntoIterator<Item = &'a TargetSet>) -> Self {
+        let (mut v4, mut v6) = (Vec::new(), Vec::new());
+        for set in sets {
+            v4.extend_from_slice(set.v4.pairs());
+            v6.extend_from_slice(set.v6.pairs());
+        }
+        Self {
+            v4: Ranges::from_pairs(v4),
+            v6: Ranges::from_pairs(v6),
         }
     }
 

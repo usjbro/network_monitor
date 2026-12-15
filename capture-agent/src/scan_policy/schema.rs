@@ -11,7 +11,7 @@ use std::net::IpAddr;
 use serde::Deserialize;
 
 use super::addr::{
-    never_target_set, normalize, parse_target, private_set, Ranges, TargetSet, TargetSpec,
+    digits, never_target_set, normalize, parse_target, private_set, Ranges, TargetSet, TargetSpec,
     NEVER_TARGETS, PRIVATE_RANGES,
 };
 use super::{ceilings, Rejection};
@@ -276,13 +276,16 @@ impl Policy {
     pub fn profile(&self, name: &str) -> Option<&Profile> {
         self.profiles.get(name)
     }
-    /// `fragile` for an address in `fragile_hosts`, else the scope's profile
-    /// (`normal` for an unknown scope).
-    pub fn profile_for(&self, scope: &str, ip: IpAddr) -> &Profile {
+    /// The profile that probes `ip` in a job run under `profile`:
+    /// `fragile` for an address in `fragile_hosts`, whatever the job says.
+    /// An unknown name falls back to `normal`.
+    pub fn profile_for(&self, profile: &str, ip: IpAddr) -> &Profile {
         let name = if self.fragile.contains(ip) {
             "fragile"
+        } else if self.profiles.contains_key(profile) {
+            profile
         } else {
-            self.scope(scope).map_or("normal", |s| s.profile.as_str())
+            "normal"
         };
         &self.profiles[name]
     }
@@ -457,6 +460,15 @@ fn validate(file: PolicyFile) -> Result<Policy, Rejection> {
             return refuse("rates", format!("{field} {value} is outside 1..={ceiling}"));
         }
     }
+    if r.per_host_pps > r.global_pps {
+        return refuse(
+            "rates",
+            format!(
+                "per_host_pps {} is above global_pps {}",
+                r.per_host_pps, r.global_pps
+            ),
+        );
+    }
     let rates = Rates {
         global_pps: r.global_pps,
         per_host_pps: r.per_host_pps,
@@ -528,7 +540,7 @@ fn validate(file: PolicyFile) -> Result<Policy, Rejection> {
             return refuse("profiles", format!("{name:?} is a built-in profile"));
         }
         let pps = pf.per_host_pps.unwrap_or(rates.per_host_pps);
-        if pps == 0 || pps > ceilings::PER_HOST_PPS {
+        if pps == 0 || pps > rates.per_host_pps {
             return refuse(
                 "profiles",
                 format!(
@@ -673,8 +685,8 @@ fn port_ranges(set: &str, entries: &[String]) -> Result<Vec<(u16, u16)>, Rejecti
                 )
             };
             let (a, b) = raw.split_once('-').unwrap_or((raw, raw));
-            let a: u16 = a.parse().map_err(|_| bad())?;
-            let b: u16 = b.parse().map_err(|_| bad())?;
+            let a: u16 = digits(a).ok_or_else(bad)?;
+            let b: u16 = digits(b).ok_or_else(bad)?;
             if a == 0 || a > b {
                 return Err(bad());
             }
@@ -721,8 +733,8 @@ fn parse_hhmm(s: &str) -> Result<u16, Rejection> {
     if h.len() != 2 || m.len() != 2 {
         return Err(bad());
     }
-    let h: u16 = h.parse().map_err(|_| bad())?;
-    let m: u16 = m.parse().map_err(|_| bad())?;
+    let h: u16 = digits(h).ok_or_else(bad)?;
+    let m: u16 = digits(m).ok_or_else(bad)?;
     if h > 23 || m > 59 {
         return Err(bad());
     }
@@ -1000,11 +1012,11 @@ mod tests {
     fn fragile_hosts_pick_the_fragile_profile() {
         let policy = parse_policy(EXAMPLE).unwrap();
         assert_eq!(
-            policy.profile_for("home-lan", ip("192.168.1.50")).name,
+            policy.profile_for("normal", ip("192.168.1.50")).name,
             "fragile"
         );
         assert_eq!(
-            policy.profile_for("home-lan", ip("192.168.1.51")).name,
+            policy.profile_for("normal", ip("192.168.1.51")).name,
             "normal"
         );
         let fragile = policy.profile("fragile").unwrap();
@@ -1039,6 +1051,44 @@ mod tests {
         assert!(!effective.contains(ip("10.1.1.1")));
         assert!(!effective.contains(ip("127.0.0.1")));
         assert!(effective.contains(ip("8.8.8.8")));
+    }
+
+    // PR #419 review: the policy's own rates bound its profiles.
+    #[test]
+    fn profiles_cannot_exceed_the_policy_rates() {
+        let fast = json!({"fast": {"per_host_pps": 50}});
+        let err = parse_policy(&with(json!({ "profiles": fast })))
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(err.rule, "profiles");
+        let inverted = json!({"global_pps": 10, "per_host_pps": 20});
+        assert_eq!(rule_of(&with(json!({ "rates": inverted }))), "rates");
+    }
+
+    // PR #419 review: a sign or padding is not part of a number here.
+    #[test]
+    fn signs_and_padding_are_refused() {
+        assert_eq!(
+            rule_of(&with(json!({"ports": {"p": {"tcp": ["+80"]}}}))),
+            "ports"
+        );
+        let win = |tz: &str, start: &str| json!({"timezone": tz, "allowed": [{"days": ["mon"], "start": start, "end": "02:00"}]});
+        assert_eq!(
+            rule_of(&with(json!({"windows": win("local", "+1:00")}))),
+            "windows"
+        );
+        assert_eq!(
+            rule_of(&with(json!({"windows": win("UTC-+5:00", "01:00")}))),
+            "windows"
+        );
+        for bad in ["10.0.0.0/+8", "10.0.0.0/08"] {
+            let scope = json!([{"name": "lan", "include": [bad]}]);
+            assert_eq!(
+                rule_of(&with(json!({ "scopes": scope }))),
+                "scopes.include",
+                "{bad}"
+            );
+        }
     }
 
     #[test]

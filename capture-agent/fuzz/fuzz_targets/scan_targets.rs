@@ -37,8 +37,8 @@ fuzz_target!(|data: &[u8]| {
     let Some((&split, rest)) = data.split_first() else {
         return;
     };
-    let at = (split as usize).min(rest.len()) * rest.len() / 255;
-    let (policy_bytes, request_bytes) = rest.split_at(at.min(rest.len()));
+    let at = split as usize * rest.len() / 255;
+    let (policy_bytes, request_bytes) = rest.split_at(at);
     let Ok(policy) = parse_policy(policy_bytes) else {
         return;
     };
