@@ -7,8 +7,27 @@
 //! until KAN-402 wires it behind `ACTIVE_SCAN=1`.
 
 pub mod addr;
+pub mod schema;
 
 use std::fmt;
+
+/// Hard limits a policy can't exceed. A value above one is rejected,
+/// never clamped.
+pub mod ceilings {
+    pub const MAX_ADDRESSES_PER_JOB: u64 = 65_536;
+    pub const GLOBAL_PPS: u32 = 1_000;
+    pub const PER_HOST_PPS: u32 = 50;
+    pub const MAX_CONCURRENT: u32 = 256;
+    /// Include plus exclude entries in one scope.
+    pub const MAX_ENTRIES_PER_SCOPE: usize = 256;
+    pub const MAX_SCOPES: usize = 64;
+    pub const MAX_TARGETS_PER_REQUEST: usize = 256;
+    pub const MAX_ADDRESSES_PER_HOSTNAME: usize = 64;
+    /// Standing Rule 7: the 3-day default; raising it needs an approved plan.
+    pub const RETENTION_DAYS: u32 = 3;
+    pub const MIN_SCHEDULE_INTERVAL_MINUTES: u32 = 15;
+    pub const MAX_POLICY_BYTES: u64 = 1024 * 1024;
+}
 
 /// Why a policy or a scan request was refused. `rule` is a stable dotted
 /// name (see `docs/active-scanning-policy.md`); `detail` says what about it.

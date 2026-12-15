@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "scopes": [
+    {
+      "name": "home-lan",
+      "include": ["192.168.1.0/24"],
+      "exclude": ["192.168.1.1"],
+      "interface": "en0",
+      "profile": "normal"
+    }
+  ],
+  "allow_public": false,
+  "max_addresses_per_job": 1024,
+  "ports": {
+    "web": { "tcp": ["80", "443", "8000-8100"], "udp": [] }
+  },
+  "allow_all_ports": false,
+  "rates": { "global_pps": 100, "per_host_pps": 5, "max_concurrent": 64 },
+  "profiles": {
+    "slow": { "per_host_pps": 1, "tcp_only": true, "greetings": false }
+  },
+  "fragile_hosts": ["192.168.1.50"],
+  "windows": {
+    "timezone": "local",
+    "allowed": [{ "days": ["sat", "sun"], "start": "01:00", "end": "05:00" }]
+  },
+  "schedules": [
+    {
+      "name": "nightly",
+      "scope": "home-lan",
+      "port_set": "top100",
+      "profile": "normal",
+      "interval_minutes": 1440
+    }
+  ],
+  "require_ticket": false,
+  "announce": { "scanner_id": "nm-sensor-1", "source_addresses": ["192.168.1.10"] },
+  "retention_days": 3
+}
