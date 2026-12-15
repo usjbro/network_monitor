@@ -11,8 +11,8 @@ use std::net::IpAddr;
 use serde::Deserialize;
 
 use super::addr::{
-    never_target_set, normalize, parse_target, private_set, TargetSet, TargetSpec, NEVER_TARGETS,
-    PRIVATE_RANGES,
+    never_target_set, normalize, parse_target, private_set, Ranges, TargetSet, TargetSpec,
+    NEVER_TARGETS, PRIVATE_RANGES,
 };
 use super::{ceilings, Rejection};
 
@@ -151,12 +151,23 @@ struct AnnounceFile {
 #[derive(Debug, Clone)]
 pub struct Scope {
     pub name: String,
-    pub include: TargetSet,
-    pub exclude: TargetSet,
+    /// Raw include and exclude; read [`Scope::effective`] for what may be
+    /// scanned.
+    pub(crate) include: TargetSet,
+    pub(crate) exclude: TargetSet,
     pub interface: Option<String>,
     pub profile: String,
     include_specs: Vec<TargetSpec>,
     exclude_specs: Vec<TargetSpec>,
+}
+
+impl Scope {
+    /// What this scope lets a job scan: include − exclude − never-targets.
+    pub fn effective(&self) -> TargetSet {
+        self.include
+            .subtract(&self.exclude)
+            .subtract(&never_target_set())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -471,6 +482,24 @@ fn validate(file: PolicyFile) -> Result<Policy, Rejection> {
         let udp = port_ranges(name, &set.udp)?;
         if tcp.is_empty() && udp.is_empty() {
             return refuse("ports", format!("port set {name:?} is empty"));
+        }
+        for (transport, ranges) in [("tcp", &tcp), ("udp", &udp)] {
+            let count = Ranges::from_pairs(
+                ranges
+                    .iter()
+                    .map(|&(a, b)| (u32::from(a), u32::from(b)))
+                    .collect(),
+            )
+            .len();
+            if count > ceilings::MAX_PORTS_WITHOUT_ALLOW_ALL && !file.allow_all_ports {
+                return refuse(
+                    "allow_all_ports",
+                    format!(
+                        "port set {name:?} has {count} {transport} ports; more than {} needs allow_all_ports",
+                        ceilings::MAX_PORTS_WITHOUT_ALLOW_ALL
+                    ),
+                );
+            }
         }
         ports.insert(name.clone(), PortSet { tcp, udp });
     }
@@ -983,6 +1012,33 @@ mod tests {
             (fragile.per_host_pps, fragile.tcp_only, fragile.greetings),
             (1, true, false)
         );
+    }
+
+    // Security review on 964dbf8: a custom set must not stand in for "all".
+    #[test]
+    fn a_wide_custom_port_set_needs_allow_all_ports() {
+        let wide = json!({"wide": {"tcp": ["1-65535"]}});
+        assert_eq!(rule_of(&with(json!({ "ports": wide }))), "allow_all_ports");
+        let just_over = json!({"wide": {"udp": ["1-1025"]}});
+        assert_eq!(
+            rule_of(&with(json!({ "ports": just_over }))),
+            "allow_all_ports"
+        );
+        let at_limit = json!({"ok": {"tcp": ["1-1000", "2000-2023"]}});
+        assert!(parse_policy(&with(json!({ "ports": at_limit }))).is_ok());
+        assert!(parse_policy(&with(json!({"ports": wide, "allow_all_ports": true}))).is_ok());
+    }
+
+    // Security review on 964dbf8: the scope's effective set is the only one
+    // a consumer can read.
+    #[test]
+    fn a_scopes_effective_set_has_excludes_and_never_targets_removed() {
+        let scope = json!([{"name": "all", "include": ["0.0.0.0/0"], "exclude": ["10.0.0.0/8"]}]);
+        let policy = parse_policy(&with(json!({"scopes": scope, "allow_public": true}))).unwrap();
+        let effective = policy.scope("all").unwrap().effective();
+        assert!(!effective.contains(ip("10.1.1.1")));
+        assert!(!effective.contains(ip("127.0.0.1")));
+        assert!(effective.contains(ip("8.8.8.8")));
     }
 
     #[test]

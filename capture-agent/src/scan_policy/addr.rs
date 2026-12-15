@@ -360,11 +360,11 @@ fn set_of(specs: &[&str]) -> TargetSet {
 
 /// Addresses that are never scanned, whatever the policy says. The IPv6
 /// blocks that embed an IPv4 address (IPv4-compatible `::/96`, which also
-/// holds `::` and `::1`; IPv4-mapped `::ffff:0:0/96`; NAT64 `64:ff9b::/96`)
-/// are here so an IPv6 range can never reach an IPv4 address in disguise.
+/// holds `::` and `::1`; IPv4-mapped `::ffff:0:0/96`; NAT64 `64:ff9b::/96`;
+/// IPv4-translated `::ffff:0:0:0/96`; 6to4 `2002::/16`) are here so an IPv6 range can never reach an IPv4 address in disguise.
 /// Cloud instance metadata (169.254.169.254, fd00:ec2::254) is never a
 /// target.
-pub const NEVER_TARGETS: [&str; 10] = [
+pub const NEVER_TARGETS: [&str; 12] = [
     "0.0.0.0/8",
     "127.0.0.0/8",
     "224.0.0.0/4",
@@ -373,6 +373,8 @@ pub const NEVER_TARGETS: [&str; 10] = [
     "::/96",
     "::ffff:0:0/96",
     "64:ff9b::/96",
+    "::ffff:0:0:0/96",
+    "2002::/16",
     "ff00::/8",
     "fd00:ec2::254",
 ];
@@ -546,8 +548,14 @@ mod tests {
     // yielded in IPv6 form, whatever the v4 rules say.
     #[test]
     fn embedded_ipv4_space_is_never_yielded() {
-        let wide = set(&["::/64", "64:ff9b::/64"]).subtract(&never_target_set());
-        for embedded in ["::ffff:0:0/96", "::/96", "64:ff9b::/96"] {
+        let wide = set(&["::/0"]).subtract(&never_target_set());
+        for embedded in [
+            "::ffff:0:0/96",
+            "::/96",
+            "64:ff9b::/96",
+            "::ffff:0:0:0/96",
+            "2002::/16",
+        ] {
             assert!(wide.intersect(&set(&[embedded])).is_empty(), "{embedded}");
         }
     }

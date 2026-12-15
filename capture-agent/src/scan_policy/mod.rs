@@ -29,6 +29,9 @@ pub mod ceilings {
     pub const RETENTION_DAYS: u32 = 3;
     pub const MIN_SCHEDULE_INTERVAL_MINUTES: u32 = 15;
     pub const MAX_POLICY_BYTES: u64 = 1024 * 1024;
+    /// A custom port set wider than this, on either transport, needs
+    /// `allow_all_ports`, so a set can't stand in for "all".
+    pub const MAX_PORTS_WITHOUT_ALLOW_ALL: u128 = 1_024;
 }
 
 /// Why a policy or a scan request was refused. `rule` is a stable dotted

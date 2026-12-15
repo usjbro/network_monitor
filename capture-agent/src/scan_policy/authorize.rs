@@ -145,7 +145,7 @@ pub fn authorize(
     }
 
     let base = if req.targets.is_empty() {
-        scope.include.clone()
+        scope.effective()
     } else {
         requested
     };
