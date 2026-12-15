@@ -39,15 +39,57 @@ impl Resolver for SystemResolver {
 }
 
 /// A request the policy allows. `targets` is the effective set.
+///
+/// Only [`authorize`] makes one, and nothing can change it afterwards:
+///
+/// ```compile_fail
+/// use capture_agent::scan_policy::addr::TargetSet;
+/// use capture_agent::scan_policy::authorize::AuthorizedJob;
+/// let _forged = AuthorizedJob {
+///     scope: String::new(),
+///     requested: Vec::new(),
+///     targets: TargetSet::default(),
+///     count: 0,
+///     port_set: String::new(),
+///     profile: String::new(),
+///     ticket: None,
+/// };
+/// ```
 #[derive(Debug, Clone)]
 pub struct AuthorizedJob {
-    pub scope: String,
-    pub requested: Vec<String>,
-    pub targets: TargetSet,
-    pub count: u64,
-    pub port_set: String,
-    pub profile: String,
-    pub ticket: Option<String>,
+    scope: String,
+    requested: Vec<String>,
+    targets: TargetSet,
+    count: u64,
+    port_set: String,
+    profile: String,
+    ticket: Option<String>,
+}
+
+impl AuthorizedJob {
+    pub fn scope(&self) -> &str {
+        &self.scope
+    }
+    /// The targets as the request wrote them.
+    pub fn requested(&self) -> &[String] {
+        &self.requested
+    }
+    /// The effective set: only addresses the policy permits.
+    pub fn targets(&self) -> &TargetSet {
+        &self.targets
+    }
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+    pub fn port_set(&self) -> &str {
+        &self.port_set
+    }
+    pub fn profile(&self) -> &str {
+        &self.profile
+    }
+    pub fn ticket(&self) -> Option<&str> {
+        self.ticket.as_deref()
+    }
 }
 
 const MAX_TICKET_BYTES: usize = 128;
@@ -101,6 +143,7 @@ pub fn authorize(
         );
     }
 
+    let never = never_target_set();
     let mut requested = TargetSet::default();
     for raw in &req.targets {
         match parse_target(raw, "request.target")? {
@@ -119,6 +162,12 @@ pub fn authorize(
                     );
                 }
                 for addr in addrs.into_iter().map(normalize) {
+                    if never.contains(addr) {
+                        return refuse(
+                            "request.resolve",
+                            format!("{host:?} resolved to {addr}, which is never scanned"),
+                        );
+                    }
                     if !scope.include.contains(addr) {
                         return refuse(
                             "scopes.include",
@@ -149,7 +198,6 @@ pub fn authorize(
     } else {
         requested
     };
-    let never = never_target_set();
     if !policy.allow_public() && !base.subtract(&never).subtract(&private_set()).is_empty() {
         return refuse("allow_public", "the request includes public addresses");
     }
@@ -240,9 +288,9 @@ mod tests {
     #[test]
     fn a_whole_scope_request_is_the_include_minus_excludes() {
         let job = authorize(&example(), &request(&[]), &FakeResolver::default()).unwrap();
-        assert_eq!(job.count, 255);
-        assert!(!job.targets.contains(ip("192.168.1.1")));
-        assert_eq!(job.profile, "normal");
+        assert_eq!(job.count(), 255);
+        assert!(!job.targets().contains(ip("192.168.1.1")));
+        assert_eq!(job.profile(), "normal");
     }
 
     #[test]
@@ -274,8 +322,8 @@ mod tests {
             &FakeResolver::default(),
         )
         .unwrap();
-        assert_eq!(job.count, 2);
-        assert!(!job.targets.contains(ip("192.168.1.1")));
+        assert_eq!(job.count(), 2);
+        assert!(!job.targets().contains(ip("192.168.1.1")));
     }
 
     #[test]
@@ -291,12 +339,35 @@ mod tests {
 
     #[test]
     fn a_hostname_with_any_out_of_scope_address_rejects_the_request() {
-        for bad in ["127.0.0.1", "8.8.8.8"] {
+        // Loopback is a never-target, refused before the scope check.
+        for (bad, want) in [
+            ("127.0.0.1", "request.resolve"),
+            ("8.8.8.8", "scopes.include"),
+        ] {
             let resolver = FakeResolver::with("nas.local", &["192.168.1.20", bad]);
             let err = rule(&example(), &request(&["nas.local"]), &resolver);
-            assert_eq!(err.rule, "scopes.include", "{bad}");
+            assert_eq!(err.rule, want, "{bad}");
             assert!(err.detail.contains(bad), "{}", err.detail);
         }
+    }
+
+    // Final review: a resolved never-target rejects the request, naming it,
+    // even where the scope's include covers it.
+    #[test]
+    fn a_hostname_resolving_to_a_never_target_rejects_the_request() {
+        let policy = parse_policy(
+            &serde_json::to_vec(&json!({
+                "version": 1,
+                "allow_public": true,
+                "scopes": [{"name": "home-lan", "include": ["0.0.0.0/0"]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let resolver = FakeResolver::with("svc.example", &["8.8.8.8", "127.0.0.1"]);
+        let err = rule(&policy, &request(&["svc.example"]), &resolver);
+        assert_eq!(err.rule, "request.resolve");
+        assert!(err.detail.contains("127.0.0.1"), "{}", err.detail);
     }
 
     #[test]
@@ -304,8 +375,8 @@ mod tests {
         let resolver = FakeResolver::with("nas.local", &["192.168.1.20"]);
         let job = authorize(&example(), &request(&["nas.local"]), &resolver).unwrap();
         assert_eq!(resolver.calls.get(), 1);
-        assert_eq!(job.count, 1);
-        assert_eq!(job.requested, vec!["nas.local".to_string()]);
+        assert_eq!(job.count(), 1);
+        assert_eq!(job.requested(), ["nas.local".to_string()]);
     }
 
     #[test]
@@ -463,15 +534,15 @@ mod tests {
                 }
             };
             ok_jobs += 1;
-            let yielded: Vec<IpAddr> = job.targets.iter().collect();
+            let yielded: Vec<IpAddr> = job.targets().iter().collect();
             for a in &yielded {
                 assert!(
                     policy.permits("s", *a),
                     "case {case}: {a} yielded but not permitted"
                 );
             }
-            assert_eq!(job.count, yielded.len() as u64, "case {case}");
-            assert!(job.count <= policy.max_addresses_per_job(), "case {case}");
+            assert_eq!(job.count(), yielded.len() as u64, "case {case}");
+            assert!(job.count() <= policy.max_addresses_per_job(), "case {case}");
             let requested = targets.iter().fold(TargetSet::default(), |acc, t| {
                 acc.union(&TargetSet::from_spec(&parse_target(t, "t").unwrap()))
             });
@@ -479,7 +550,7 @@ mod tests {
                 let asked = targets.is_empty() || requested.contains(a);
                 if asked && policy.permits("s", a) {
                     assert!(
-                        job.targets.contains(a),
+                        job.targets().contains(a),
                         "case {case}: {a} permitted and asked but missing"
                     );
                 }

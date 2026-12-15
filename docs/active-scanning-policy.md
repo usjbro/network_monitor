@@ -68,10 +68,11 @@ IANA time zone names are refused, because resolving them would need a time-zone 
 | `169.254.169.254`, `fd00:ec2::254` | cloud instance metadata |
 | `::/96` | IPv4-compatible, includes `::` and `::1` |
 | `::ffff:0:0/96`, `::ffff:0:0:0/96` | IPv4-mapped and IPv4-translated |
-| `64:ff9b::/96`, `2002::/16` | NAT64 and 6to4 |
+| `64:ff9b::/96`, `64:ff9b:1::/48` | NAT64, well-known and local-use |
+| `2002::/16`, `2001::/32` | 6to4 and Teredo |
 | `ff00::/8` | IPv6 multicast |
 
-The IPv6 blocks that embed an IPv4 address are there so an IPv6 range can't reach an IPv4 address in disguise. Phase 2's single ff02::1 discovery echo is not a target and doesn't pass through here.
+The well-known IPv6 blocks that embed an IPv4 address are there so an IPv6 range can't reach an IPv4 address in disguise through them. A site's own NAT64 prefix (RFC 6052) can sit anywhere, even inside `fc00::/7`, and can't be recognized: put it in the scope's `exclude`. Phase 2's single ff02::1 discovery echo is not a target and doesn't pass through here.
 
 **Private** (scannable without `allow_public`): `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fc00::/7` and `fe80::/10`. Everything else is public, including carrier-grade NAT (`100.64.0.0/10`, which holds other customers' addresses) and the documentation ranges.
 
@@ -88,7 +89,7 @@ A request names a scope, its targets (empty means the whole scope), a port set, 
 | The port set is allowed | `ports`, `allow_all_ports` |
 | The profile exists | `profiles` |
 | At most 256 targets, each well formed | `request.target` |
-| Each hostname resolves, once, to 1–64 addresses | `request.resolve` |
+| Each hostname resolves, once, to 1–64 addresses, none of them never scanned | `request.resolve` (names the address) |
 | Every target and every resolved address lies entirely inside the scope's include | `scopes.include` (the whole request fails; nothing is trimmed) |
 | No public address unless `allow_public` | `allow_public` |
 | Excluded addresses and never-targets are dropped; something must be left | `request.empty` |

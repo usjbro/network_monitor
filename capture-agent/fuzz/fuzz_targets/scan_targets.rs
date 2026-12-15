@@ -54,10 +54,10 @@ fuzz_target!(|data: &[u8]| {
     let Ok(job) = authorize(&policy, &req, &HashResolver) else {
         return;
     };
-    assert!(job.count <= policy.max_addresses_per_job());
-    for ip in job.targets.iter().take(4096) {
+    assert!(job.count() <= policy.max_addresses_per_job());
+    for ip in job.targets().iter().take(4096) {
         assert!(
-            policy.permits(&job.scope, ip),
+            policy.permits(job.scope(), ip),
             "{ip} yielded but not permitted"
         );
     }

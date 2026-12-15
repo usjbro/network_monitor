@@ -358,13 +358,15 @@ fn set_of(specs: &[&str]) -> TargetSet {
     })
 }
 
-/// Addresses that are never scanned, whatever the policy says. The IPv6
-/// blocks that embed an IPv4 address (IPv4-compatible `::/96`, which also
-/// holds `::` and `::1`; IPv4-mapped `::ffff:0:0/96`; NAT64 `64:ff9b::/96`;
-/// IPv4-translated `::ffff:0:0:0/96`; 6to4 `2002::/16`) are here so an IPv6 range can never reach an IPv4 address in disguise.
-/// Cloud instance metadata (169.254.169.254, fd00:ec2::254) is never a
-/// target.
-pub const NEVER_TARGETS: [&str; 12] = [
+/// Addresses that are never scanned, whatever the policy says. The
+/// well-known IPv6 blocks that embed an IPv4 address are here:
+/// IPv4-compatible `::/96` (which also holds `::` and `::1`), IPv4-mapped
+/// `::ffff:0:0/96`, IPv4-translated `::ffff:0:0:0/96`, NAT64 `64:ff9b::/96`
+/// and its local-use `64:ff9b:1::/48`, 6to4 `2002::/16` and Teredo
+/// `2001::/32`. A site's own NAT64 prefix (RFC 6052) can sit anywhere and
+/// can't be recognized here; the policy must exclude it. Cloud instance
+/// metadata (169.254.169.254, fd00:ec2::254) is never a target.
+pub const NEVER_TARGETS: [&str; 14] = [
     "0.0.0.0/8",
     "127.0.0.0/8",
     "224.0.0.0/4",
@@ -373,8 +375,10 @@ pub const NEVER_TARGETS: [&str; 12] = [
     "::/96",
     "::ffff:0:0/96",
     "64:ff9b::/96",
+    "64:ff9b:1::/48",
     "::ffff:0:0:0/96",
     "2002::/16",
+    "2001::/32",
     "ff00::/8",
     "fd00:ec2::254",
 ];
@@ -553,8 +557,10 @@ mod tests {
             "::ffff:0:0/96",
             "::/96",
             "64:ff9b::/96",
+            "64:ff9b:1::/48",
             "::ffff:0:0:0/96",
             "2002::/16",
+            "2001::/32",
         ] {
             assert!(wide.intersect(&set(&[embedded])).is_empty(), "{embedded}");
         }

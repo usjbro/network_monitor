@@ -161,7 +161,7 @@ Writing a live capture to disk, or replaying one, is the point at which this too
 Active scanning (epic KAN-400, not built yet) will be authorized by a policy file that the agent enforces, not by the relay or the browser. It's the first policy file Standing Rule 8 asks for.
 - **The file:** it gets the same checks as `AGENT_TOKEN_FILE`: its directory is owned by the agent's user with mode 0700, and the file is 0600 or 0400 and not a symlink.
 - **Limits in code:** the policy can't exceed them; a value over a limit is refused, not reduced.
-- **Addresses never scanned:** loopback, multicast, cloud metadata, and the IPv6 forms that embed an IPv4 address.
+- **Addresses never scanned:** loopback, multicast, cloud metadata, and the well-known IPv6 blocks that embed an IPv4 address (a site's own NAT64 prefix has to be excluded by the policy).
 - **Public addresses:** refused unless `allow_public` is set and an include names them.
 - **Not wired in yet:** the code is a library; KAN-402 loads it behind `ACTIVE_SCAN=1`.
 
