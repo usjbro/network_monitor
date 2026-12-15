@@ -93,7 +93,8 @@ impl CancelToken {
 }
 
 /// Where a running kind sends its samples: appended to the session in the
-/// store and published as `RunnerEvent::Sample`.
+/// store and published as `RunnerEvent::Sample`. Once the session has ended
+/// a push is ignored, so a kind's leftover task can't change the record.
 #[derive(Clone)]
 pub struct SampleSink {
     id: SessionId,
@@ -103,13 +104,11 @@ pub struct SampleSink {
 
 impl SampleSink {
     pub fn push(&self, value: serde_json::Value) {
-        let now = epoch_ms();
-        let mut sample = None;
-        self.store.lock().unwrap().update(&self.id, now, |s| {
-            if let Some(seq) = s.push_sample(value, now) {
-                sample = s.samples.get(seq as usize).cloned();
-            }
-        });
+        let sample = self
+            .store
+            .lock()
+            .unwrap()
+            .push_sample(&self.id, value, epoch_ms());
         if let Some(sample) = sample {
             let _ = self.events.send(RunnerEvent::Sample {
                 id: self.id.clone(),
@@ -169,8 +168,8 @@ impl Runner {
     }
 
     /// Starts a measurement and always returns its ID: a refusal (bad
-    /// target, `validate` failure, full queue) is recorded as a `failed`
-    /// session so it is visible, not silent.
+    /// target, bad deadline, `validate` failure, full queue) is recorded as
+    /// a `failed` session so it is visible, not silent.
     pub fn start<K: Measurement>(
         &self,
         kind: K,
@@ -197,39 +196,41 @@ impl Runner {
             .client_refs
             .insert(id.clone(), client_ref);
 
-        let checked = validate_target(target_raw).and_then(|target| {
-            session.target_resolved = Some(target);
-            session.address_family = Some(if target.is_ipv4() {
-                AddressFamily::Ipv4
-            } else {
-                AddressFamily::Ipv6
-            });
-            kind.validate(target, &params).map(|eff| (target, eff))
+        let checked = match deadline {
+            Some(d) if d.is_zero() => Err(Failure::new(
+                FailureReason::InvalidConfig,
+                "deadline must be above zero",
+            )),
+            _ => validate_target(target_raw).and_then(|target| {
+                session.target_resolved = Some(target);
+                session.address_family = Some(if target.is_ipv4() {
+                    AddressFamily::Ipv4
+                } else {
+                    AddressFamily::Ipv6
+                });
+                kind.validate(target, &params).map(|eff| (target, eff))
+            }),
+        };
+        let checked = checked.map(|(target, eff)| {
+            session.params_effective = Some(eff.clone());
+            (target, eff)
         });
+        // Every session is stored and announced as queued first, so a
+        // refusal reads queued -> failed like any other session.
+        self.inner.store.lock().unwrap().insert(session, now);
+        self.emit_state(&id, K::KIND, State::Queued, None);
         let (target, effective) = match checked {
             Ok(ok) => ok,
-            Err(failure) => return self.refuse(session, failure, now),
+            Err(failure) => {
+                self.finish(&id, State::Failed, Some(failure), None);
+                return id;
+            }
         };
-        session.params_effective = Some(effective.clone());
         let deadline = deadline.unwrap_or(K::MAX_DEADLINE).min(K::MAX_DEADLINE);
 
+        // Check and reserve capacity in one critical section, so concurrent
+        // starts can't overfill the queue.
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        {
-            let mut sched = self.inner.sched.lock().unwrap();
-            if sched.running >= MAX_RUNNING && sched.queue.len() >= MAX_QUEUED {
-                drop(sched);
-                return self.refuse(
-                    session,
-                    Failure::new(FailureReason::LocalError, "queue full"),
-                    now,
-                );
-            }
-            sched.cancels.insert(id.clone(), cancel_tx);
-        }
-        self.inner.store.lock().unwrap().insert(session, now);
-        // No lock is held here: emit_state takes the scheduler lock itself.
-        self.emit_state(&id, K::KIND, State::Queued, None);
-
         let me = self.clone();
         let launch_id = id.clone();
         let launch: Launch = Box::new(move || {
@@ -245,23 +246,27 @@ impl Runner {
         let mut sched = self.inner.sched.lock().unwrap();
         if sched.running < MAX_RUNNING {
             sched.running += 1;
+            sched.cancels.insert(id.clone(), cancel_tx);
             drop(sched);
             launch();
-        } else {
+        } else if sched.queue.len() < MAX_QUEUED {
+            sched.cancels.insert(id.clone(), cancel_tx);
             sched.queue.push_back((id.clone(), launch));
+        } else {
+            drop(sched);
+            self.finish(
+                &id,
+                State::Failed,
+                Some(Failure::new(FailureReason::LocalError, "queue full")),
+                None,
+            );
         }
         id
     }
 
-    /// Cancels a queued or running session. A finished one is left alone.
+    /// Cancels a queued or running session. A finished one is left alone and
+    /// reported as it is, even if it finished while this call ran.
     pub fn cancel(&self, id: &SessionId) -> CancelOutcome {
-        let state = match self.inner.store.lock().unwrap().get(id) {
-            None => return CancelOutcome::NotFound,
-            Some(s) => s.state,
-        };
-        if state.is_terminal() {
-            return CancelOutcome::AlreadyFinished(state);
-        }
         let mut sched = self.inner.sched.lock().unwrap();
         if let Some(pos) = sched.queue.iter().position(|(q, _)| q == id) {
             sched.queue.remove(pos);
@@ -272,17 +277,13 @@ impl Runner {
         }
         if let Some(tx) = sched.cancels.get(id) {
             let _ = tx.send(true);
+            return CancelOutcome::Cancelled;
         }
-        CancelOutcome::Cancelled
-    }
-
-    fn refuse(&self, session: Session, failure: Failure, now: u64) -> SessionId {
-        let id = session.id.clone();
-        let kind = session.kind;
-        self.inner.store.lock().unwrap().insert(session, now);
-        self.emit_state(&id, kind, State::Queued, None);
-        self.finish(&id, State::Failed, Some(failure), None);
-        id
+        drop(sched);
+        match self.inner.store.lock().unwrap().get(id) {
+            Some(s) => CancelOutcome::AlreadyFinished(s.state),
+            None => CancelOutcome::NotFound,
+        }
     }
 
     fn launch<K: Measurement>(
@@ -309,11 +310,20 @@ impl Runner {
                 events: me.inner.events.clone(),
             };
             let mut watcher = cancel.clone();
+            // The probe runs in its own task so a panic in it is caught as a
+            // JoinError (and the slot still frees), and so an ended session's
+            // probe is aborted rather than left running.
+            let mut probe = tokio::spawn(kind.run(target, effective, sink, cancel));
             let until = Instant::now() + deadline;
             let outcome = tokio::select! {
-                r = kind.run(target, effective, sink, cancel) => match r {
-                    Ok(summary) => (State::Completed, None, Some(summary)),
-                    Err(f) => (State::Failed, Some(f), None),
+                r = &mut probe => match r {
+                    Ok(Ok(summary)) => (State::Completed, None, Some(summary)),
+                    Ok(Err(f)) => (State::Failed, Some(f), None),
+                    Err(e) => (
+                        State::Failed,
+                        Some(Failure::new(FailureReason::LocalError, format!("probe task ended abnormally: {e}"))),
+                        None,
+                    ),
                 },
                 _ = tokio::time::sleep_until(until) => {
                     let has_samples = me.inner.store.lock().unwrap().get(&id).is_some_and(|s| !s.samples.is_empty());
@@ -321,6 +331,7 @@ impl Runner {
                 }
                 _ = watcher.cancelled() => (State::Cancelled, None, None),
             };
+            probe.abort();
             me.finish(&id, outcome.0, outcome.1, outcome.2);
             me.next();
         });
@@ -337,6 +348,9 @@ impl Runner {
         }
     }
 
+    /// Moves a session to a terminal state. Only if the move is allowed are
+    /// the summary stored and the events sent, so a late or second finish
+    /// changes nothing.
     fn finish(
         &self,
         id: &SessionId,
@@ -345,12 +359,16 @@ impl Runner {
         summary: Option<serde_json::Value>,
     ) {
         let now = epoch_ms();
-        let mut kind = "";
+        let mut applied = None;
         self.inner.store.lock().unwrap().update(id, now, |s| {
-            kind = s.kind;
-            s.summary = summary.clone();
-            let _ = s.transition(state, failure.clone(), now);
+            if s.transition(state, failure.clone(), now).is_ok() {
+                s.summary = summary.clone();
+                applied = Some(s.kind);
+            }
         });
+        let Some(kind) = applied else {
+            return;
+        };
         if let Some(summary) = summary {
             let _ = self.inner.events.send(RunnerEvent::Summary {
                 id: id.clone(),
@@ -701,11 +719,181 @@ mod tests {
         assert_eq!(s.deadline_at_ms.unwrap() - s.started_at_ms.unwrap(), 45_000);
     }
 
+    #[derive(Clone)]
+    struct Panics;
+
+    impl Measurement for Panics {
+        const KIND: &'static str = "panics";
+        const VERSION: u16 = 1;
+        const MAX_DEADLINE: Duration = Duration::from_secs(45);
+        fn validate(
+            &self,
+            _t: IpAddr,
+            p: &serde_json::Value,
+        ) -> Result<serde_json::Value, Failure> {
+            Ok(p.clone())
+        }
+        fn run(
+            &self,
+            _t: IpAddr,
+            _e: serde_json::Value,
+            _s: SampleSink,
+            _c: CancelToken,
+        ) -> impl Future<Output = Result<serde_json::Value, Failure>> + Send + 'static {
+            async { panic!("probe bug") }
+        }
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn deadlines_use_monotonic_time() {
-        // Paused tokio time moves only by advance(); the wall clock is not
-        // consulted for the deadline, so a session ends exactly when tokio
-        // time reaches it, whatever SystemTime does meanwhile.
+    async fn a_panicking_probe_fails_and_frees_its_slot() {
+        let (r, mut rx) = runner();
+        let ids: Vec<_> = (0..MAX_RUNNING)
+            .map(|_| r.start(Panics, "127.0.0.1", serde_json::json!({}), None, None, None))
+            .collect();
+        for id in &ids {
+            assert_eq!(terminal(&mut rx, id).await.0, State::Failed);
+            let f = session(&r, id).failure.unwrap();
+            assert_eq!(f.reason, FailureReason::LocalError);
+        }
+        let next = r.start(
+            Fake::new(vec![], false),
+            "127.0.0.1",
+            serde_json::json!({}),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(terminal(&mut rx, &next).await.0, State::Completed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_starts_never_exceed_the_queue_cap() {
+        let (r, _rx) = runner();
+        let mut handles = Vec::new();
+        for _ in 0..64 {
+            let r = r.clone();
+            handles.push(tokio::spawn(async move {
+                r.start(
+                    Fake::new(vec![], true),
+                    "127.0.0.1",
+                    serde_json::json!({}),
+                    None,
+                    None,
+                    None,
+                )
+            }));
+        }
+        let mut ids = Vec::new();
+        for h in handles {
+            ids.push(h.await.unwrap());
+        }
+        sleep(Duration::from_millis(10)).await;
+        let states: Vec<_> = ids.iter().map(|id| session(&r, id).state).collect();
+        assert_eq!(
+            states.iter().filter(|s| **s == State::Running).count(),
+            MAX_RUNNING
+        );
+        assert_eq!(
+            states.iter().filter(|s| **s == State::Queued).count(),
+            MAX_QUEUED
+        );
+        assert_eq!(
+            states.iter().filter(|s| **s == State::Failed).count(),
+            64 - MAX_RUNNING - MAX_QUEUED
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_samples_after_the_end() {
+        let (r, mut rx) = runner();
+        let id = r.start(
+            Fake::new(vec![], true),
+            "127.0.0.1",
+            serde_json::json!({}),
+            Some(Duration::from_secs(1)),
+            None,
+            None,
+        );
+        sleep(Duration::from_millis(10)).await;
+        let sink = SampleSink {
+            id: id.clone(),
+            store: r.store().clone(),
+            events: r.inner.events.clone(),
+        };
+        terminal(&mut rx, &id).await;
+        sink.push(serde_json::json!("late"));
+        assert!(session(&r, &id).samples.is_empty());
+        assert!(matches!(
+            rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancel_of_a_finished_session_never_reports_cancelled() {
+        let (r, mut rx) = runner();
+        let id = r.start(
+            Fake::new(vec![], false),
+            "127.0.0.1",
+            serde_json::json!({}),
+            None,
+            None,
+            None,
+        );
+        terminal(&mut rx, &id).await;
+        // The scheduler has already forgotten it; the store says completed.
+        assert_eq!(
+            r.cancel(&id),
+            CancelOutcome::AlreadyFinished(State::Completed)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn finish_on_a_terminal_session_changes_nothing() {
+        let (r, mut rx) = runner();
+        let id = r.start(
+            Fake::new(vec![], false),
+            "127.0.0.1",
+            serde_json::json!({}),
+            None,
+            None,
+            None,
+        );
+        terminal(&mut rx, &id).await;
+        r.finish(&id, State::Cancelled, None, None);
+        let s = session(&r, &id);
+        assert_eq!(s.state, State::Completed);
+        assert_eq!(s.summary, Some(serde_json::json!({ "done": true })));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn zero_deadline_is_invalid() {
+        let (r, _rx) = runner();
+        let id = r.start(
+            Fake::new(vec![], false),
+            "127.0.0.1",
+            serde_json::json!({}),
+            Some(Duration::ZERO),
+            None,
+            None,
+        );
+        let s = session(&r, &id);
+        assert_eq!(
+            (s.state, s.failure.unwrap().reason),
+            (State::Failed, FailureReason::InvalidConfig)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deadline_follows_tokio_time() {
+        // The deadline follows tokio's monotonic clock: it ends when tokio
+        // time reaches it, not before. This can't prove the wall clock is
+        // ignored (paused time never moves SystemTime); `launch` computing
+        // the deadline only from `tokio::time::Instant` is what does.
         let (r, mut rx) = runner();
         let id = r.start(
             Fake::new(vec![], true),

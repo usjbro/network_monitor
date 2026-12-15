@@ -6,7 +6,7 @@
 
 use serde::Serialize;
 
-use super::session::{Session, SessionId};
+use super::session::{Sample, Session, SessionId};
 
 pub const DEFAULT_MAX_SESSIONS: usize = 1_000;
 pub const DEFAULT_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -88,6 +88,31 @@ impl Store {
         entry.size = size;
         self.evict(now_ms);
         true
+    }
+
+    /// Appends a sample to a running or queued session, growing its size
+    /// estimate by the sample alone rather than re-serializing the session.
+    /// Returns the stored sample, or `None` for an unknown or ended session
+    /// or one at its sample cap.
+    pub fn push_sample(
+        &mut self,
+        id: &SessionId,
+        value: serde_json::Value,
+        now_ms: u64,
+    ) -> Option<Sample> {
+        let entry = self.entries.iter_mut().find(|e| &e.session.id == id)?;
+        if entry.session.state.is_terminal() {
+            return None;
+        }
+        let seq = entry.session.push_sample(value, now_ms)?;
+        let sample = entry.session.samples.get(seq as usize).cloned()?;
+        // The sample's JSON plus a separating comma.
+        let grown = serde_json::to_vec(&sample)
+            .map(|v| v.len() + 1)
+            .unwrap_or(0);
+        entry.size += grown;
+        self.est_bytes += grown;
+        Some(sample)
     }
 
     /// Newest first, queued at or after `since_ms`, at most `MAX_LIST`.
