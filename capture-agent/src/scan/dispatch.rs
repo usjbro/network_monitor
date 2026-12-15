@@ -36,6 +36,10 @@ pub const METHODS: [&str; 4] = ["discovery", "liveness", "tcp_connect", "udp"];
 pub const RUNNABLE: [&str; 0] = [];
 pub const MAX_CLIENT_REF_BYTES: usize = 64;
 pub const MAX_SUBJECT_BYTES: usize = 512;
+/// Each text field of a `job_refused` record (scope, port set, profile,
+/// ticket and each kept target) is cut to this many bytes: a refused
+/// request's fields haven't been checked against anything.
+pub const MAX_AUDIT_FIELD_BYTES: usize = 255;
 const VIAS: [&str; 3] = ["session", "relay-token", "proxy"];
 
 fn error(
@@ -355,13 +359,18 @@ impl Scanner {
             Err(r) => {
                 // Bounded, and below the soft limit, so a flood of refusals
                 // can't leave a real job without room for its records.
+                let field = |text: &str| truncate(text, MAX_AUDIT_FIELD_BYTES);
                 let refused = AuditRecord {
                     record: RecordKind::JobRefused,
+                    scope: Some(field(&req.scope)),
+                    port_set: Some(field(&req.port_set)),
+                    profile: req.profile.as_deref().map(field),
+                    ticket: req.ticket.as_deref().map(field),
                     requested: Some(
                         req.targets
                             .iter()
                             .take(MAX_REFUSED_TARGETS)
-                            .cloned()
+                            .map(|t| field(t))
                             .collect(),
                     ),
                     requested_count: (req.targets.len() > MAX_REFUSED_TARGETS)
@@ -400,7 +409,8 @@ impl Scanner {
             ..base
         };
         let start_len = serde_json::to_vec(&start_record).map_or(0, |v| v.len() as u64);
-        if let Err(e) = audit.append_reserving(&start_record, start_len + END_RECORD_SLACK) {
+        let reserve = start_len + END_RECORD_SLACK;
+        if let Err(e) = audit.append_reserving(&start_record, reserve) {
             return Some(audit_unavailable(REQUEST, e.to_string(), client_ref));
         }
         let json = ScanJobJson {
@@ -416,11 +426,14 @@ impl Scanner {
             client_ref,
             failure: None,
         };
-        self.broadcast(&json);
+        // Registered before anyone hears of it, so a cancel that follows the
+        // broadcast at once finds the job.
         self.lock_jobs().insert(Job {
-            json,
+            json: json.clone(),
             audit: start_record,
+            reserve,
         });
+        self.broadcast(&json);
         if !RUNNABLE.contains(&fields.method.as_str()) {
             self.end(
                 &id,
@@ -439,7 +452,7 @@ impl Scanner {
     /// its `job_end` line. A failed write breaks the log: later starts are
     /// refused until restart.
     fn end(&self, id: &str, state: State, failure: Option<ScanFailureJson>, now_ms: u64) {
-        let (json, record) = {
+        let (json, record, reserve) = {
             let mut jobs = self.lock_jobs();
             let Some(job) = jobs.get_mut(id) else {
                 return;
@@ -459,11 +472,11 @@ impl Scanner {
                 }),
                 ..job.audit.clone()
             };
-            (job.json.clone(), record)
+            (job.json.clone(), record, job.reserve)
         };
         self.broadcast(&json);
         if let Ok(audit) = &self.audit {
-            if let Err(e) = audit.append(&record) {
+            if let Err(e) = audit.append_releasing(&record, reserve) {
                 eprintln!("capture-agent: scan audit job_end not written for {id}: {e}");
                 audit.mark_broken();
             }
@@ -563,14 +576,15 @@ impl Scanner {
             client_ref: None,
             failure: None,
         };
-        self.broadcast(&json);
         self.lock_jobs().insert(Job {
-            json,
+            json: json.clone(),
             audit: AuditRecord {
                 job_id: Some(id.clone()),
                 ..AuditRecord::default()
             },
+            reserve: 0,
         });
+        self.broadcast(&json);
         id
     }
 }
@@ -1065,8 +1079,8 @@ mod tests {
 
     /// Bytes of the one `job_start` line a start writes, measured on an
     /// uncapped log.
-    fn start_line_len() -> u64 {
-        let h = harness("measure");
+    fn start_line_len(name: &str) -> u64 {
+        let h = harness(&format!("measure-{name}"));
         h.once(start("discovery", &["192.168.1.7"]));
         let text =
             fs::read_to_string(h.dir.audit_dir().join(crate::scan::audit::AUDIT_FILE)).unwrap();
@@ -1075,13 +1089,54 @@ mod tests {
 
     #[test]
     fn a_start_without_room_for_its_end_is_refused() {
-        let mut h = harness_with("no-room", true, Some(start_line_len() + 10));
+        let mut h = harness_with("no-room", true, Some(start_line_len("no-room") + 10));
         assert_eq!(
             reason(&h.once(start("discovery", &["192.168.1.7"]))),
             "audit_unavailable"
         );
         assert!(h.broadcasts().is_empty());
         assert!(h.dir.audit_lines().is_empty());
+    }
+
+    #[test]
+    fn an_end_record_redeems_its_start_reservation() {
+        let start = start_line_len("redeem");
+        let cap = start + start + crate::scan::audit::END_RECORD_SLACK;
+        let h = harness_with("redeem", true, Some(cap));
+        assert_eq!(h.once(self::start("discovery", &["192.168.1.7"])), None);
+        let lines = h.dir.audit_lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1]["record"], "job_end");
+        assert!(!h.scanner.audit_for_test().is_broken());
+    }
+
+    #[test]
+    fn refused_record_truncates_each_text_field() {
+        let h = harness("refused-fields");
+        let huge = "x".repeat(100_000);
+        let message = ControlMessage::StartScan(Box::new(StartScanJson {
+            method: "discovery".into(),
+            scope: huge.clone(),
+            targets: vec![huge.clone()],
+            port_set: huge.clone(),
+            profile: Some(huge.clone()),
+            ticket: Some(huge.clone()),
+            client_ref: None,
+            requested_by: requester(),
+        }));
+        assert_eq!(reason(&h.once(message)), "rejected");
+        let line = &h.dir.audit_lines()[0];
+        for key in ["scope", "portSet", "profile", "ticket"] {
+            let value = line[key].as_str().unwrap_or_default();
+            assert!(
+                value.len() <= MAX_AUDIT_FIELD_BYTES,
+                "{key}: {}",
+                value.len()
+            );
+        }
+        assert!(line["requested"][0].as_str().unwrap().len() <= MAX_AUDIT_FIELD_BYTES);
+        let text = serde_json::to_string(line).unwrap();
+        assert!(text.len() < 8 * 1024, "record is {} bytes", text.len());
     }
 
     #[test]

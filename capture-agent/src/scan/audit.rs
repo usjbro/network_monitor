@@ -121,8 +121,23 @@ pub fn default_dir() -> Result<PathBuf, Rejection> {
     Ok(PathBuf::from(home).join(".network-monitor/scan"))
 }
 
+/// The open file plus what the room check needs, under one lock so the
+/// check and the write can't interleave with another record's.
+struct LogState {
+    file: File,
+    /// Bytes promised to the `job_end` records of jobs whose `job_start`
+    /// was written: no other record may use them.
+    reserved: u64,
+    /// When a full log was last pruned (a record's `at`), so a full log
+    /// isn't reread on every refused record.
+    last_prune_at: Option<u64>,
+}
+
+/// A full log is pruned again only this long after the last attempt.
+const PRUNE_INTERVAL_MS: u64 = 60_000;
+
 pub struct AuditLog {
-    file: Mutex<File>,
+    state: Mutex<LogState>,
     /// The checked directory, for pruning when the log fills; `None` for a
     /// log built from a bare file (tests).
     dir: Option<PathBuf>,
@@ -167,7 +182,11 @@ impl AuditLog {
 
     pub(crate) fn from_file(file: File, cap: u64) -> AuditLog {
         AuditLog {
-            file: Mutex::new(file),
+            state: Mutex::new(LogState {
+                file,
+                reserved: 0,
+                last_prune_at: None,
+            }),
             dir: None,
             retention_days: 0,
             cap,
@@ -180,20 +199,26 @@ impl AuditLog {
     /// A job record (`job_end`, or a `job_start` through
     /// [`AuditLog::append_reserving`]): may use the whole cap.
     pub fn append(&self, record: &AuditRecord) -> Result<(), Rejection> {
-        self.append_within(record, self.cap, 0)
+        self.append_within(record, self.cap, 0, 0)
     }
 
-    /// As [`AuditLog::append`], but also leaves `reserve` bytes free, so the
-    /// `job_end` a `job_start` promises always has room.
+    /// A `job_start`: also promises `reserve` bytes to its `job_end`, which
+    /// no later record may use until [`AuditLog::append_releasing`] writes it.
     pub fn append_reserving(&self, record: &AuditRecord, reserve: u64) -> Result<(), Rejection> {
-        self.append_within(record, self.cap, reserve)
+        self.append_within(record, self.cap, reserve, 0)
+    }
+
+    /// A `job_end`: may use the `reserve` bytes its `job_start` promised,
+    /// and gives back that promise whether or not the write succeeds.
+    pub fn append_releasing(&self, record: &AuditRecord, reserve: u64) -> Result<(), Rejection> {
+        self.append_within(record, self.cap, 0, reserve)
     }
 
     /// A record nobody's job depends on (`job_refused`, `policy_reload`):
     /// refused past three quarters of the cap, so a flood of them can never
     /// leave job records without room.
     pub fn append_soft(&self, record: &AuditRecord) -> Result<(), Rejection> {
-        self.append_within(record, self.cap / 4 * 3, 0)
+        self.append_within(record, self.cap / 4 * 3, 0, 0)
     }
 
     /// Makes every write after the next `n` fail, as a full disk would.
@@ -202,17 +227,22 @@ impl AuditLog {
         *self.fail_after.lock().unwrap() = Some(n);
     }
 
-    /// Writes `record` as one line if the log stays within `limit` with
-    /// `reserve` bytes to spare. When it wouldn't, lines older than the
-    /// retention are pruned first (a long-running agent would otherwise
-    /// only prune at startup), then it is refused with `audit.full`. A
-    /// failed write returns `audit.write` and marks the log broken.
+    /// Writes `record` as one line if the log, plus every outstanding
+    /// reservation (less the `release` this record redeems) and the new
+    /// `reserve`, stays within `limit`. When it wouldn't, lines older than
+    /// the retention are pruned first, at most once a minute (a
+    /// long-running agent would otherwise only prune at startup); then it
+    /// is refused with `audit.full`. A failed write returns `audit.write`
+    /// and marks the log broken.
     fn append_within(
         &self,
         record: &AuditRecord,
         limit: u64,
         reserve: u64,
+        release: u64,
     ) -> Result<(), Rejection> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.reserved = state.reserved.saturating_sub(release);
         if self.is_broken() {
             return Err(Rejection::new(
                 "audit.write",
@@ -222,18 +252,21 @@ impl AuditLog {
         let mut line =
             serde_json::to_vec(record).map_err(|e| Rejection::new("audit.write", e.to_string()))?;
         line.push(b'\n');
-        let needed = line.len() as u64 + reserve;
-        let mut file = self.file.lock().unwrap_or_else(|e| e.into_inner());
-        let mut size = match file.metadata() {
+        let needed = line.len() as u64 + reserve + state.reserved;
+        let mut size = match state.file.metadata() {
             Ok(meta) => meta.len(),
             Err(e) => return Err(self.fail(&e)),
         };
-        if size + needed > limit {
+        let due = state
+            .last_prune_at
+            .is_none_or(|last| record.at.saturating_sub(last) >= PRUNE_INTERVAL_MS);
+        if size + needed > limit && due {
             if let Some(dir) = &self.dir {
+                state.last_prune_at = Some(record.at);
                 let path = dir.join(AUDIT_FILE);
                 if prune(dir, &path, cutoff(record.at, self.retention_days))? {
-                    *file = open_append(&path)?;
-                    size = file.metadata().map_err(|e| self.fail(&e))?.len();
+                    state.file = open_append(&path)?;
+                    size = state.file.metadata().map_err(|e| self.fail(&e))?.len();
                 }
             }
         }
@@ -253,7 +286,9 @@ impl AuditLog {
                 *n -= 1;
             }
         }
-        file.write_all(&line).map_err(|e| self.fail(&e))
+        state.file.write_all(&line).map_err(|e| self.fail(&e))?;
+        state.reserved += reserve;
+        Ok(())
     }
 
     pub fn is_broken(&self) -> bool {
@@ -585,7 +620,7 @@ mod tests {
             "audit.full"
         );
         log.append_reserving(&record(NOW), len).unwrap();
-        log.append(&record(NOW)).unwrap();
+        log.append_releasing(&record(NOW), len).unwrap();
         assert_eq!(lines(&dir.audit_dir()).len(), 2);
     }
 
@@ -619,6 +654,57 @@ mod tests {
         log.append(&record(NOW)).unwrap();
         assert_eq!(log.append(&record(NOW)).unwrap_err().rule, "audit.full");
         assert!(!log.is_broken());
+    }
+
+    #[test]
+    fn outstanding_reservations_count_against_later_starts() {
+        let dir = Dir::new("reserved");
+        let len = line_len(NOW);
+        // Room for two starts and one end, not two of each.
+        let log = AuditLog::open_with_cap(&dir.audit_dir(), 3, NOW, len * 3).unwrap();
+        log.append_reserving(&record(NOW), len).unwrap();
+        assert_eq!(
+            log.append_reserving(&record(NOW), len).unwrap_err().rule,
+            "audit.full",
+            "the first start's end still needs its room"
+        );
+        log.append_releasing(&record(NOW), len).unwrap();
+        log.append(&record(NOW)).unwrap();
+        assert_eq!(lines(&dir.audit_dir()).len(), 3);
+    }
+
+    #[test]
+    fn an_end_record_can_use_its_own_reservation() {
+        let dir = Dir::new("own-reserve");
+        let len = line_len(NOW);
+        let log = AuditLog::open_with_cap(&dir.audit_dir(), 3, NOW, len * 2).unwrap();
+        log.append_reserving(&record(NOW), len).unwrap();
+        assert_eq!(log.append(&record(NOW)).unwrap_err().rule, "audit.full");
+        log.append_releasing(&record(NOW), len).unwrap();
+    }
+
+    #[test]
+    fn a_full_log_prunes_at_most_once_a_minute() {
+        let dir = Dir::new("prune-gate");
+        let t0 = NOW - 10 * DAY_MS;
+        let len = line_len(t0);
+        let log = AuditLog::open_with_cap(&dir.audit_dir(), 3, t0, len * 2).unwrap();
+        log.append(&record(t0)).unwrap();
+        log.append(&record(t0)).unwrap();
+        let expiry = t0 + 3 * DAY_MS;
+        // Nothing has expired yet: the prune finds nothing.
+        assert_eq!(
+            log.append(&record(expiry - 10_000)).unwrap_err().rule,
+            "audit.full"
+        );
+        // Expired now, but within a minute of the last prune: not retried.
+        assert_eq!(
+            log.append(&record(expiry + 20_000)).unwrap_err().rule,
+            "audit.full"
+        );
+        // A minute on, it prunes and the record fits.
+        log.append(&record(expiry + 80_000)).unwrap();
+        assert_eq!(lines(&dir.audit_dir()).len(), 1);
     }
 
     #[test]

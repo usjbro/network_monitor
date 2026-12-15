@@ -180,6 +180,7 @@ class FakeAgentClient extends EventEmitter implements StreamAgentClient {
   connected = true;
   cached: unknown = undefined;
   captureConfig: unknown = undefined;
+  scanPolicyStatus: unknown = undefined;
   isConnected(): boolean {
     return this.connected;
   }
@@ -188,6 +189,9 @@ class FakeAgentClient extends EventEmitter implements StreamAgentClient {
   }
   latestCaptureConfig(): unknown {
     return this.captureConfig;
+  }
+  latestScanPolicyStatus(): unknown {
+    return this.scanPolicyStatus;
   }
 }
 
@@ -245,12 +249,23 @@ describe('relay replays the cached io_series_status to a new subscriber', () => 
     }
   });
 
+  it('sends the cached scan_policy_status (KAN-402) after capture_config', async () => {
+    const scanStatus = { type: 'scan_policy_status', state: 'unavailable', reason: { rule: 'policy.file', detail: 'not found' } };
+    const agent = new FakeAgentClient();
+    agent.captureConfig = configExample;
+    agent.scanPolicyStatus = scanStatus;
+    const reader = subscribe(agent);
+    expect(await readEvents(reader, 3)).toEqual([{ type: 'connection_status', connected: true }, configExample, scanStatus]);
+    await reader.cancel();
+  });
+
   it('sends nothing extra when there is no cached status or the agent is disconnected', async () => {
     for (const [connected, cached] of [[true, undefined], [false, statusExample]] as const) {
       const agent = new FakeAgentClient();
       agent.connected = connected;
       agent.cached = cached;
       agent.captureConfig = cached && configExample;
+      agent.scanPolicyStatus = cached && { type: 'scan_policy_status', state: 'available' };
       const reader = subscribe(agent);
       expect((await readEvents(reader, 1))[0]).toEqual({ type: 'connection_status', connected });
       agent.emit('event', { type: 'finding', id: 'f1' });

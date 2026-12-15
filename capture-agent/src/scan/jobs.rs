@@ -14,6 +14,8 @@ pub const MAX_JOBS: usize = 256;
 pub struct Job {
     pub json: ScanJobJson,
     pub audit: AuditRecord,
+    /// Audit bytes reserved for this job's `job_end`.
+    pub reserve: u64,
 }
 
 #[derive(Default)]

@@ -197,7 +197,10 @@ function validateScanControl(body: Record<string, unknown>, requestedBy: ScanReq
         message.ticket = ticket;
       }
       if (clientRef !== undefined) {
+        // May be empty (an opaque value, as for measurements); never a
+        // control character, since every tab receives it in scan_job.
         if (typeof clientRef !== 'string' || utf8Length(clientRef) > MAX_SCAN_CLIENT_REF_BYTES) return null;
+        if (CONTROL_CHAR.test(clientRef)) return null;
         message.clientRef = clientRef;
       }
       return message;

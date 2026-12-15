@@ -126,6 +126,12 @@ describe('scan controls through /api/control', () => {
     );
   });
 
+  it('an empty clientRef is still a valid opaque value', async () => {
+    const res = await POST(request({ ...START, clientRef: '' }, session));
+    expect(res.status).toBe(200);
+    expect(agent.sendControl.mock.calls[0][0].clientRef).toBe('');
+  });
+
   it('cancel_scan and reload_scan_policy are forwarded rebuilt', async () => {
     await POST(request({ type: 'cancel_scan', id: 'sj-1765700000000-0', extra: 1 }, session));
     await POST(request({ type: 'reload_scan_policy', extra: 1 }, session));
@@ -148,6 +154,7 @@ describe('scan controls through /api/control', () => {
     ['a ticket over 128 bytes', { ...START, ticket: 'T'.repeat(129) }],
     ['a non-ASCII ticket', { ...START, ticket: 'CHG–1' }],
     ['a clientRef over 64 bytes', { ...START, clientRef: 'x'.repeat(65) }],
+    ['a clientRef with a control character', { ...START, clientRef: 'ui\u001b[2J' }],
     ['a malformed job id', { type: 'cancel_scan', id: 'ms-1-0' }],
   ])('refuses %s with 400 and forwards nothing', async (_label, body) => {
     const res = await POST(request(body, session));

@@ -51,6 +51,8 @@ export interface StreamAgentClient {
   latestCaptureConfig?(): unknown;
   // KAN-314: the latest delivery_status on the current agent connection.
   latestDeliveryStatus?(): unknown;
+  // KAN-402: the latest scan_policy_status on the current agent connection.
+  latestScanPolicyStatus?(): unknown;
 }
 
 export interface StreamEnrichmentClient {
@@ -307,8 +309,9 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
       // any live event, so a tab opened on an already-connected relay still
       // learns it (AgentClient keeps one message, cleared on disconnect).
       // KAN-314: and the cached capture_config, which no tick carries.
+      // KAN-402: and the cached scan_policy_status (sent on connect only).
       const connected = client.isConnected();
-      for (const cached of [client.latestIoSeriesStatus?.(), client.latestCaptureConfig?.()]) {
+      for (const cached of [client.latestIoSeriesStatus?.(), client.latestCaptureConfig?.(), client.latestScanPolicyStatus?.()]) {
         if (connected && cached !== undefined) offer(cached);
       }
 
