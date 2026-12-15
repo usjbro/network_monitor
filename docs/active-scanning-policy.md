@@ -2,9 +2,7 @@
 
 The scan policy file says what the agent may scan, how fast and when. The agent is the enforcement point. The relay, browser and CLI can only ask for scans that fall inside the policy, and every refusal names the rule that blocked it.
 
-**Status:** library code and tests only, in `capture-agent/src/scan_policy/`. Nothing reads the file yet:
-- KAN-402 adds the `ACTIVE_SCAN=1` flag, loads the policy at start and on `reload_scan_policy`, and reports it in `scan_policy_status`.
-- Later issues in epic KAN-400 do the scanning itself.
+**Status:** the agent reads the file when it starts with `ACTIVE_SCAN=1` (KAN-402), again on each `reload_scan_policy`, and reports the result in `scan_policy_status` (`docs/wire-protocol.md` "Scan events"). Scanning is unavailable unless the agent also has `RELAY_CALLER_AUTH=1`. No probe is sent yet: the scanning itself comes in later issues of epic KAN-400, from KAN-404.
 
 Spec: `docs/superpowers/specs/2026-12-13-active-scanning-design.md` §2. A complete example is `docs/examples/scan-policy.json`, which the tests parse.
 
@@ -106,6 +104,16 @@ These are the stable names a refusal can carry.
 **When the file loads:** `policy.file`, `policy.schema`, `policy.version`, `scopes`, `scopes.include`, `scopes.exclude`, `scopes.entries`, `allow_public`, `allow_all_ports`, `max_addresses_per_job`, `ports`, `rates`, `profiles`, `fragile_hosts`, `windows`, `schedules`, `announce`, `retention_days`.
 
 **When a request is checked:** `request.scope`, `request.ticket`, `require_ticket`, `ports`, `allow_all_ports`, `profiles`, `request.target`, `request.resolve`, `scopes.include`, `allow_public`, `request.empty`, `max_addresses_per_job`.
+
+## Audit log (KAN-402)
+
+Every scan request the policy is asked about leaves a record, so an operator or security team can see who scanned what, when and under which policy.
+
+- **Where:** `~/.network-monitor/scan/audit.jsonl`, one JSON object per line. The agent creates the directory with mode 0700 if it is missing and refuses it if it is a symlink, owned by another user, or not 0700. The file is 0600, opened for append without following a symlink.
+- **Records:** `job_start` and `job_end` for every job, `job_refused` for a request the policy refused (with `rule` and `detail`), and `policy_reload` with its `outcome`. A job record holds the job id, method, scope, requested targets, effective address count, port set, profile, rates (the policy's, plus the profile's per-host rate), ticket, `requestedBy` (how the caller authenticated, and the mTLS certificate subject when it came through the front door), `source` (the scope's interface and the `announce` addresses) and `policySha256`, the hash of the policy file it ran under.
+- **Fails closed:** if the `job_start` record can't be written, the job doesn't start (`audit_unavailable`). If a `job_end` record can't be written, the job still ends, the agent logs it, and no further job starts until the agent restarts. Starts that fail validation or the rate limit write nothing, so a caller can't fill the log with refusals.
+- **Bounded:** at 16 MiB new records are refused, and so new jobs. At startup, lines older than `retention_days` (3 by default, Standing Rule 7) are pruned; a line the agent can't read is kept. Raising either limit needs an approved plan. The scan store (KAN-403) takes over retention later.
+- **No secrets:** the record never holds a token. A ticket isn't a secret.
 
 ## Tests
 

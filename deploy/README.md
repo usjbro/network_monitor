@@ -51,13 +51,17 @@ for the full design and threat model.
    would demand a certificate but accept any self-signed cert an
    attacker minted for themselves.
 
-   With the relay running with `RELAY_CALLER_AUTH=1`, checks 4-6 run too
+   With the relay running with `RELAY_CALLER_AUTH=1`, checks 4-7 run too
    (otherwise the script prints `SKIP` for them): through Caddy with a
    valid cert, a forged `X-Relay-Proxy-Auth` is replaced by Caddy's secret
    and the feed opens; straight to the relay, a forged `X-Mtls-Verified`
    gets `401`; and the relay token (`RELAY_TOKEN_FILE`, default
-   `~/.network-monitor/relay-token`) gets the feed. Set `RELAY_PORT` if
-   the relay isn't on 3000.
+   `~/.network-monitor/relay-token`) gets the feed. Check 7 (KAN-402)
+   sends a forged `X-Mtls-Subject` through Caddy and expects the relay to
+   accept the request, which it does only if Caddy replaced the header
+   with the certificate's own subject; the relay passes that subject to
+   the agent's scan audit log as who asked. Set `RELAY_PORT` if the relay
+   isn't on 3000.
 
    Both processes can be stopped afterward (`kill %1 %2`, or `Ctrl+C`
    each).
