@@ -5,6 +5,8 @@
 //! Spec: `docs/superpowers/specs/2026-12-13-active-scanning-design.md`;
 //! plan: `docs/superpowers/plans/2026-12-15-scan-wire.md`.
 
-pub mod config;
-pub mod policy_state;
 pub mod audit;
+pub mod config;
+pub mod dispatch;
+pub mod jobs;
+pub mod policy_state;

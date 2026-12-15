@@ -106,8 +106,8 @@ pub struct AuditRecord {
 
 /// `$HOME/.network-monitor/scan`. Creates nothing.
 pub fn default_dir() -> Result<PathBuf, Rejection> {
-    let home = std::env::var_os("HOME")
-        .ok_or_else(|| Rejection::new("audit.dir", "HOME is not set"))?;
+    let home =
+        std::env::var_os("HOME").ok_or_else(|| Rejection::new("audit.dir", "HOME is not set"))?;
     Ok(PathBuf::from(home).join(".network-monitor/scan"))
 }
 
@@ -170,8 +170,8 @@ impl AuditLog {
                 "an earlier audit write failed; restart the agent",
             ));
         }
-        let mut line = serde_json::to_vec(record)
-            .map_err(|e| Rejection::new("audit.write", e.to_string()))?;
+        let mut line =
+            serde_json::to_vec(record).map_err(|e| Rejection::new("audit.write", e.to_string()))?;
         line.push(b'\n');
         let mut file = self.file.lock().unwrap_or_else(|e| e.into_inner());
         let size = match file.metadata() {

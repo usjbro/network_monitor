@@ -4872,7 +4872,7 @@ where
                             }
                             // KAN-402: wired in Task 5 of the plan.
                             Some(
-                                wire::ControlMessage::StartScan { .. }
+                                wire::ControlMessage::StartScan(_)
                                 | wire::ControlMessage::CancelScan { .. }
                                 | wire::ControlMessage::ReloadScanPolicy,
                             ) => {}

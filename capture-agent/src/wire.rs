@@ -562,6 +562,24 @@ pub enum AgentEvent {
     ScanBackoff(ScanBackoffJson),
 }
 
+/// KAN-402: the fields of a `start_scan` control.
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct StartScanJson {
+    pub method: String,
+    pub scope: String,
+    pub targets: Vec<String>,
+    #[serde(rename = "portSet")]
+    pub port_set: String,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub ticket: Option<String>,
+    #[serde(rename = "clientRef", default)]
+    pub client_ref: Option<String>,
+    #[serde(rename = "requestedBy", default)]
+    pub requested_by: Option<RequestedByJson>,
+}
+
 /// KAN-402: who asked for a scan, as the relay saw it. `via` is
 /// `session`, `relay-token` or `proxy`; `subject` (the mTLS client
 /// certificate subject) only with `proxy`. Left as strings so a bad value
@@ -1184,22 +1202,9 @@ pub enum ControlMessage {
         id: String,
     },
     /// KAN-402, `ACTIVE_SCAN=1`: asks for a scan job. The agent checks
-    /// everything against its policy file; the relay only forwards.
-    StartScan {
-        method: String,
-        scope: String,
-        targets: Vec<String>,
-        #[serde(rename = "portSet")]
-        port_set: String,
-        #[serde(default)]
-        profile: Option<String>,
-        #[serde(default)]
-        ticket: Option<String>,
-        #[serde(rename = "clientRef", default)]
-        client_ref: Option<String>,
-        #[serde(rename = "requestedBy", default)]
-        requested_by: Option<RequestedByJson>,
-    },
+    /// everything against its policy file; the relay only forwards. Boxed
+    /// for `clippy::large_enum_variant`.
+    StartScan(Box<StartScanJson>),
     /// KAN-402: cancels a queued or running scan job.
     CancelScan {
         id: String,
@@ -4094,16 +4099,17 @@ mod scan_wire_tests {
     #[test]
     fn scan_controls_decode_from_fixtures() {
         match control(fixture!("start_scan.json")) {
-            ControlMessage::StartScan {
-                method,
-                scope,
-                targets,
-                port_set,
-                profile,
-                ticket,
-                client_ref,
-                requested_by,
-            } => {
+            ControlMessage::StartScan(start) => {
+                let StartScanJson {
+                    method,
+                    scope,
+                    targets,
+                    port_set,
+                    profile,
+                    ticket,
+                    client_ref,
+                    requested_by,
+                } = *start;
                 assert_eq!(method, "tcp_connect");
                 assert_eq!(scope, "lab");
                 assert_eq!(targets, ["192.0.2.0/28", "printer.lab"]);
@@ -4136,15 +4142,9 @@ mod scan_wire_tests {
         match control(
             r#"{"type":"start_scan","method":"discovery","scope":"lab","targets":[],"portSet":"top100"}"#,
         ) {
-            ControlMessage::StartScan {
-                profile,
-                ticket,
-                client_ref,
-                requested_by,
-                ..
-            } => {
-                assert!(profile.is_none() && ticket.is_none());
-                assert!(client_ref.is_none() && requested_by.is_none());
+            ControlMessage::StartScan(start) => {
+                assert!(start.profile.is_none() && start.ticket.is_none());
+                assert!(start.client_ref.is_none() && start.requested_by.is_none());
             }
             other => panic!("{other:?}"),
         }
@@ -4157,7 +4157,10 @@ mod scan_wire_tests {
             r#"{"type":"start_scan","method":7,"scope":"lab","targets":[],"portSet":"top100"}"#,
             r#"{"type":"start_scan","method":"discovery","scope":"lab","targets":[],"portSet":"top100","requestedBy":"me"}"#,
         ] {
-            assert!(serde_json::from_str::<ControlMessage>(bad).is_err(), "{bad}");
+            assert!(
+                serde_json::from_str::<ControlMessage>(bad).is_err(),
+                "{bad}"
+            );
         }
     }
 
@@ -4170,7 +4173,7 @@ mod scan_wire_tests {
             r#"{"type":"start_scan","method":"discovery","scope":"lab","targets":[],"portSet":"top100","requestedBy":{"via":"nobody"}}"#,
         ] {
             assert!(
-                matches!(control(text), ControlMessage::StartScan { requested_by: Some(_), .. }),
+                matches!(control(text), ControlMessage::StartScan(s) if s.requested_by.is_some()),
                 "{text}"
             );
         }

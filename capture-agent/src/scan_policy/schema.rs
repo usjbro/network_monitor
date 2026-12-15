@@ -270,6 +270,19 @@ impl Policy {
             other => self.ports.contains_key(other),
         }
     }
+    /// Every name [`Policy::port_set_allowed`] accepts: the built-in sets,
+    /// then the policy's own.
+    pub fn port_set_names(&self) -> Vec<String> {
+        let mut names = vec!["top100".to_string(), "common_udp".to_string()];
+        if self.allow_all_ports {
+            names.push("all".to_string());
+        }
+        names.extend(self.ports.keys().cloned());
+        names
+    }
+    pub fn profile_names(&self) -> Vec<String> {
+        self.profiles.keys().cloned().collect()
+    }
     pub fn port_set(&self, name: &str) -> Option<&PortSet> {
         self.ports.get(name)
     }

@@ -50,6 +50,11 @@ impl PolicyState {
         view
     }
 
+    /// Whether the agent itself was started with `RELAY_CALLER_AUTH=1`.
+    pub fn caller_auth(&self) -> bool {
+        self.caller_auth
+    }
+
     pub fn current(&self) -> PolicyStatusView {
         self.current
             .lock()
@@ -120,7 +125,10 @@ mod tests {
     fn a_valid_policy_with_caller_auth_is_available() {
         let dir = Dir::new("ok");
         let state = PolicyState::load(Ok(dir.write("p.json", EXAMPLE)), true);
-        assert!(matches!(state.current(), PolicyStatusView::Available { .. }));
+        assert!(matches!(
+            state.current(),
+            PolicyStatusView::Available { .. }
+        ));
     }
 
     #[test]
@@ -141,7 +149,10 @@ mod tests {
     #[test]
     fn an_unresolvable_path_is_unavailable_with_its_rejection() {
         let state = PolicyState::load(
-            Err(crate::scan_policy::Rejection::new("policy.file", "HOME is not set")),
+            Err(crate::scan_policy::Rejection::new(
+                "policy.file",
+                "HOME is not set",
+            )),
             true,
         );
         assert_eq!(rule(state.current()), "policy.file");
@@ -158,7 +169,10 @@ mod tests {
         let PolicyStatusView::Available { sha256: first, .. } = state.reload() else {
             panic!("expected Available after the fix");
         };
-        assert!(matches!(state.current(), PolicyStatusView::Available { .. }));
+        assert!(matches!(
+            state.current(),
+            PolicyStatusView::Available { .. }
+        ));
         let mut edited = EXAMPLE.to_vec();
         edited.extend_from_slice(b"\n");
         dir.write("p.json", &edited);

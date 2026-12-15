@@ -1,0 +1,1141 @@
+//! KAN-402: turns the three scan controls into replies, broadcasts and
+//! audit records. Kept out of `main.rs` so it can be tested without a
+//! capture, as `measurement/dispatch.rs`.
+//!
+//! Replies (`scan_error`) go only to the connection that asked; `scan_job`
+//! and `scan_policy_status` go to every client through `events`.
+
+use std::sync::Mutex;
+use std::time::Instant;
+
+use tokio::sync::broadcast;
+
+use super::audit::{
+    AuditFailure, AuditLog, AuditRates, AuditRecord, AuditRequester, AuditSource, RecordKind,
+};
+#[cfg(test)]
+use super::jobs::MAX_JOBS;
+use super::jobs::{Job, JobRegistry};
+use super::policy_state::{PolicyState, PolicyStatusView};
+pub use crate::measurement::dispatch::StartLimiter;
+use crate::measurement::State;
+pub use crate::scan_policy::authorize::Resolver;
+use crate::scan_policy::authorize::{authorize, ScanRequest};
+use crate::scan_policy::schema::Policy;
+use crate::scan_policy::Rejection;
+use crate::wire::{
+    encode_event, AgentEvent, ControlMessage, RequestedByJson, ScanAvailability, ScanErrorJson,
+    ScanErrorReason, ScanFailureJson, ScanFailureReason, ScanJobJson, ScanPolicyStatusJson,
+    ScanRatesJson, ScanRuleJson, StartScanJson,
+};
+
+/// Every method a `start_scan` may name (spec phases 2 and 3).
+pub const METHODS: [&str; 4] = ["discovery", "liveness", "tcp_connect", "udp"];
+/// The methods this build can run. Empty until KAN-404.
+pub const RUNNABLE: [&str; 0] = [];
+pub const MAX_CLIENT_REF_BYTES: usize = 64;
+pub const MAX_SUBJECT_BYTES: usize = 512;
+const VIAS: [&str; 3] = ["session", "relay-token", "proxy"];
+
+fn error(
+    request: &str,
+    reason: ScanErrorReason,
+    rule: Option<String>,
+    detail: impl Into<String>,
+    client_ref: Option<String>,
+) -> AgentEvent {
+    AgentEvent::ScanError(ScanErrorJson {
+        request: request.to_string(),
+        reason,
+        rule,
+        detail: detail.into(),
+        client_ref,
+    })
+}
+
+fn request_name(message: &ControlMessage) -> Option<&'static str> {
+    match message {
+        ControlMessage::StartScan(_) => Some("start_scan"),
+        ControlMessage::CancelScan { .. } => Some("cancel_scan"),
+        ControlMessage::ReloadScanPolicy => Some("reload_scan_policy"),
+        _ => None,
+    }
+}
+
+/// The reply to a scan control when the agent started without
+/// `ACTIVE_SCAN=1`; `None` for any other control.
+pub fn handle_disabled(message: &ControlMessage) -> Option<AgentEvent> {
+    let request = request_name(message)?;
+    let client_ref = match message {
+        ControlMessage::StartScan(start) => start.client_ref.clone(),
+        _ => None,
+    };
+    Some(error(
+        request,
+        ScanErrorReason::ScanDisabled,
+        None,
+        "the agent was started without ACTIVE_SCAN=1",
+        client_ref,
+    ))
+}
+
+fn hex(bytes: &[u8; 32]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn state_name(state: State) -> String {
+    serde_json::to_value(state)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// Checks `requestedBy`: a known `via`, and a subject only with `proxy`,
+/// at most 512 bytes with no control characters.
+fn requester(requested_by: Option<RequestedByJson>) -> Result<AuditRequester, String> {
+    let Some(by) = requested_by else {
+        return Err("requestedBy is required".into());
+    };
+    if !VIAS.contains(&by.via.as_str()) {
+        return Err(format!("unknown requestedBy.via {:?}", by.via));
+    }
+    if let Some(subject) = &by.subject {
+        if by.via != "proxy" {
+            return Err("requestedBy.subject is only for via proxy".into());
+        }
+        if subject.len() > MAX_SUBJECT_BYTES || subject.chars().any(char::is_control) {
+            return Err(format!(
+                "requestedBy.subject is at most {MAX_SUBJECT_BYTES} bytes with no control characters"
+            ));
+        }
+    }
+    Ok(AuditRequester {
+        via: by.via,
+        subject: by.subject,
+    })
+}
+
+fn source(policy: &Policy, scope: &str) -> AuditSource {
+    AuditSource {
+        interface: policy.scope(scope).and_then(|s| s.interface.clone()),
+        announced: policy
+            .announce()
+            .map(|a| a.source_addresses.iter().map(|ip| ip.to_string()).collect())
+            .unwrap_or_default(),
+    }
+}
+
+struct StartFields {
+    method: String,
+    request: ScanRequest,
+    client_ref: Option<String>,
+    requester: AuditRequester,
+}
+
+/// The policy, audit log and jobs behind `ACTIVE_SCAN=1`.
+pub struct Scanner {
+    policy: PolicyState,
+    audit: Result<AuditLog, Rejection>,
+    agent_start_ms: u64,
+    jobs: Mutex<JobRegistry>,
+    events: broadcast::Sender<String>,
+}
+
+impl Scanner {
+    pub fn new(
+        policy: PolicyState,
+        audit: Result<AuditLog, Rejection>,
+        agent_start_ms: u64,
+        events: broadcast::Sender<String>,
+    ) -> Scanner {
+        Scanner {
+            policy,
+            audit,
+            agent_start_ms,
+            jobs: Mutex::new(JobRegistry::default()),
+            events,
+        }
+    }
+
+    /// Handles one scan control. Returns the reply for this connection
+    /// only; job transitions and policy status reach every client through
+    /// `events`. Any other control returns `None`. `resolver` blocks on a
+    /// hostname target: call this off the async runtime.
+    pub fn handle(
+        &self,
+        limiter: &mut StartLimiter,
+        message: ControlMessage,
+        resolver: &dyn Resolver,
+        now: Instant,
+        now_ms: u64,
+    ) -> Option<AgentEvent> {
+        let request = request_name(&message)?;
+        match message {
+            ControlMessage::StartScan(start) => {
+                let StartScanJson {
+                    method,
+                    scope,
+                    targets,
+                    port_set,
+                    profile,
+                    ticket,
+                    client_ref,
+                    requested_by,
+                } = *start;
+                let invalid = |detail: String, client_ref: Option<String>| {
+                    Some(error(
+                        request,
+                        ScanErrorReason::Invalid,
+                        None,
+                        detail,
+                        client_ref,
+                    ))
+                };
+                if client_ref
+                    .as_ref()
+                    .is_some_and(|c| c.len() > MAX_CLIENT_REF_BYTES)
+                {
+                    return invalid(
+                        format!("clientRef is at most {MAX_CLIENT_REF_BYTES} bytes"),
+                        None,
+                    );
+                }
+                if !METHODS.contains(&method.as_str()) {
+                    return invalid(format!("unknown method {method:?}"), client_ref);
+                }
+                let requester = match requester(requested_by) {
+                    Ok(r) => r,
+                    Err(detail) => return invalid(detail, client_ref),
+                };
+                let fields = StartFields {
+                    method,
+                    request: ScanRequest {
+                        scope,
+                        targets,
+                        port_set,
+                        profile,
+                        ticket,
+                    },
+                    client_ref,
+                    requester,
+                };
+                self.start(limiter, fields, resolver, now, now_ms)
+            }
+            ControlMessage::CancelScan { id } => {
+                if let Some(refused) = self.refuse_without_caller_auth(request, None) {
+                    return Some(refused);
+                }
+                self.cancel(&id, now_ms)
+            }
+            ControlMessage::ReloadScanPolicy => {
+                if let Some(refused) = self.refuse_without_caller_auth(request, None) {
+                    return Some(refused);
+                }
+                // A reload writes an audit line, so it shares the start budget.
+                if !limiter.admit(now) {
+                    return Some(rate_limited(request, None));
+                }
+                self.reload(now_ms);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// `scan_policy_status` for the policy as it stands.
+    pub fn status_event(&self) -> AgentEvent {
+        AgentEvent::ScanPolicyStatus(status_json(&self.policy.current()))
+    }
+
+    fn refuse_without_caller_auth(
+        &self,
+        request: &str,
+        client_ref: Option<String>,
+    ) -> Option<AgentEvent> {
+        (!self.policy.caller_auth()).then(|| {
+            error(
+                request,
+                ScanErrorReason::CallerAuthRequired,
+                None,
+                "the agent was started without RELAY_CALLER_AUTH=1",
+                client_ref,
+            )
+        })
+    }
+
+    fn start(
+        &self,
+        limiter: &mut StartLimiter,
+        fields: StartFields,
+        resolver: &dyn Resolver,
+        now: Instant,
+        now_ms: u64,
+    ) -> Option<AgentEvent> {
+        const REQUEST: &str = "start_scan";
+        let client_ref = fields.client_ref.clone();
+        // Before anything that writes an audit line, so refusals can't
+        // flood the log.
+        if !limiter.admit(now) {
+            return Some(rate_limited(REQUEST, client_ref));
+        }
+        if let Some(refused) = self.refuse_without_caller_auth(REQUEST, client_ref.clone()) {
+            return Some(refused);
+        }
+        let (policy, sha256) = match self.policy.current() {
+            PolicyStatusView::Available { policy, sha256 } => (policy, sha256),
+            PolicyStatusView::Unavailable(r) => {
+                return Some(error(
+                    REQUEST,
+                    ScanErrorReason::PolicyUnavailable,
+                    Some(r.rule),
+                    r.detail,
+                    client_ref,
+                ))
+            }
+        };
+        let audit = match &self.audit {
+            Ok(audit) if !audit.is_broken() => audit,
+            Ok(_) => {
+                return Some(audit_unavailable(
+                    REQUEST,
+                    "an earlier audit write failed; restart the agent",
+                    client_ref,
+                ))
+            }
+            Err(r) => return Some(audit_unavailable(REQUEST, r.to_string(), client_ref)),
+        };
+        let req = &fields.request;
+        let base = AuditRecord {
+            at: now_ms,
+            record: RecordKind::JobStart,
+            method: Some(fields.method.clone()),
+            scope: Some(req.scope.clone()),
+            requested: Some(req.targets.clone()),
+            port_set: Some(req.port_set.clone()),
+            profile: req.profile.clone(),
+            ticket: req.ticket.clone(),
+            requested_by: Some(fields.requester.clone()),
+            source: Some(source(&policy, &req.scope)),
+            policy_sha256: Some(hex(&sha256)),
+            ..AuditRecord::default()
+        };
+        let job = match authorize(&policy, req, resolver) {
+            Ok(job) => job,
+            Err(r) => {
+                let refused = AuditRecord {
+                    record: RecordKind::JobRefused,
+                    rule: Some(r.rule.clone()),
+                    detail: Some(r.detail.clone()),
+                    ..base
+                };
+                if let Err(e) = audit.append(&refused) {
+                    eprintln!("capture-agent: scan audit job_refused not written: {e}");
+                }
+                return Some(error(
+                    REQUEST,
+                    ScanErrorReason::Rejected,
+                    Some(r.rule),
+                    r.detail,
+                    client_ref,
+                ));
+            }
+        };
+        let rates = policy.rates();
+        let id = self.lock_jobs().next_id(self.agent_start_ms);
+        let start_record = AuditRecord {
+            job_id: Some(id.clone()),
+            effective_count: Some(job.count()),
+            profile: Some(job.profile().to_string()),
+            ticket: job.ticket().map(str::to_string),
+            rates: Some(AuditRates {
+                global_pps: rates.global_pps,
+                per_host_pps: rates.per_host_pps,
+                max_concurrent: rates.max_concurrent,
+                profile_per_host_pps: policy
+                    .profile(job.profile())
+                    .map_or(rates.per_host_pps, |p| p.per_host_pps),
+            }),
+            ..base
+        };
+        if let Err(e) = audit.append(&start_record) {
+            return Some(audit_unavailable(REQUEST, e.to_string(), client_ref));
+        }
+        let json = ScanJobJson {
+            id: id.clone(),
+            method: fields.method.clone(),
+            state: State::Queued,
+            scope: job.scope().to_string(),
+            requested: job.requested().to_vec(),
+            effective_count: job.count(),
+            port_set: job.port_set().to_string(),
+            profile: job.profile().to_string(),
+            ticket: job.ticket().map(str::to_string),
+            client_ref,
+            failure: None,
+        };
+        self.broadcast(&json);
+        self.lock_jobs().insert(Job {
+            json,
+            audit: start_record,
+        });
+        if !RUNNABLE.contains(&fields.method.as_str()) {
+            self.end(
+                &id,
+                State::Failed,
+                Some(ScanFailureJson {
+                    reason: ScanFailureReason::MethodUnavailable,
+                    detail: format!("this build has no {} probes", fields.method),
+                }),
+                now_ms,
+            );
+        }
+        None
+    }
+
+    /// Moves a queued or running job to `state`, broadcasts it and writes
+    /// its `job_end` line. A failed write breaks the log: later starts are
+    /// refused until restart.
+    fn end(&self, id: &str, state: State, failure: Option<ScanFailureJson>, now_ms: u64) {
+        let (json, record) = {
+            let mut jobs = self.lock_jobs();
+            let Some(job) = jobs.get_mut(id) else {
+                return;
+            };
+            job.json.state = state;
+            job.json.failure = failure.clone();
+            let record = AuditRecord {
+                at: now_ms,
+                record: RecordKind::JobEnd,
+                state: Some(state_name(state)),
+                failure: failure.map(|f| AuditFailure {
+                    reason: serde_json::to_value(f.reason)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default(),
+                    detail: f.detail,
+                }),
+                ..job.audit.clone()
+            };
+            (job.json.clone(), record)
+        };
+        self.broadcast(&json);
+        if let Ok(audit) = &self.audit {
+            if let Err(e) = audit.append(&record) {
+                eprintln!("capture-agent: scan audit job_end not written for {id}: {e}");
+                audit.mark_broken();
+            }
+        }
+    }
+
+    fn cancel(&self, id: &str, now_ms: u64) -> Option<AgentEvent> {
+        let current = self.lock_jobs().get(id).map(|job| job.json.clone());
+        match current {
+            None => Some(error(
+                "cancel_scan",
+                ScanErrorReason::NotFound,
+                None,
+                format!("no scan job {id}"),
+                None,
+            )),
+            Some(json) if json.state.is_terminal() => Some(AgentEvent::ScanJob(json)),
+            Some(_) => {
+                self.end(id, State::Cancelled, None, now_ms);
+                None
+            }
+        }
+    }
+
+    fn reload(&self, now_ms: u64) {
+        let view = self.policy.reload();
+        let (outcome, sha) = match &view {
+            PolicyStatusView::Available { sha256, .. } => {
+                ("available".to_string(), Some(hex(sha256)))
+            }
+            PolicyStatusView::Unavailable(r) => (format!("unavailable: {}", r.rule), None),
+        };
+        if let Ok(audit) = &self.audit {
+            let record = AuditRecord {
+                at: now_ms,
+                record: RecordKind::PolicyReload,
+                outcome: Some(outcome),
+                policy_sha256: sha,
+                ..AuditRecord::default()
+            };
+            if let Err(e) = audit.append(&record) {
+                eprintln!("capture-agent: scan audit policy_reload not written: {e}");
+            }
+        }
+        let _ = self
+            .events
+            .send(encode_event(&AgentEvent::ScanPolicyStatus(status_json(
+                &view,
+            ))));
+    }
+
+    fn broadcast(&self, json: &ScanJobJson) {
+        let _ = self
+            .events
+            .send(encode_event(&AgentEvent::ScanJob(json.clone())));
+    }
+
+    fn lock_jobs(&self) -> std::sync::MutexGuard<'_, JobRegistry> {
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn job_count(&self) -> usize {
+        self.lock_jobs().len()
+    }
+
+    /// A queued job with no start record, for cancel tests: jobs this build
+    /// creates fail at once, so none is ever left queued otherwise.
+    #[cfg(test)]
+    pub(crate) fn register_queued_for_test(&self, message: &ControlMessage) -> String {
+        let ControlMessage::StartScan(start) = message else {
+            panic!("start_scan only");
+        };
+        let StartScanJson {
+            method,
+            scope,
+            targets,
+            port_set,
+            ..
+        } = start.as_ref();
+        let id = self.lock_jobs().next_id(self.agent_start_ms);
+        let json = ScanJobJson {
+            id: id.clone(),
+            method: method.clone(),
+            state: State::Queued,
+            scope: scope.clone(),
+            requested: targets.clone(),
+            effective_count: 1,
+            port_set: port_set.clone(),
+            profile: "normal".into(),
+            ticket: None,
+            client_ref: None,
+            failure: None,
+        };
+        self.broadcast(&json);
+        self.lock_jobs().insert(Job {
+            json,
+            audit: AuditRecord {
+                job_id: Some(id.clone()),
+                ..AuditRecord::default()
+            },
+        });
+        id
+    }
+}
+
+fn rate_limited(request: &str, client_ref: Option<String>) -> AgentEvent {
+    error(
+        request,
+        ScanErrorReason::RateLimited,
+        None,
+        crate::measurement::dispatch::RATE_LIMITED_DETAIL,
+        client_ref,
+    )
+}
+
+fn audit_unavailable(
+    request: &str,
+    detail: impl Into<String>,
+    client_ref: Option<String>,
+) -> AgentEvent {
+    error(
+        request,
+        ScanErrorReason::AuditUnavailable,
+        None,
+        detail,
+        client_ref,
+    )
+}
+
+fn status_json(view: &PolicyStatusView) -> ScanPolicyStatusJson {
+    match view {
+        PolicyStatusView::Unavailable(r) => ScanPolicyStatusJson::unavailable(ScanRuleJson {
+            rule: r.rule.clone(),
+            detail: r.detail.clone(),
+        }),
+        PolicyStatusView::Available { policy, .. } => {
+            let rates = policy.rates();
+            ScanPolicyStatusJson {
+                state: ScanAvailability::Available,
+                reason: None,
+                scopes: Some(policy.scopes().iter().map(|s| s.name.clone()).collect()),
+                port_sets: Some(policy.port_set_names()),
+                profiles: Some(policy.profile_names()),
+                max_addresses_per_job: Some(policy.max_addresses_per_job()),
+                rates: Some(ScanRatesJson {
+                    global_pps: rates.global_pps,
+                    per_host_pps: rates.per_host_pps,
+                    max_concurrent: rates.max_concurrent,
+                }),
+                require_ticket: Some(policy.require_ticket()),
+                methods: Some(RUNNABLE.iter().map(|m| m.to_string()).collect()),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan_policy::Rejection;
+    use crate::wire::{ControlMessage, RequestedByJson};
+    use serde_json::Value;
+    use std::fs;
+    use std::net::IpAddr;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+    use tokio::sync::broadcast;
+
+    const EXAMPLE: &[u8] = include_bytes!("../../../docs/examples/scan-policy.json");
+    const NOW_MS: u64 = 1_765_700_000_000;
+    const START_MS: u64 = 1_765_600_000_000;
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .canonicalize()
+                .unwrap()
+                .join(format!("scan-dispatch-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+            Self(dir)
+        }
+        fn policy(&self, bytes: &[u8]) -> PathBuf {
+            let path = self.0.join("scan-policy.json");
+            let _ = fs::remove_file(&path);
+            fs::write(&path, bytes).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            path
+        }
+        fn audit_dir(&self) -> PathBuf {
+            self.0.join("scan")
+        }
+        fn audit_lines(&self) -> Vec<Value> {
+            match fs::read_to_string(self.audit_dir().join(crate::scan::audit::AUDIT_FILE)) {
+                Ok(text) => text
+                    .lines()
+                    .map(|l| serde_json::from_str(l).unwrap())
+                    .collect(),
+                Err(_) => Vec::new(),
+            }
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Fixed(Vec<IpAddr>);
+    impl Resolver for Fixed {
+        fn resolve(&self, _host: &str) -> std::io::Result<Vec<IpAddr>> {
+            Ok(self.0.clone())
+        }
+    }
+
+    fn resolver() -> Fixed {
+        Fixed(vec!["192.168.1.20".parse().unwrap()])
+    }
+
+    struct Harness {
+        dir: Dir,
+        scanner: Scanner,
+        rx: broadcast::Receiver<String>,
+    }
+
+    fn harness_with(name: &str, caller_auth: bool, cap: Option<u64>) -> Harness {
+        let dir = Dir::new(name);
+        let policy = PolicyState::load(Ok(dir.policy(EXAMPLE)), caller_auth);
+        let audit = match cap {
+            Some(cap) => AuditLog::open_with_cap(&dir.audit_dir(), 3, NOW_MS, cap),
+            None => AuditLog::open(&dir.audit_dir(), 3, NOW_MS),
+        };
+        let (tx, rx) = broadcast::channel(64);
+        let scanner = Scanner::new(policy, audit, START_MS, tx);
+        Harness { dir, scanner, rx }
+    }
+
+    fn harness(name: &str) -> Harness {
+        harness_with(name, true, None)
+    }
+
+    fn requester() -> Option<RequestedByJson> {
+        Some(RequestedByJson {
+            via: "proxy".into(),
+            subject: Some("CN=ops-laptop".into()),
+        })
+    }
+
+    fn start(method: &str, targets: &[&str]) -> ControlMessage {
+        ControlMessage::StartScan(Box::new(StartScanJson {
+            method: method.into(),
+            scope: "home-lan".into(),
+            targets: targets.iter().map(|t| t.to_string()).collect(),
+            port_set: "top100".into(),
+            profile: None,
+            ticket: Some("CHG-1".into()),
+            client_ref: Some("ui-1".into()),
+            requested_by: requester(),
+        }))
+    }
+
+    impl Harness {
+        fn send(&self, limiter: &mut StartLimiter, message: ControlMessage) -> Option<Value> {
+            self.scanner
+                .handle(limiter, message, &resolver(), Instant::now(), NOW_MS)
+                .map(|event| serde_json::to_value(&event).unwrap())
+        }
+        fn once(&self, message: ControlMessage) -> Option<Value> {
+            self.send(&mut StartLimiter::new(), message)
+        }
+        fn broadcasts(&mut self) -> Vec<Value> {
+            let mut out = Vec::new();
+            while let Ok(line) = self.rx.try_recv() {
+                out.push(serde_json::from_str(&line).unwrap());
+            }
+            out
+        }
+    }
+
+    fn reason(reply: &Option<Value>) -> &str {
+        reply.as_ref().expect("a reply")["reason"].as_str().unwrap()
+    }
+
+    #[test]
+    fn every_job_has_start_and_end_audit_records() {
+        let mut h = harness("audit-pair");
+        assert_eq!(h.once(start("tcp_connect", &["192.168.1.0/28"])), None);
+        let jobs = h.broadcasts();
+        let id = jobs[0]["id"].as_str().unwrap().to_string();
+        let lines = h.dir.audit_lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0]["record"], "job_start");
+        assert_eq!(lines[1]["record"], "job_end");
+        for line in &lines {
+            assert_eq!(line["jobId"], id.as_str());
+            assert_eq!(line["scope"], "home-lan");
+            assert_eq!(line["method"], "tcp_connect");
+            assert_eq!(line["portSet"], "top100");
+            assert_eq!(line["ticket"], "CHG-1");
+            assert_eq!(line["requested"][0], "192.168.1.0/28");
+            // The example policy excludes 192.168.1.1 from the /28.
+            assert_eq!(line["effectiveCount"], 15);
+            assert_eq!(line["requestedBy"]["via"], "proxy");
+            assert_eq!(line["requestedBy"]["subject"], "CN=ops-laptop");
+            assert_eq!(line["source"]["interface"], "en0");
+            assert_eq!(line["source"]["announced"][0], "192.168.1.10");
+            assert_eq!(line["rates"]["globalPps"], 100);
+            assert_eq!(line["rates"]["maxConcurrent"], 64);
+            assert_eq!(line["policySha256"].as_str().unwrap().len(), 64);
+        }
+        assert_eq!(lines[1]["state"], "failed");
+        assert_eq!(lines[1]["failure"]["reason"], "method_unavailable");
+    }
+
+    #[test]
+    fn authorized_start_goes_queued_then_failed_method_unavailable() {
+        let mut h = harness("lifecycle");
+        h.once(start("discovery", &["192.168.1.7"]));
+        let jobs = h.broadcasts();
+        assert_eq!(jobs.len(), 2, "{jobs:?}");
+        assert_eq!(jobs[0]["type"], "scan_job");
+        assert_eq!(jobs[0]["state"], "queued");
+        assert!(jobs[0].get("failure").is_none());
+        assert_eq!(jobs[1]["state"], "failed");
+        assert_eq!(jobs[1]["failure"]["reason"], "method_unavailable");
+        assert_eq!(
+            jobs[1]["failure"]["detail"],
+            "this build has no discovery probes"
+        );
+        assert_eq!(jobs[0]["id"], jobs[1]["id"]);
+        assert_eq!(jobs[0]["id"], format!("sj-{START_MS}-0"));
+        assert_eq!(jobs[1]["clientRef"], "ui-1");
+        assert_eq!(jobs[1]["effectiveCount"], 1);
+    }
+
+    #[test]
+    fn hostname_targets_resolve_through_the_given_resolver() {
+        let mut h = harness("hostname");
+        h.once(start("discovery", &["printer.lab"]));
+        assert_eq!(h.broadcasts()[0]["effectiveCount"], 1);
+    }
+
+    #[test]
+    fn out_of_scope_start_is_rejected_with_rule_and_audited_as_refused() {
+        let mut h = harness("refused");
+        let reply = h.once(start("discovery", &["10.0.0.1"]));
+        assert_eq!(reason(&reply), "rejected");
+        let reply = reply.unwrap();
+        let rule = reply["rule"].as_str().expect("rule named").to_string();
+        assert_eq!(reply["request"], "start_scan");
+        assert_eq!(reply["clientRef"], "ui-1");
+        assert!(h.broadcasts().is_empty(), "no job");
+        let lines = h.dir.audit_lines();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["record"], "job_refused");
+        assert_eq!(lines[0]["rule"], rule.as_str());
+        assert!(lines[0].get("jobId").is_none());
+        assert_eq!(lines[0]["requestedBy"]["subject"], "CN=ops-laptop");
+    }
+
+    #[test]
+    fn unknown_method_is_invalid_and_not_audited() {
+        let mut h = harness("method");
+        let reply = h.once(start("syn_flood", &["192.168.1.7"]));
+        assert_eq!(reason(&reply), "invalid");
+        assert!(h.broadcasts().is_empty());
+        assert!(h.dir.audit_lines().is_empty());
+    }
+
+    #[test]
+    fn missing_requested_by_is_invalid() {
+        let h = harness("no-requester");
+        let mut message = start("discovery", &["192.168.1.7"]);
+        if let ControlMessage::StartScan(start) = &mut message {
+            start.requested_by = None;
+        }
+        assert_eq!(reason(&h.once(message)), "invalid");
+        assert!(h.dir.audit_lines().is_empty());
+    }
+
+    fn with_requester(via: &str, subject: Option<String>) -> ControlMessage {
+        let mut message = start("discovery", &["192.168.1.7"]);
+        if let ControlMessage::StartScan(start) = &mut message {
+            start.requested_by = Some(RequestedByJson {
+                via: via.into(),
+                subject,
+            });
+        }
+        message
+    }
+
+    #[test]
+    fn session_via_with_subject_is_invalid() {
+        let h = harness("session-subject");
+        assert_eq!(
+            reason(&h.once(with_requester("session", Some("CN=x".into())))),
+            "invalid"
+        );
+        assert_eq!(reason(&h.once(with_requester("nobody", None))), "invalid");
+    }
+
+    #[test]
+    fn subject_over_512_bytes_is_invalid() {
+        let h = harness("long-subject");
+        assert_eq!(
+            reason(&h.once(with_requester("proxy", Some("C".repeat(513))))),
+            "invalid"
+        );
+        assert_eq!(
+            reason(&h.once(with_requester("proxy", Some("CN=a\nb".into())))),
+            "invalid"
+        );
+        assert_eq!(h.once(with_requester("proxy", Some("C".repeat(512)))), None);
+    }
+
+    #[test]
+    fn client_ref_over_64_bytes_is_invalid() {
+        let h = harness("client-ref");
+        let mut message = start("discovery", &["192.168.1.7"]);
+        if let ControlMessage::StartScan(start) = &mut message {
+            start.client_ref = Some("x".repeat(65));
+        }
+        assert_eq!(reason(&h.once(message)), "invalid");
+    }
+
+    #[test]
+    fn caller_auth_off_refuses_every_scan_control() {
+        let mut h = harness_with("no-auth", false, None);
+        for message in [
+            start("discovery", &["192.168.1.7"]),
+            ControlMessage::CancelScan {
+                id: format!("sj-{START_MS}-0"),
+            },
+            ControlMessage::ReloadScanPolicy,
+        ] {
+            assert_eq!(reason(&h.once(message)), "caller_auth_required");
+        }
+        assert!(h.broadcasts().is_empty());
+        assert!(h.dir.audit_lines().is_empty());
+    }
+
+    #[test]
+    fn missing_policy_start_is_policy_unavailable_with_rule() {
+        let dir = Dir::new("no-policy");
+        let policy = PolicyState::load(Ok(dir.0.join("nope.json")), true);
+        let audit = AuditLog::open(&dir.audit_dir(), 3, NOW_MS);
+        let (tx, _rx) = broadcast::channel(8);
+        let scanner = Scanner::new(policy, audit, START_MS, tx);
+        let reply = scanner
+            .handle(
+                &mut StartLimiter::new(),
+                start("discovery", &["192.168.1.7"]),
+                &resolver(),
+                Instant::now(),
+                NOW_MS,
+            )
+            .map(|e| serde_json::to_value(&e).unwrap())
+            .unwrap();
+        assert_eq!(reply["reason"], "policy_unavailable");
+        assert_eq!(reply["rule"], "policy.file");
+    }
+
+    #[test]
+    fn flag_off_handler_replies_scan_disabled_for_each_control() {
+        for (message, request) in [
+            (start("discovery", &[]), "start_scan"),
+            (ControlMessage::CancelScan { id: "x".into() }, "cancel_scan"),
+            (ControlMessage::ReloadScanPolicy, "reload_scan_policy"),
+        ] {
+            let reply = serde_json::to_value(handle_disabled(&message).unwrap()).unwrap();
+            assert_eq!(reply["reason"], "scan_disabled");
+            assert_eq!(reply["request"], request);
+        }
+        assert!(handle_disabled(&ControlMessage::Pause).is_none());
+    }
+
+    #[test]
+    fn ninth_start_in_a_second_is_rate_limited_without_an_audit_line() {
+        let h = harness("rate");
+        let mut limiter = StartLimiter::new();
+        let now = Instant::now();
+        for _ in 0..8 {
+            assert_eq!(
+                h.scanner
+                    .handle(
+                        &mut limiter,
+                        start("discovery", &["10.0.0.1"]),
+                        &resolver(),
+                        now,
+                        NOW_MS
+                    )
+                    .map(|e| serde_json::to_value(&e).unwrap()["reason"].clone()),
+                Some(Value::from("rejected"))
+            );
+        }
+        let before = h.dir.audit_lines().len();
+        let reply = h
+            .scanner
+            .handle(
+                &mut limiter,
+                start("discovery", &["10.0.0.1"]),
+                &resolver(),
+                now,
+                NOW_MS,
+            )
+            .map(|e| serde_json::to_value(&e).unwrap());
+        assert_eq!(reason(&reply), "rate_limited");
+        assert_eq!(h.dir.audit_lines().len(), before);
+        // A reload shares the budget: each one writes an audit line.
+        let reply = h
+            .scanner
+            .handle(
+                &mut limiter,
+                ControlMessage::ReloadScanPolicy,
+                &resolver(),
+                now,
+                NOW_MS,
+            )
+            .map(|e| serde_json::to_value(&e).unwrap());
+        assert_eq!(reason(&reply), "rate_limited");
+        let later = now + Duration::from_secs(1);
+        assert!(h
+            .scanner
+            .handle(
+                &mut limiter,
+                start("discovery", &["10.0.0.1"]),
+                &resolver(),
+                later,
+                NOW_MS
+            )
+            .is_some());
+    }
+
+    #[test]
+    fn start_record_unwritable_means_no_job() {
+        let mut h = harness_with("no-start", true, Some(0));
+        let reply = h.once(start("discovery", &["192.168.1.7"]));
+        assert_eq!(reason(&reply), "audit_unavailable");
+        assert!(h.broadcasts().is_empty(), "no job without its start record");
+    }
+
+    #[test]
+    fn audit_dir_that_failed_to_open_refuses_starts() {
+        let dir = Dir::new("audit-open");
+        let policy = PolicyState::load(Ok(dir.policy(EXAMPLE)), true);
+        let (tx, _rx) = broadcast::channel(8);
+        let scanner = Scanner::new(
+            policy,
+            Err(Rejection::new("audit.dir", "HOME is not set")),
+            START_MS,
+            tx,
+        );
+        let reply = scanner
+            .handle(
+                &mut StartLimiter::new(),
+                start("discovery", &["192.168.1.7"]),
+                &resolver(),
+                Instant::now(),
+                NOW_MS,
+            )
+            .map(|e| serde_json::to_value(&e).unwrap());
+        assert_eq!(reason(&reply), "audit_unavailable");
+    }
+
+    /// Bytes of the one `job_start` line a start writes, measured on an
+    /// uncapped log, so a cap can admit it and not the `job_end` after it.
+    fn start_line_len() -> u64 {
+        let h = harness("measure");
+        h.once(start("discovery", &["192.168.1.7"]));
+        let text =
+            fs::read_to_string(h.dir.audit_dir().join(crate::scan::audit::AUDIT_FILE)).unwrap();
+        text.lines().next().unwrap().len() as u64 + 1
+    }
+
+    #[test]
+    fn end_record_failure_breaks_the_log_and_refuses_later_starts() {
+        let cap = start_line_len() + 10;
+        let mut h = harness_with("no-end", true, Some(cap));
+        assert_eq!(h.once(start("discovery", &["192.168.1.7"])), None);
+        let jobs = h.broadcasts();
+        assert_eq!(
+            jobs.last().unwrap()["state"],
+            "failed",
+            "the job still ends"
+        );
+        assert_eq!(h.dir.audit_lines().len(), 1);
+        let reply = h.once(start("discovery", &["192.168.1.7"]));
+        assert_eq!(reason(&reply), "audit_unavailable");
+    }
+
+    #[test]
+    fn cancel_of_ended_job_replies_its_state() {
+        let mut h = harness("cancel-ended");
+        h.once(start("discovery", &["192.168.1.7"]));
+        let id = h.broadcasts()[0]["id"].as_str().unwrap().to_string();
+        let lines_before = h.dir.audit_lines().len();
+        let reply = h
+            .once(ControlMessage::CancelScan { id: id.clone() })
+            .unwrap();
+        assert_eq!(reply["type"], "scan_job");
+        assert_eq!(reply["id"], id.as_str());
+        assert_eq!(reply["state"], "failed");
+        assert_eq!(h.dir.audit_lines().len(), lines_before);
+    }
+
+    #[test]
+    fn cancel_of_unknown_id_is_not_found() {
+        let h = harness("cancel-unknown");
+        let reply = h.once(ControlMessage::CancelScan {
+            id: "sj-1-99".into(),
+        });
+        assert_eq!(reason(&reply), "not_found");
+    }
+
+    #[test]
+    fn cancel_of_queued_job_ends_it_cancelled_with_an_end_record() {
+        let mut h = harness("cancel-queued");
+        let id = h
+            .scanner
+            .register_queued_for_test(&start("discovery", &["192.168.1.7"]));
+        h.broadcasts();
+        assert_eq!(h.once(ControlMessage::CancelScan { id: id.clone() }), None);
+        let jobs = h.broadcasts();
+        assert_eq!(jobs[0]["state"], "cancelled");
+        let lines = h.dir.audit_lines();
+        let end = lines.last().unwrap();
+        assert_eq!(end["record"], "job_end");
+        assert_eq!(end["state"], "cancelled");
+        assert_eq!(end["jobId"], id.as_str());
+    }
+
+    #[test]
+    fn reload_records_policy_reload_and_broadcasts_status() {
+        let mut h = harness("reload");
+        h.broadcasts();
+        assert_eq!(h.once(ControlMessage::ReloadScanPolicy), None);
+        let events = h.broadcasts();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["type"], "scan_policy_status");
+        assert_eq!(events[0]["state"], "available");
+        let lines = h.dir.audit_lines();
+        assert_eq!(lines[0]["record"], "policy_reload");
+        assert_eq!(lines[0]["outcome"], "available");
+        fs::write(h.dir.0.join("scan-policy.json"), b"{").unwrap();
+        h.once(ControlMessage::ReloadScanPolicy);
+        assert_eq!(h.broadcasts()[0]["state"], "unavailable");
+        assert_eq!(
+            h.dir.audit_lines()[1]["outcome"],
+            "unavailable: policy.schema"
+        );
+    }
+
+    #[test]
+    fn status_event_summarizes_the_policy() {
+        let h = harness("status");
+        let status = serde_json::to_value(h.scanner.status_event()).unwrap();
+        assert_eq!(status["type"], "scan_policy_status");
+        assert_eq!(status["state"], "available");
+        assert_eq!(status["scopes"][0], "home-lan");
+        assert_eq!(status["maxAddressesPerJob"], 1024);
+        assert_eq!(status["rates"]["perHostPps"], 5);
+        assert_eq!(status["requireTicket"], false);
+        assert_eq!(status["methods"], Value::Array(vec![]));
+        let port_sets: Vec<&str> = status["portSets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(
+            port_sets.contains(&"top100") && port_sets.contains(&"web"),
+            "{port_sets:?}"
+        );
+        assert!(!port_sets.contains(&"all"), "all needs allow_all_ports");
+        let profiles = status["profiles"].as_array().unwrap();
+        assert!(profiles.contains(&Value::from("slow")));
+        let off = harness_with("status-off", false, None);
+        let status = serde_json::to_value(off.scanner.status_event()).unwrap();
+        assert_eq!(status["state"], "unavailable");
+        assert_eq!(status["reason"]["rule"], "agent.caller_auth");
+    }
+
+    #[test]
+    fn records_name_the_policy_hash_they_ran_under() {
+        let h = harness("hash");
+        h.once(start("discovery", &["192.168.1.7"]));
+        let mut edited = EXAMPLE.to_vec();
+        edited.push(b'\n');
+        h.dir.policy(&edited);
+        h.once(ControlMessage::ReloadScanPolicy);
+        h.once(start("discovery", &["192.168.1.7"]));
+        let lines = h.dir.audit_lines();
+        let starts: Vec<&Value> = lines
+            .iter()
+            .filter(|l| l["record"] == "job_start")
+            .collect();
+        assert_eq!(starts.len(), 2);
+        assert_ne!(starts[0]["policySha256"], starts[1]["policySha256"]);
+    }
+
+    #[test]
+    fn registry_keeps_at_most_256_jobs() {
+        let h = harness("bound");
+        for _ in 0..(MAX_JOBS + 5) {
+            h.once(start("discovery", &["192.168.1.7"]));
+        }
+        assert_eq!(h.scanner.job_count(), MAX_JOBS);
+        let first = format!("sj-{START_MS}-0");
+        assert_eq!(
+            reason(&h.once(ControlMessage::CancelScan { id: first })),
+            "not_found"
+        );
+    }
+}
