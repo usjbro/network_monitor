@@ -5,7 +5,7 @@
 // real unit-test coverage rather than being manual-verification-only (the
 // posture the rest of app/page.tsx's SSE wiring takes, since it has no
 // route-level test precedent in this repo).
-import { TracerouteHop } from './types';
+import { MeasurementError, MeasurementStateUpdate, TracerouteHop } from './types';
 
 // Hop ceiling mirrors capture-agent/src/traceroute.rs's HOP_CEILING (30) —
 // see docs/wire-protocol.md's `traceroute_hop` field notes: "hopNumber
@@ -57,4 +57,22 @@ export function isTraceComplete(
   hopCeiling: number = TRACEROUTE_HOP_CEILING
 ): boolean {
   return hop.hopIp === remoteAddr || hop.hopNumber >= hopCeiling;
+}
+
+// KAN-226: the agent tags a trace_route session's measurement events with
+// this clientRef prefix plus the target (capture-agent's
+// measurement/trace_route.rs `trace_ref`).
+const TRACE_CLIENT_REF_PREFIX = 'trace_route:';
+
+/**
+ * With MEASUREMENTS=1 a trace can end with no final hop (refused, queue
+ * full, rate-limited, cut off by the deadline), so `isTraceComplete` never
+ * fires. Returns the trace's target when `event` says a trace_route has
+ * ended: a final `measurement_state`, or a `measurement_error` refusing it.
+ */
+export function endedTraceTarget(event: MeasurementStateUpdate | MeasurementError): string | undefined {
+  const ref = event.clientRef;
+  if (!ref?.startsWith(TRACE_CLIENT_REF_PREFIX)) return undefined;
+  if ('state' in event && (event.state === 'queued' || event.state === 'running')) return undefined;
+  return ref.slice(TRACE_CLIENT_REF_PREFIX.length);
 }

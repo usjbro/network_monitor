@@ -253,6 +253,13 @@ describe('mapTracerouteHopEvent', () => {
     expect(mapTracerouteHopEvent(event).sessionId).toBe('ms-1765700000000-0');
   });
 
+  it('keeps the hop and drops a sessionId that is not a string', () => {
+    const event = { type: 'traceroute_hop', hop: { targetIp: '198.51.100.9', hopNumber: 1, sessionId: 7 } };
+    const hop = mapTracerouteHopEvent(event);
+    expect(hop.hopNumber).toBe(1);
+    expect(hop.sessionId).toBeUndefined();
+  });
+
   it('leaves sessionId undefined when absent', () => {
     const event = { type: 'traceroute_hop', hop: { targetIp: '198.51.100.9', hopNumber: 1 } };
     expect(mapTracerouteHopEvent(event)).not.toHaveProperty('sessionId', expect.anything());

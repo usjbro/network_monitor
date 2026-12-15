@@ -10,9 +10,13 @@ use std::time::Instant;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
-use super::dispatch::{error, Dispatcher, StartLimiter, StartRequest};
+use std::collections::BTreeSet;
+
+use super::dispatch::{
+    error, Dispatcher, StartLimiter, StartRequest, MAX_CLIENT_REF_BYTES, RATE_LIMITED_DETAIL,
+};
 use super::runner::{Measurement, RunnerEvent};
-use super::SessionId;
+use super::{Sample, SessionId};
 use crate::traceroute::{HopResult, TracerouteKind, PER_HOP_RETRIES};
 use crate::wire::{self, AgentEvent, MeasurementErrorReason, TracerouteHopJson};
 
@@ -48,8 +52,8 @@ pub fn start(
         return Err(Box::new(error(
             "trace_route",
             MeasurementErrorReason::RateLimited,
-            "too many measurement starts on this connection; at most 8 per second",
-            None,
+            RATE_LIMITED_DETAIL,
+            trace_ref(&target_ip),
         )));
     }
     // Subscribed before the start, so even a refusal decided inside
@@ -60,7 +64,7 @@ pub fn start(
         params: serde_json::json!({}),
         deadline: None,
         requested_by: None,
-        client_ref: None,
+        client_ref: trace_ref(&target_ip),
     };
     let Some(id) = dispatcher.start_kind(TracerouteKind::KIND, request) else {
         return Err(Box::new(error(
@@ -71,12 +75,23 @@ pub fn start(
         )));
     };
     let session = id.clone();
+    let store = dispatcher.runner().store().clone();
     let forwarding = tokio::spawn(async move {
+        let mut sent = BTreeSet::new();
+        let send = |hop: HopResult, sent: &mut BTreeSet<u8>| {
+            if sent.insert(hop.hop_number) {
+                let _ = out.send(traceroute_hop_line(
+                    &target_ip,
+                    hop,
+                    Some(session.0.clone()),
+                ));
+            }
+        };
         loop {
             match events.recv().await {
                 Ok(RunnerEvent::Sample { id, sample }) if id == session => {
                     if let Some(hop) = finished_hop(&sample.value) {
-                        let _ = out.send(traceroute_hop_line(&target_ip, hop, Some(id.0)));
+                        send(hop, &mut sent);
                     }
                 }
                 Ok(RunnerEvent::State { id, state, .. })
@@ -85,12 +100,46 @@ pub fn start(
                     return;
                 }
                 Ok(_) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                // Events were dropped: catch up from the stored session,
+                // which may also show it has already ended.
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let Some(stored) = store.lock().unwrap().get(&session).cloned() else {
+                        return; // evicted: nothing more will come
+                    };
+                    for hop in missed_hops(&stored.samples, &sent) {
+                        send(hop, &mut sent);
+                    }
+                    if stored.state.is_terminal() {
+                        return;
+                    }
+                }
                 Err(broadcast::error::RecvError::Closed) => return,
             }
         }
     });
     Ok((id, forwarding))
+}
+
+/// The finished hops in `samples` whose `traceroute_hop` isn't in `sent`,
+/// in hop order: what a forwarding task that lagged still owes.
+fn missed_hops(samples: &[Sample], sent: &BTreeSet<u8>) -> Vec<HopResult> {
+    let mut missed: Vec<HopResult> = samples
+        .iter()
+        .filter_map(|s| finished_hop(&s.value))
+        .filter(|hop| !sent.contains(&hop.hop_number))
+        .collect();
+    missed.sort_by_key(|hop| hop.hop_number);
+    missed.dedup_by_key(|hop| hop.hop_number);
+    missed
+}
+
+/// The `clientRef` on a `trace_route` session's events, so the UI, which
+/// knows a trace only by its target, can tell when one ends without a final
+/// hop. Left out if it would pass the 64-byte limit (such a target is not
+/// an IP address, and the session is refused anyway).
+fn trace_ref(target_ip: &str) -> Option<String> {
+    let tag = format!("trace_route:{target_ip}");
+    (tag.len() <= MAX_CLIENT_REF_BYTES).then_some(tag)
 }
 
 /// The hop a traceroute sample finishes, if any: its answering attempt, or
@@ -143,6 +192,7 @@ mod tests {
         out: broadcast::Sender<String>,
         out_rx: broadcast::Receiver<String>,
         events: broadcast::Receiver<RunnerEvent>,
+        events_tx: broadcast::Sender<RunnerEvent>,
         capture: Arc<Mutex<(String, u64)>>,
     }
 
@@ -150,14 +200,19 @@ mod tests {
         let (events_tx, events) = broadcast::channel(4096);
         let capture = Arc::new(Mutex::new(("en0".to_string(), 1)));
         let read = capture.clone();
-        let runner = Runner::new(Arc::new(Mutex::new(Store::default_limits())), events_tx, 0)
-            .with_capture_interface(move || Some(read.lock().unwrap().clone()));
+        let runner = Runner::new(
+            Arc::new(Mutex::new(Store::default_limits())),
+            events_tx.clone(),
+            0,
+        )
+        .with_capture_interface(move || Some(read.lock().unwrap().clone()));
         let (out, out_rx) = broadcast::channel(256);
         Harness {
             dispatcher: Dispatcher::new(runner).with_kind(kind(prober)),
             out,
             out_rx,
             events,
+            events_tx,
             capture,
         }
     }
@@ -320,5 +375,100 @@ mod tests {
         assert!(line.contains("\"type\":\"measurement_error\""));
         assert!(line.contains("\"request\":\"trace_route\""));
         assert!(line.contains("\"reason\":\"rate_limited\""));
+        assert!(line.contains("\"clientRef\":\"trace_route:198.51.100.9\""));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_trace_sessions_state_is_tagged_for_the_ui() {
+        // The UI knows a trace by its target; clientRef carries it, so a
+        // trace that ends without a final hop can still clear "tracing".
+        let mut h = harness(three_hops());
+        let (id, forwarding) = start(
+            &h.dispatcher,
+            &mut StartLimiter::new(),
+            "224.0.0.1".to_string(),
+            std::time::Instant::now(),
+            h.out.clone(),
+        )
+        .unwrap_or_else(|_| panic!("trace starts"));
+        forwarding.await.unwrap();
+        let mut tags = Vec::new();
+        while let Ok(e) = h.events.try_recv() {
+            if let RunnerEvent::State {
+                id: got,
+                client_ref,
+                ..
+            } = e
+            {
+                if got == id {
+                    tags.push(client_ref);
+                }
+            }
+        }
+        assert_eq!(tags.len(), 2, "queued, then failed");
+        assert!(tags
+            .iter()
+            .all(|t| t.as_deref() == Some("trace_route:224.0.0.1")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lag_past_the_end_still_ends_forwarding() {
+        let h = harness(three_hops());
+        let (_id, forwarding) = start(
+            &h.dispatcher,
+            &mut StartLimiter::new(),
+            "224.0.0.1".to_string(),
+            std::time::Instant::now(),
+            h.out.clone(),
+        )
+        .unwrap_or_else(|_| panic!("trace starts"));
+        // The refusal's events are already queued for the task; push them
+        // out of its 4,096-event window before it first runs.
+        for _ in 0..5_000 {
+            let _ = h.events_tx.send(RunnerEvent::Summary {
+                id: SessionId("ms-0-999".to_string()),
+                summary: serde_json::Value::Null,
+            });
+        }
+        tokio::time::timeout(Duration::from_secs(5), forwarding)
+            .await
+            .expect("forwarding ends although it lagged past the end")
+            .unwrap();
+    }
+
+    #[test]
+    fn missed_hops_are_the_finished_ones_not_yet_sent() {
+        let sample = |seq: u32, value: serde_json::Value| crate::measurement::Sample {
+            seq,
+            at_ms: 0,
+            value,
+        };
+        let samples = [
+            sample(
+                0,
+                serde_json::json!({ "hop": 1, "attempt": 0, "address": "192.0.2.1", "rttUs": 1500 }),
+            ),
+            sample(
+                1,
+                serde_json::json!({ "hop": 2, "attempt": 0, "address": null, "rttUs": null }),
+            ),
+            sample(
+                2,
+                serde_json::json!({ "hop": 2, "attempt": 1, "address": null, "rttUs": null }),
+            ),
+            sample(
+                3,
+                serde_json::json!({ "hop": 2, "attempt": 2, "address": null, "rttUs": null }),
+            ),
+            sample(
+                4,
+                serde_json::json!({ "hop": 3, "attempt": 0, "address": null, "rttUs": null }),
+            ),
+        ];
+        let sent = std::collections::BTreeSet::from([1u8]);
+        let missed = missed_hops(&samples, &sent);
+        assert_eq!(missed.len(), 1, "hop 1 was sent; hop 3 isn't finished");
+        assert_eq!(missed[0].hop_number, 2);
+        assert_eq!(missed[0].hop_ip, None);
     }
 }

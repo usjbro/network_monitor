@@ -967,6 +967,8 @@ Sent by `app/api/traceroute/start/route.ts` (POST endpoint, called by `Connectio
 
 **With `MEASUREMENTS=1` (KAN-226)** a `trace_route` is a `traceroute` measurement session, started exactly like `start_measurement` (same target checks, queue, deadline and 8-per-second budget). Its `traceroute_hop` events carry `sessionId` and are built from the session's samples: a hop's event goes out when its answering attempt arrives (`hopIp` = the sample's `address`, `rttMs` = `rttUs / 1000`) or its third attempt goes unanswered. A refused trace (for example a multicast `targetIp`) reports `measurement_state` `failed` with its reason and sends no `traceroute_hop`; without the flag such a failure only reaches the agent's log. Over the start budget the asker gets `measurement_error` with `request: "trace_route"` and `reason: "rate_limited"`. A hop cut short by the 45 s deadline sends no `traceroute_hop`; the session ends `partial`.
 
+The session's `measurement_state` events, and a rate-limit refusal, carry `clientRef: "trace_route:<targetIp>"`. A trace can end with no final hop, so the UI clears "tracing" for that target on a final state (`endedTraceTarget`, `lib/traceroute-state.ts`). If the agent falls behind on events, it re-sends any finished hop it missed from the stored session, so each hop is still sent exactly once.
+
 ### `set_capture_filter` / `set_snaplen`
 
 ```json

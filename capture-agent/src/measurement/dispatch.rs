@@ -23,6 +23,8 @@ use crate::wire::{
 pub const MAX_CLIENT_REF_BYTES: usize = 64;
 /// New sessions one connection may start in any one-second window.
 pub const STARTS_PER_SECOND: usize = 8;
+/// The `detail` of every `rate_limited` refusal, whichever control hit it.
+pub const RATE_LIMITED_DETAIL: &str = "more than 8 starts in one second";
 
 /// What `start_measurement` hands a kind's start function.
 pub struct StartRequest {
@@ -165,7 +167,7 @@ pub fn handle(
                 return Some(error(
                     request,
                     MeasurementErrorReason::RateLimited,
-                    "more than 8 starts in one second",
+                    RATE_LIMITED_DETAIL,
                     client_ref,
                 ));
             }

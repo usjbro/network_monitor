@@ -7,7 +7,7 @@
 // functions here and unit tested, rather than leaving all of Task 9's
 // coverage as manual-only.
 import { describe, expect, it } from 'vitest';
-import { isTraceComplete, mergeGeoHopUpdate, mergeTracerouteHop } from '../traceroute-state';
+import { endedTraceTarget, isTraceComplete, mergeGeoHopUpdate, mergeTracerouteHop } from '../traceroute-state';
 import { TracerouteHop } from '../types';
 
 describe('mergeTracerouteHop', () => {
@@ -69,5 +69,35 @@ describe('isTraceComplete', () => {
   it('is not complete for an intermediate hop that has not reached the destination', () => {
     const hop: TracerouteHop = { targetIp: '93.184.216.34', hopNumber: 4, hopIp: '12.122.1.1', rttMs: 18.4 };
     expect(isTraceComplete(hop, '93.184.216.34')).toBe(false);
+  });
+});
+
+// KAN-226: with MEASUREMENTS=1 a trace can end with no final hop (refused,
+// queue full, rate-limited, cut off by the deadline). Its measurement events
+// carry clientRef "trace_route:<target>", which is how the page clears
+// "tracing" for that target.
+describe('endedTraceTarget', () => {
+  const state = (s: string, clientRef?: string) =>
+    ({ id: 'ms-1-0', kind: 'traceroute', state: s, clientRef }) as Parameters<typeof endedTraceTarget>[0];
+
+  it('names the target when a trace session reaches a final state', () => {
+    for (const s of ['completed', 'partial', 'cancelled', 'timed_out', 'failed']) {
+      expect(endedTraceTarget(state(s, 'trace_route:198.51.100.9'))).toBe('198.51.100.9');
+    }
+  });
+
+  it('ignores a trace session that is still queued or running', () => {
+    expect(endedTraceTarget(state('queued', 'trace_route:198.51.100.9'))).toBeUndefined();
+    expect(endedTraceTarget(state('running', 'trace_route:198.51.100.9'))).toBeUndefined();
+  });
+
+  it('names the target of a refused trace_route', () => {
+    const refused = { request: 'trace_route', reason: 'rate_limited', detail: 'x', clientRef: 'trace_route:198.51.100.9' } as const;
+    expect(endedTraceTarget(refused)).toBe('198.51.100.9');
+  });
+
+  it("ignores other callers' sessions", () => {
+    expect(endedTraceTarget(state('failed', 'ui-1'))).toBeUndefined();
+    expect(endedTraceTarget(state('failed'))).toBeUndefined();
   });
 });
