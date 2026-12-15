@@ -204,7 +204,7 @@ impl ProtocolStats {
 /// The nearest-rank percentile of an ascending slice: the smallest value
 /// with at least `percent`% of the samples at or below it. Always one of the
 /// observed values, never an interpolation.
-fn nearest_rank(sorted: &[u64], percent: usize) -> Option<u64> {
+pub(crate) fn nearest_rank(sorted: &[u64], percent: usize) -> Option<u64> {
     if sorted.is_empty() {
         return None;
     }

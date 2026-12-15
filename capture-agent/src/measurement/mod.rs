@@ -4,5 +4,6 @@
 //! Spec: docs/superpowers/specs/2026-12-14-measurement-framework-design.md.
 
 pub mod session;
+pub mod stats;
 
 pub use session::*;
