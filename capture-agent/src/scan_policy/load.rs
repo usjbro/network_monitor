@@ -58,10 +58,21 @@ pub fn policy_path() -> Result<PathBuf, Rejection> {
 
 /// Reads and validates the policy at `path`.
 pub fn load(path: &Path) -> PolicyStatus {
-    match read_checked(path).and_then(|bytes| parse_policy(&bytes)) {
-        Ok(policy) => PolicyStatus::Available(Arc::new(policy)),
+    match load_hashed(path) {
+        Ok((policy, _)) => PolicyStatus::Available(policy),
         Err(rejection) => PolicyStatus::Unavailable(rejection),
     }
+}
+
+/// As [`load`], plus the SHA-256 of the file's bytes (KAN-402 records it in
+/// each audit line).
+pub fn load_hashed(path: &Path) -> Result<(Arc<Policy>, [u8; 32]), Rejection> {
+    let bytes = read_checked(path)?;
+    let policy = parse_policy(&bytes)?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+    let mut sha256 = [0u8; 32];
+    sha256.copy_from_slice(digest.as_ref());
+    Ok((Arc::new(policy), sha256))
 }
 
 fn read_checked(path: &Path) -> Result<Vec<u8>, Rejection> {

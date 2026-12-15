@@ -25,6 +25,7 @@ pub mod redact;
 pub mod ring;
 pub mod ring_buffer;
 pub mod rollup;
+pub mod scan;
 pub mod scan_policy;
 pub mod tcp_samples;
 pub mod tls_decrypt;
