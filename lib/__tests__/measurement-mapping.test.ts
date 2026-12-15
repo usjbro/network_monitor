@@ -2,8 +2,7 @@
 // is the one in docs/wire-protocol.md ("Measurement events" and
 // "Measurement controls"); capture-agent/src/wire.rs's measurement_tests
 // pins the same JSON on the Rust side.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { NextRequest } from 'next/server';
+import { describe, expect, it } from 'vitest';
 import {
   mapMeasurementErrorEvent,
   mapMeasurementListEvent,
@@ -13,7 +12,7 @@ import {
   mapMeasurementSummaryEvent,
 } from '../agent-mapping';
 import { POST } from '@/app/api/control/route';
-import type { AgentClient } from '@/lib/agent-client';
+import { fakeAgentClient, sameOriginRequest } from './helpers/route-harness';
 
 const STATE = { type: 'measurement_state', id: 'ms-1765700000000-0', kind: 'traceroute', state: 'running', clientRef: 'ui-1' };
 const FAILED = {
@@ -184,25 +183,12 @@ describe('measurement mappers throw on malformed events', () => {
   });
 });
 
-function req(body: unknown): NextRequest {
-  return {
-    url: 'http://127.0.0.1:3000/api/control',
-    headers: new Headers({ 'sec-fetch-site': 'same-origin' }),
-    json: async () => body,
-  } as unknown as NextRequest;
+function req(body: unknown) {
+  return sameOriginRequest('http://127.0.0.1:3000/api/control', body);
 }
 
 describe('POST /api/control: measurement controls', () => {
-  let sendControl: ReturnType<typeof vi.fn>;
-
-  beforeEach(() => {
-    sendControl = vi.fn();
-    global.__agentClient = { sendControl } as unknown as AgentClient;
-  });
-
-  afterEach(() => {
-    global.__agentClient = undefined;
-  });
+  const agent = fakeAgentClient();
 
   it('forwards the four documented controls, rebuilt from validated fields', async () => {
     const examples = [
@@ -214,12 +200,12 @@ describe('POST /api/control: measurement controls', () => {
     for (const body of examples) {
       const res = await POST(req({ ...body, extra: 'dropped' }));
       expect(res.status).toBe(200);
-      expect(sendControl).toHaveBeenLastCalledWith(body);
+      expect(agent.sendControl).toHaveBeenLastCalledWith(body);
     }
     // Optional fields may be left out.
     const res = await POST(req({ type: 'start_measurement', kind: 'traceroute', target: '192.0.2.7' }));
     expect(res.status).toBe(200);
-    expect(sendControl).toHaveBeenLastCalledWith({ type: 'start_measurement', kind: 'traceroute', target: '192.0.2.7' });
+    expect(agent.sendControl).toHaveBeenLastCalledWith({ type: 'start_measurement', kind: 'traceroute', target: '192.0.2.7' });
     // A limit over 100 is the agent's to clamp, not an error.
     expect((await POST(req({ type: 'list_measurements', limit: 500 }))).status).toBe(200);
   });
@@ -243,12 +229,12 @@ describe('POST /api/control: measurement controls', () => {
       const res = await POST(req(body));
       expect(res.status, JSON.stringify(body)).toBe(400);
     }
-    expect(sendControl).not.toHaveBeenCalled();
+    expect(agent.sendControl).not.toHaveBeenCalled();
   });
 
   it('still refuses unknown controls', async () => {
     const res = await POST(req({ type: 'start_scan' }));
     expect(res.status).toBe(400);
-    expect(sendControl).not.toHaveBeenCalled();
+    expect(agent.sendControl).not.toHaveBeenCalled();
   });
 });
