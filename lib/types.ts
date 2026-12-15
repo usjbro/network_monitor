@@ -654,3 +654,101 @@ export type RollupState<T> =
 /** Socket handshake only; never forwarded to browser consumers. */
 export interface AgentAuthenticateMessage { type: 'authenticate'; token: string }
 export interface AgentAuthenticatedMessage { type: 'authenticated' }
+
+// KAN-226: active measurement sessions (docs/wire-protocol.md "Measurement
+// events"). Sent only when the agent runs with MEASUREMENTS=1.
+export const MEASUREMENT_STATES = ['queued', 'running', 'completed', 'partial', 'cancelled', 'timed_out', 'failed'] as const;
+export type MeasurementState = (typeof MEASUREMENT_STATES)[number];
+
+export const MEASUREMENT_FAILURE_REASONS = ['unsupported', 'invalid_config', 'local_error', 'remote_error'] as const;
+export interface MeasurementFailure {
+  reason: (typeof MEASUREMENT_FAILURE_REASONS)[number];
+  detail: string;
+}
+
+/** One raw sample; `value` is kind-specific. */
+export interface MeasurementSample {
+  seq: number;
+  atMs: number;
+  value: unknown;
+}
+
+export interface MeasurementStateUpdate {
+  id: string;
+  kind: string;
+  state: MeasurementState;
+  failure?: MeasurementFailure;
+  clientRef?: string;
+}
+
+export interface MeasurementSession {
+  id: string;
+  kind: string;
+  kindVersion: number;
+  target: { requested: string; resolved: string | null };
+  addressFamily: 'ipv4' | 'ipv6' | null;
+  /** The egress interface name, or `os_routed`. */
+  interface: string;
+  captureInterface: { name: string; epoch: number } | null;
+  params: { requested: unknown; effective: unknown };
+  queuedAtMs: number;
+  startedAtMs: number | null;
+  deadlineAtMs: number | null;
+  endedAtMs: number | null;
+  state: MeasurementState;
+  failure?: MeasurementFailure;
+  samples: MeasurementSample[];
+  samplesDropped: number;
+  summary: unknown;
+  provenance: {
+    agentStartMs: number;
+    agentVersion: string;
+    requestedBy?: string;
+    correlation: {
+      sessionId: string;
+      targetResolved: string | null;
+      interfaceEpoch: number | null;
+      startedAtMs: number | null;
+      endedAtMs: number | null;
+    };
+  };
+}
+
+export interface MeasurementListEntry {
+  id: string;
+  kind: string;
+  state: MeasurementState;
+  failure?: MeasurementFailure;
+  queuedAtMs: number;
+  startedAtMs: number | null;
+  endedAtMs: number | null;
+  summary: unknown;
+}
+
+export interface MeasurementStoreStats {
+  sessions: number;
+  estBytes: number;
+  evictedExpired: number;
+  evictedCap: number;
+}
+
+export const MEASUREMENT_ERROR_REASONS = ['measurement_disabled', 'not_found', 'rate_limited', 'invalid'] as const;
+export interface MeasurementError {
+  request: string;
+  reason: (typeof MEASUREMENT_ERROR_REASONS)[number];
+  detail: string;
+  clientRef?: string;
+}
+
+/** KAN-226: measurement controls the relay forwards to the agent. */
+export type MeasurementControl =
+  | {
+      type: 'start_measurement';
+      kind: string;
+      target: string;
+      params?: Record<string, unknown>;
+      deadlineMs?: number;
+      clientRef?: string;
+    }
+  | { type: 'cancel_measurement' | 'get_measurement'; id: string }
+  | { type: 'list_measurements'; since?: number; limit?: number };

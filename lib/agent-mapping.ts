@@ -1,4 +1,4 @@
-import { AgentStatus, CaptureConfig, CaptureFileStatus, CaptureStats, Conversation, DecryptionDirection, DecryptionStatus, Endpoint, Finding, FOLLOW_LIMITS, FollowDirectionPage, FollowGap, FollowMask, FollowResponse, FollowTurn, IoAggregateBucket, IoAggregateFn, IoBucket, IoBuckets, IoPlainBucket, IoNotObserved, IoNotObservedReason, IoSeriesStatus, NetworkConnection, NetworkInterface, OSILayerInfo, OSILayerNumber, PacketFrame, ProtocolNode, RollupBounds, RollupTraffic, RollupUpdate, ServiceTimeSummary, SystemStats, TCP_LABEL_TEXT_MAX, TCP_SAMPLE_MARK, TcpSample, TcpSampleLabel, TcpSamplesPage, TcpSamplesRelativeTo, TracerouteHop } from './types';
+import { AgentStatus, MEASUREMENT_ERROR_REASONS, MEASUREMENT_FAILURE_REASONS, MEASUREMENT_STATES, MeasurementError, MeasurementFailure, MeasurementListEntry, MeasurementSample, MeasurementSession, MeasurementState, MeasurementStateUpdate, MeasurementStoreStats, CaptureConfig, CaptureFileStatus, CaptureStats, Conversation, DecryptionDirection, DecryptionStatus, Endpoint, Finding, FOLLOW_LIMITS, FollowDirectionPage, FollowGap, FollowMask, FollowResponse, FollowTurn, IoAggregateBucket, IoAggregateFn, IoBucket, IoBuckets, IoPlainBucket, IoNotObserved, IoNotObservedReason, IoSeriesStatus, NetworkConnection, NetworkInterface, OSILayerInfo, OSILayerNumber, PacketFrame, ProtocolNode, RollupBounds, RollupTraffic, RollupUpdate, ServiceTimeSummary, SystemStats, TCP_LABEL_TEXT_MAX, TCP_SAMPLE_MARK, TcpSample, TcpSampleLabel, TcpSamplesPage, TcpSamplesRelativeTo, TracerouteHop } from './types';
 import { STATIC_LAYER_INFO } from './osi-engine';
 
 function requireField<T>(obj: Record<string, unknown>, key: string): T {
@@ -974,5 +974,180 @@ export function mapIoBucketsEvent(json: unknown): IoBuckets {
         buckets: mapIoBuckets(requireArray(s, 'buckets')),
       };
     }),
+  };
+}
+
+// KAN-226: measurement events (docs/wire-protocol.md "Measurement events").
+// Closed sets are checked here, so an agent and relay that disagree fail
+// loudly instead of showing an unknown state as if it were known.
+function measurementFail(what: string): never {
+  throw new Error(`malformed measurement event: ${what}`);
+}
+
+function measurementObject(value: unknown, what: string): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) measurementFail(what);
+  return value as Record<string, unknown>;
+}
+
+function measurementString(obj: Record<string, unknown>, key: string): string {
+  const v = obj[key];
+  if (typeof v !== 'string' || v.length === 0) measurementFail(`"${key}"`);
+  return v;
+}
+
+function measurementNumber(obj: Record<string, unknown>, key: string): number {
+  const v = obj[key];
+  if (typeof v !== 'number' || !Number.isFinite(v)) measurementFail(`"${key}"`);
+  return v;
+}
+
+function measurementNullableNumber(obj: Record<string, unknown>, key: string): number | null {
+  return obj[key] === null || obj[key] === undefined ? null : measurementNumber(obj, key);
+}
+
+function measurementOneOf<T extends string>(value: unknown, what: string, known: readonly T[]): T {
+  if (typeof value !== 'string' || !(known as readonly string[]).includes(value)) measurementFail(what);
+  return value as T;
+}
+
+function measurementState(obj: Record<string, unknown>): MeasurementState {
+  return measurementOneOf(obj.state, '"state"', MEASUREMENT_STATES);
+}
+
+/** `failure` is required exactly when `state` is `failed`. */
+function measurementFailure(obj: Record<string, unknown>, state: MeasurementState): MeasurementFailure | undefined {
+  if (obj.failure === undefined || obj.failure === null) {
+    if (state === 'failed') measurementFail('"failure" missing on a failed session');
+    return undefined;
+  }
+  const f = measurementObject(obj.failure, '"failure"');
+  return {
+    reason: measurementOneOf(f.reason, '"failure.reason"', MEASUREMENT_FAILURE_REASONS),
+    detail: measurementString(f, 'detail'),
+  };
+}
+
+function measurementSample(value: unknown): MeasurementSample {
+  const s = measurementObject(value, '"sample"');
+  if (!('value' in s)) measurementFail('"sample.value"');
+  return { seq: measurementNumber(s, 'seq'), atMs: measurementNumber(s, 'atMs'), value: s.value };
+}
+
+function optionalString(obj: Record<string, unknown>, key: string): string | undefined {
+  return obj[key] === undefined ? undefined : measurementString(obj, key);
+}
+
+export function mapMeasurementStateEvent(json: unknown): MeasurementStateUpdate {
+  const w = measurementObject(json, 'event');
+  const state = measurementState(w);
+  return {
+    id: measurementString(w, 'id'),
+    kind: measurementString(w, 'kind'),
+    state,
+    failure: measurementFailure(w, state),
+    clientRef: optionalString(w, 'clientRef'),
+  };
+}
+
+export function mapMeasurementSampleEvent(json: unknown): { id: string; sample: MeasurementSample } {
+  const w = measurementObject(json, 'event');
+  return { id: measurementString(w, 'id'), sample: measurementSample(w.sample) };
+}
+
+export function mapMeasurementSummaryEvent(json: unknown): { id: string; summary: unknown } {
+  const w = measurementObject(json, 'event');
+  if (!('summary' in w)) measurementFail('"summary"');
+  return { id: measurementString(w, 'id'), summary: w.summary };
+}
+
+export function mapMeasurementSessionEvent(json: unknown): { session: MeasurementSession; samplesTruncated: boolean } {
+  const w = measurementObject(json, 'event');
+  if (typeof w.samplesTruncated !== 'boolean') measurementFail('"samplesTruncated"');
+  const s = measurementObject(w.session, '"session"');
+  const state = measurementState(s);
+  const target = measurementObject(s.target, '"target"');
+  const params = measurementObject(s.params, '"params"');
+  const provenance = measurementObject(s.provenance, '"provenance"');
+  const correlation = measurementObject(provenance.correlation, '"provenance.correlation"');
+  const capture = s.captureInterface === null || s.captureInterface === undefined
+    ? null
+    : measurementObject(s.captureInterface, '"captureInterface"');
+  if (!Array.isArray(s.samples)) measurementFail('"samples"');
+  return {
+    samplesTruncated: w.samplesTruncated,
+    session: {
+      id: measurementString(s, 'id'),
+      kind: measurementString(s, 'kind'),
+      kindVersion: measurementNumber(s, 'kindVersion'),
+      target: {
+        requested: typeof target.requested === 'string' ? target.requested : measurementFail('"target.requested"'),
+        resolved: typeof target.resolved === 'string' ? target.resolved : null,
+      },
+      addressFamily: s.addressFamily === null || s.addressFamily === undefined
+        ? null
+        : measurementOneOf(s.addressFamily, '"addressFamily"', ['ipv4', 'ipv6'] as const),
+      interface: measurementString(s, 'interface'),
+      captureInterface: capture && { name: measurementString(capture, 'name'), epoch: measurementNumber(capture, 'epoch') },
+      params: { requested: params.requested, effective: params.effective },
+      queuedAtMs: measurementNumber(s, 'queuedAtMs'),
+      startedAtMs: measurementNullableNumber(s, 'startedAtMs'),
+      deadlineAtMs: measurementNullableNumber(s, 'deadlineAtMs'),
+      endedAtMs: measurementNullableNumber(s, 'endedAtMs'),
+      state,
+      failure: measurementFailure(s, state),
+      samples: s.samples.map(measurementSample),
+      samplesDropped: measurementNumber(s, 'samplesDropped'),
+      summary: s.summary ?? null,
+      provenance: {
+        agentStartMs: measurementNumber(provenance, 'agentStartMs'),
+        agentVersion: measurementString(provenance, 'agentVersion'),
+        requestedBy: optionalString(provenance, 'requestedBy'),
+        correlation: {
+          sessionId: measurementString(correlation, 'sessionId'),
+          targetResolved: typeof correlation.targetResolved === 'string' ? correlation.targetResolved : null,
+          interfaceEpoch: measurementNullableNumber(correlation, 'interfaceEpoch'),
+          startedAtMs: measurementNullableNumber(correlation, 'startedAtMs'),
+          endedAtMs: measurementNullableNumber(correlation, 'endedAtMs'),
+        },
+      },
+    },
+  };
+}
+
+export function mapMeasurementListEvent(json: unknown): { sessions: MeasurementListEntry[]; storeStats: MeasurementStoreStats } {
+  const w = measurementObject(json, 'event');
+  if (!Array.isArray(w.sessions)) measurementFail('"sessions"');
+  const stats = measurementObject(w.storeStats, '"storeStats"');
+  return {
+    sessions: w.sessions.map((value: unknown) => {
+      const e = measurementObject(value, '"sessions[]"');
+      const state = measurementState(e);
+      return {
+        id: measurementString(e, 'id'),
+        kind: measurementString(e, 'kind'),
+        state,
+        failure: measurementFailure(e, state),
+        queuedAtMs: measurementNumber(e, 'queuedAtMs'),
+        startedAtMs: measurementNullableNumber(e, 'startedAtMs'),
+        endedAtMs: measurementNullableNumber(e, 'endedAtMs'),
+        summary: e.summary ?? null,
+      };
+    }),
+    storeStats: {
+      sessions: measurementNumber(stats, 'sessions'),
+      estBytes: measurementNumber(stats, 'estBytes'),
+      evictedExpired: measurementNumber(stats, 'evictedExpired'),
+      evictedCap: measurementNumber(stats, 'evictedCap'),
+    },
+  };
+}
+
+export function mapMeasurementErrorEvent(json: unknown): MeasurementError {
+  const w = measurementObject(json, 'event');
+  return {
+    request: measurementString(w, 'request'),
+    reason: measurementOneOf(w.reason, '"reason"', MEASUREMENT_ERROR_REASONS),
+    detail: measurementString(w, 'detail'),
+    clientRef: optionalString(w, 'clientRef'),
   };
 }

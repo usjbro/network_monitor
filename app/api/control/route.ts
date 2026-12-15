@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { AgentClient } from '@/lib/agent-client';
 import { rejectIfCrossSite } from '@/lib/same-origin';
 import { rejectUnlessRelayCaller } from '@/lib/relay-auth/guard';
+import type { MeasurementControl } from '@/lib/types';
 
 declare global {
   var __agentClient: AgentClient | undefined;
@@ -88,6 +89,70 @@ function validateSetIoSeries(body: Record<string, unknown>): SetIoSeries | null 
   return { type: 'set_io_series', baseEpoch, baseRevision, requestId, series: clean };
 }
 
+// KAN-226 measurement controls (docs/wire-protocol.md "Measurement
+// controls"). The agent re-checks everything that matters (kind, target,
+// clientRef, deadline clamp, limit clamp); these bounds only keep
+// obviously-wrong or oversized input off its control channel. Forwarded
+// messages are rebuilt from validated fields, never the raw body.
+const MEASUREMENT_TYPES = ['start_measurement', 'cancel_measurement', 'list_measurements', 'get_measurement'];
+const MEASUREMENT_KIND = /^[a-z0-9_]{1,32}$/;
+const MEASUREMENT_ID = /^ms-\d{1,20}-\d{1,20}$/;
+const MAX_MEASUREMENT_TARGET_LEN = 64;
+const MAX_MEASUREMENT_PARAMS_BYTES = 1024;
+const MAX_MEASUREMENT_CLIENT_REF_BYTES = 64;
+const MAX_U32 = 0xffffffff;
+
+function isCount(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+}
+
+function utf8Length(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+function validateMeasurementControl(body: Record<string, unknown>): MeasurementControl | null {
+  switch (body.type) {
+    case 'start_measurement': {
+      const { kind, target, params, deadlineMs, clientRef } = body;
+      if (typeof kind !== 'string' || !MEASUREMENT_KIND.test(kind)) return null;
+      if (typeof target !== 'string' || target.length === 0 || target.length > MAX_MEASUREMENT_TARGET_LEN) return null;
+      const message: Extract<MeasurementControl, { type: 'start_measurement' }> = { type: 'start_measurement', kind, target };
+      if (params !== undefined) {
+        if (typeof params !== 'object' || params === null || Array.isArray(params)) return null;
+        if (utf8Length(JSON.stringify(params)) > MAX_MEASUREMENT_PARAMS_BYTES) return null;
+        message.params = params as Record<string, unknown>;
+      }
+      if (deadlineMs !== undefined) {
+        if (!isCount(deadlineMs, 1, Number.MAX_SAFE_INTEGER)) return null;
+        message.deadlineMs = deadlineMs;
+      }
+      if (clientRef !== undefined) {
+        if (typeof clientRef !== 'string' || utf8Length(clientRef) > MAX_MEASUREMENT_CLIENT_REF_BYTES) return null;
+        message.clientRef = clientRef;
+      }
+      return message;
+    }
+    case 'cancel_measurement':
+    case 'get_measurement':
+      if (typeof body.id !== 'string' || !MEASUREMENT_ID.test(body.id)) return null;
+      return { type: body.type, id: body.id };
+    case 'list_measurements': {
+      const message: Extract<MeasurementControl, { type: 'list_measurements' }> = { type: 'list_measurements' };
+      if (body.since !== undefined) {
+        if (!isCount(body.since, 0, Number.MAX_SAFE_INTEGER)) return null;
+        message.since = body.since;
+      }
+      if (body.limit !== undefined) {
+        if (!isCount(body.limit, 0, MAX_U32)) return null;
+        message.limit = body.limit;
+      }
+      return message;
+    }
+    default:
+      return null;
+  }
+}
+
 export async function POST(request: NextRequest) {
   // KAN-105: caller authentication first, before any body, agent or stream.
   const denied = rejectUnlessRelayCaller(request);
@@ -112,6 +177,7 @@ export async function POST(request: NextRequest) {
     'start_capture_file',
     'stop_capture_file',
     'set_io_series',
+    ...MEASUREMENT_TYPES,
   ];
   if (!allowedTypes.includes(body.type)) {
     return NextResponse.json({ error: 'invalid control message type' }, { status: 400 });
@@ -145,6 +211,17 @@ export async function POST(request: NextRequest) {
     if (!isValidModeThreshold(body.autostop, AUTOSTOP_MODES)) {
       return NextResponse.json({ error: 'invalid autostop configuration' }, { status: 400 });
     }
+  }
+  if (MEASUREMENT_TYPES.includes(body.type)) {
+    const message = validateMeasurementControl(body);
+    if (!message) {
+      return NextResponse.json({ error: 'invalid measurement control' }, { status: 400 });
+    }
+    if (!global.__agentClient) {
+      return NextResponse.json({ error: 'agent not connected' }, { status: 503 });
+    }
+    global.__agentClient.sendControl(message);
+    return NextResponse.json({ ok: true });
   }
   if (body.type === 'set_io_series') {
     const message = validateSetIoSeries(body);
