@@ -14,7 +14,7 @@ import {
   type DropReason,
 } from './agent-request';
 import './tcp-samples-reply';
-import { FOLLOW_LIMITS, type AgentAuthenticateMessage, type FollowRequest, type FollowResponse } from './types';
+import { FOLLOW_LIMITS, type AgentAuthenticateMessage, type FollowRequest, type FollowResponse, type MeasurementControl } from './types';
 
 const RECONNECT_DELAY_MS = 2000;
 
@@ -347,6 +347,7 @@ export class AgentClient extends EventEmitter {
           requestId: string;
           series: { id: string; filter: string }[];
         }
+      | MeasurementControl
   ): void {
     if (this.authenticated) this.socket?.write(JSON.stringify(message) + '\n');
   }

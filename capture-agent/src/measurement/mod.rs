@@ -3,6 +3,8 @@
 //! before summaries, agent-enforced limits and a bounded in-memory store.
 //! Spec: docs/superpowers/specs/2026-12-14-measurement-framework-design.md.
 
+pub mod config;
+pub mod dispatch;
 pub mod runner;
 pub mod session;
 pub mod stats;

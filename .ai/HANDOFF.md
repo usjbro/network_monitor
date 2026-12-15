@@ -1,3 +1,15 @@
+# KAN-226 PR 1 merged; PR 2 started — 2026-12-14
+
+**Shipped:** spec #415 (`3738b4d`), then PR 1 #416 (`c7f9a6a`): `capture-agent/src/measurement/` with the session model, statistics, the bounded store and the runner. No wire change yet.
+- Plan: `docs/superpowers/plans/2026-12-14-measurement-framework.md` (3 PRs). Ledger with rulings: `.superpowers/sdd/2026-12-14-measurement-framework/progress.md` (gitignored, in this worktree).
+- tokio `test-util` is enabled for dev only (no new crate, `Cargo.lock` unchanged). James accepted it by merging #416.
+
+**Checks:** CI green (Rust rerun after a cargo-audit fetch error); SonarCloud 0; CodeQL 0. `/code-review`: 4 important findings fixed. Codex: 2 fixed.
+
+**Watch out:** macOS has no `timeout`; use `perl -e 'alarm N; exec @ARGV' cargo test ...`.
+
+**Next:** PR 2 (Tasks 5–7: wire controls/events behind `MEASUREMENTS=1`, agent dispatch with 8/s limit, TypeScript mapping). Same worktree `.worktrees/measurement-framework-plan`, branch `KAN-226-measurement-wire`. Then PR 3 (traceroute on the framework).
+
 # KAN-364 done; protocol naming complete — 2026-12-14
 
 **Shipped:** #414 (`976dcf6`). This completes protocol naming N1–N3 (KAN-362 to KAN-364).
