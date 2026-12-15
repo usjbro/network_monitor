@@ -118,6 +118,14 @@ impl SampleSink {
     }
 }
 
+/// A cancel sender and its token, for tests that drive a kind's probe loop
+/// without a runner.
+#[cfg(test)]
+pub(crate) fn cancel_pair() -> (watch::Sender<bool>, CancelToken) {
+    let (tx, rx) = watch::channel(false);
+    (tx, CancelToken(rx))
+}
+
 pub fn epoch_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
