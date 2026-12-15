@@ -1,3 +1,14 @@
+# KAN-226 done; KAN-401 started — 2026-12-15
+
+**Shipped:** PR 3 #418 (`5f62241`): traceroute is the framework's first kind. With `MEASUREMENTS=1`, `trace_route` runs as a session (validated, queued, 8/s budget), `traceroute_hop` carries `sessionId`, and an ended trace clears the UI's "tracing" state through the `trace_route:<target>` clientRef. Flag off: byte-identical hops.
+- The interface switch now writes the interface name under the flow-table lock (`reset_flows_for_switch`), so a session never pairs the old name with the new epoch. James approved this change to the `set_interface` path in chat.
+- Checks: CI 10/10; SonarCloud 0; CodeQL 0; security review clean; Codex: 1 fixed (the same race).
+- KAN-226 is Done in Jira. Criterion "#132–#141 consume the contract" is met only by traceroute; the other kinds are their own issues, blocked by KAN-226.
+
+**Known gaps:** no UI for session history; every tab sees every measurement reply (needs a request ID on the wire).
+
+**Next:** KAN-401 (active scanning S1: scan policy file and agent-side enforcement). Spec `docs/superpowers/specs/2026-12-13-active-scanning-design.md`; no plan yet. Worktree `.worktrees/kan-401-scan-policy`, branch `KAN-401-scan-policy`.
+
 # KAN-226 PR 2 merged; PR 3 started — 2026-12-15
 
 **Shipped:** PR 2 #417 (`4dd5309`): measurement controls and events behind `MEASUREMENTS=1` (`capture-agent/src/measurement/dispatch.rs`, `wire.rs`), per-connection 8/s start limit, TypeScript mappers and `/api/control` validation. No kind is registered yet.

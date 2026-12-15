@@ -152,3 +152,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-14: KAN-364 merged (#414) and Done; protocol naming complete. KAN-226 spec started.
 - 2026-12-14: KAN-226 spec merged (#415) and PR 1 (model, store, runner) merged (#416). PR 2 (wire) started.
 - 2026-12-15: KAN-226 PR 2 (wire) merged (#417). PR 3 (traceroute on the framework) started.
+- 2026-12-15: KAN-226 PR 3 (traceroute) merged (#418); KAN-226 Done. KAN-401 started.
