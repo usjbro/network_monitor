@@ -1,4 +1,6 @@
 use crate::flow::{ConversationSnapshot, EndpointSnapshot, FlowKey, FlowTable};
+use crate::measurement::store::StoreStats;
+use crate::measurement::{Failure, Sample, Session, SessionId, State};
 use crate::rollup::{Bounds, Traffic};
 use crate::tcp_samples::{
     flag, mark, relative_seq, LabelKind, RingView, TcpSample, TcpSampleStore,
@@ -504,6 +506,98 @@ pub enum AgentEvent {
         stream_events_dropped: u64,
         since_ms: u64,
     },
+    /// KAN-226: sent to every client on each session transition.
+    #[serde(rename_all = "camelCase")]
+    MeasurementState {
+        id: SessionId,
+        kind: &'static str,
+        state: State,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failure: Option<Failure>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        client_ref: Option<String>,
+    },
+    /// KAN-226: one raw sample, sent to every client as measured.
+    MeasurementSample {
+        id: SessionId,
+        sample: Sample,
+    },
+    /// KAN-226: sent to every client once, when a run produces a summary.
+    MeasurementSummary {
+        id: SessionId,
+        summary: serde_json::Value,
+    },
+    /// KAN-226: the reply to `get_measurement`, to the requester only.
+    /// Boxed for `clippy::large_enum_variant`.
+    #[serde(rename_all = "camelCase")]
+    MeasurementSession {
+        session: Box<Session>,
+        samples_truncated: bool,
+    },
+    /// KAN-226: the reply to `list_measurements`, to the requester only.
+    #[serde(rename_all = "camelCase")]
+    MeasurementList {
+        sessions: Vec<MeasurementListEntryJson>,
+        store_stats: StoreStats,
+    },
+    /// KAN-226: one refused measurement control, to the requester only.
+    /// Flattened so the shape is `{type, request, reason, detail, clientRef?}`.
+    MeasurementError {
+        #[serde(flatten)]
+        error: MeasurementErrorJson,
+    },
+}
+
+/// Why a measurement control was refused (KAN-226). A closed set.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MeasurementErrorReason {
+    MeasurementDisabled,
+    NotFound,
+    RateLimited,
+    Invalid,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MeasurementErrorJson {
+    /// The refused control's `type`, e.g. `start_measurement`.
+    pub request: String,
+    pub reason: MeasurementErrorReason,
+    pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_ref: Option<String>,
+}
+
+/// One `list_measurements` entry: a session without its samples, params or
+/// provenance.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MeasurementListEntryJson {
+    pub id: SessionId,
+    pub kind: &'static str,
+    pub state: State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Failure>,
+    pub queued_at_ms: u64,
+    pub started_at_ms: Option<u64>,
+    pub ended_at_ms: Option<u64>,
+    pub summary: Option<serde_json::Value>,
+}
+
+impl From<&Session> for MeasurementListEntryJson {
+    fn from(s: &Session) -> Self {
+        MeasurementListEntryJson {
+            id: s.id.clone(),
+            kind: s.kind,
+            state: s.state,
+            failure: s.failure.clone(),
+            queued_at_ms: s.queued_at_ms,
+            started_at_ms: s.started_at_ms,
+            ended_at_ms: s.ended_at_ms,
+            summary: s.summary.clone(),
+        }
+    }
 }
 
 /// One capturable network interface, as reported in response to a
@@ -823,6 +917,37 @@ pub enum ControlMessage {
     /// the requesting connection (`follow_response`). Sent only by the
     /// relay's own Follow Stream route, never `/api/control`.
     GetStream(StreamRequest),
+    /// KAN-226: starts one active measurement session. Behind
+    /// `MEASUREMENTS=1`; refused with `measurement_error` otherwise. `kind`,
+    /// `clientRef` (at most 64 bytes) and the target are checked by the
+    /// dispatcher, not here, so a bad value gets an `invalid` reply rather
+    /// than being ignored as undecodable.
+    StartMeasurement {
+        kind: String,
+        target: String,
+        #[serde(default)]
+        params: serde_json::Value,
+        #[serde(rename = "deadlineMs", default)]
+        deadline_ms: Option<u64>,
+        #[serde(rename = "clientRef", default)]
+        client_ref: Option<String>,
+    },
+    /// KAN-226: cancels a queued or running session. A finished one is left
+    /// alone and its current state is sent back.
+    CancelMeasurement {
+        id: String,
+    },
+    /// KAN-226: newest first, without samples. `limit` is clamped to 100.
+    ListMeasurements {
+        #[serde(default)]
+        since: Option<u64>,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+    /// KAN-226: one whole session, samples included.
+    GetMeasurement {
+        id: String,
+    },
 }
 
 #[derive(Deserialize, Debug, Clone, PartialEq)]
@@ -3451,5 +3576,223 @@ mod stream_tests {
             assert!(c2s.get(k).is_some(), "{k}");
         }
         assert!(v.get("busy").is_none() && v.get("unavailable").is_none());
+    }
+}
+
+#[cfg(test)]
+mod measurement_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    // KAN-226 Task 5: measurement controls and events. Each JSON example
+    // here is the one in docs/wire-protocol.md.
+
+    #[test]
+    fn measurement_controls_parse_from_their_documented_examples() {
+        match decode_control(
+            r#"{"type":"start_measurement","kind":"traceroute","target":"192.0.2.7","params":{},"deadlineMs":20000,"clientRef":"ui-1"}"#,
+        ) {
+            Some(ControlMessage::StartMeasurement {
+                kind,
+                target,
+                params,
+                deadline_ms,
+                client_ref,
+            }) => {
+                assert_eq!(kind, "traceroute");
+                assert_eq!(target, "192.0.2.7");
+                assert_eq!(params, json!({}));
+                assert_eq!(deadline_ms, Some(20_000));
+                assert_eq!(client_ref.as_deref(), Some("ui-1"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // params, deadlineMs and clientRef are optional.
+        match decode_control(
+            r#"{"type":"start_measurement","kind":"traceroute","target":"192.0.2.7"}"#,
+        ) {
+            Some(ControlMessage::StartMeasurement {
+                params,
+                deadline_ms: None,
+                client_ref: None,
+                ..
+            }) => assert_eq!(params, Value::Null),
+            other => panic!("{other:?}"),
+        }
+        match decode_control(r#"{"type":"cancel_measurement","id":"ms-1765700000000-0"}"#) {
+            Some(ControlMessage::CancelMeasurement { id }) => assert_eq!(id, "ms-1765700000000-0"),
+            other => panic!("{other:?}"),
+        }
+        match decode_control(r#"{"type":"list_measurements","since":1765700000000,"limit":50}"#) {
+            Some(ControlMessage::ListMeasurements { since, limit }) => {
+                assert_eq!(since, Some(1_765_700_000_000));
+                assert_eq!(limit, Some(50));
+            }
+            other => panic!("{other:?}"),
+        }
+        match decode_control(r#"{"type":"list_measurements"}"#) {
+            Some(ControlMessage::ListMeasurements {
+                since: None,
+                limit: None,
+            }) => {}
+            other => panic!("{other:?}"),
+        }
+        match decode_control(r#"{"type":"get_measurement","id":"ms-1765700000000-0"}"#) {
+            Some(ControlMessage::GetMeasurement { id }) => assert_eq!(id, "ms-1765700000000-0"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn measurement_events_serialize_to_their_documented_examples() {
+        use crate::measurement::{Failure, FailureReason, Sample, SessionId, State};
+        let id = || SessionId("ms-1765700000000-0".into());
+        let line = |e: AgentEvent| serde_json::from_str::<Value>(&encode_event(&e)).unwrap();
+
+        assert_eq!(
+            line(AgentEvent::MeasurementState {
+                id: id(),
+                kind: "traceroute",
+                state: State::Running,
+                failure: None,
+                client_ref: Some("ui-1".into()),
+            }),
+            json!({"type":"measurement_state","id":"ms-1765700000000-0","kind":"traceroute","state":"running","clientRef":"ui-1"})
+        );
+        assert_eq!(
+            line(AgentEvent::MeasurementState {
+                id: id(),
+                kind: "traceroute",
+                state: State::Failed,
+                failure: Some(Failure::new(FailureReason::LocalError, "queue full")),
+                client_ref: None,
+            }),
+            json!({"type":"measurement_state","id":"ms-1765700000000-0","kind":"traceroute","state":"failed","failure":{"reason":"local_error","detail":"queue full"}})
+        );
+        assert_eq!(
+            line(AgentEvent::MeasurementSample {
+                id: id(),
+                sample: Sample {
+                    seq: 0,
+                    at_ms: 1_765_700_000_120,
+                    value: json!({"hop":1,"attempt":1,"address":"192.0.2.1","rttUs":812}),
+                },
+            }),
+            json!({"type":"measurement_sample","id":"ms-1765700000000-0","sample":{"seq":0,"atMs":1765700000120u64,"value":{"hop":1,"attempt":1,"address":"192.0.2.1","rttUs":812}}})
+        );
+        assert_eq!(
+            line(AgentEvent::MeasurementSummary {
+                id: id(),
+                summary: json!({"reachedTarget":true,"hops":3}),
+            }),
+            json!({"type":"measurement_summary","id":"ms-1765700000000-0","summary":{"reachedTarget":true,"hops":3}})
+        );
+        assert_eq!(
+            line(AgentEvent::MeasurementError {
+                error: MeasurementErrorJson {
+                    request: "start_measurement".into(),
+                    reason: MeasurementErrorReason::RateLimited,
+                    detail: "more than 8 starts in one second".into(),
+                    client_ref: Some("ui-1".into()),
+                },
+            }),
+            json!({"type":"measurement_error","request":"start_measurement","reason":"rate_limited","detail":"more than 8 starts in one second","clientRef":"ui-1"})
+        );
+        for (reason, text) in [
+            (
+                MeasurementErrorReason::MeasurementDisabled,
+                "measurement_disabled",
+            ),
+            (MeasurementErrorReason::NotFound, "not_found"),
+            (MeasurementErrorReason::Invalid, "invalid"),
+        ] {
+            assert_eq!(serde_json::to_value(reason).unwrap(), json!(text));
+        }
+    }
+
+    #[test]
+    fn measurement_session_and_list_carry_samples_truncated_and_store_stats() {
+        use crate::measurement::store::StoreStats;
+        use crate::measurement::{Provenance, Session, State};
+        let mut s = Session::new(
+            "traceroute",
+            1,
+            "192.0.2.7",
+            json!({}),
+            1_765_700_000_000,
+            Provenance::new(1_765_699_000_000, None),
+        );
+        s.id = crate::measurement::SessionId("ms-1765700000000-0".into());
+        s.transition(
+            State::Failed,
+            Some(crate::measurement::Failure::new(
+                crate::measurement::FailureReason::InvalidConfig,
+                "hostnames are not accepted",
+            )),
+            1_765_700_000_001,
+        )
+        .unwrap();
+        let v = serde_json::to_value(AgentEvent::MeasurementSession {
+            session: Box::new(s.clone()),
+            samples_truncated: false,
+        })
+        .unwrap();
+        assert_eq!(v["type"], "measurement_session");
+        assert_eq!(v["samplesTruncated"], false);
+        assert_eq!(v["session"]["id"], "ms-1765700000000-0");
+        assert!(v["session"]["samples"].is_array());
+        // The key set docs/wire-protocol.md shows for `measurement_session`,
+        // plus `failure`, which a failed session carries.
+        let mut keys: Vec<&str> = v["session"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "addressFamily",
+                "captureInterface",
+                "deadlineAtMs",
+                "endedAtMs",
+                "failure",
+                "id",
+                "interface",
+                "kind",
+                "kindVersion",
+                "params",
+                "provenance",
+                "queuedAtMs",
+                "samples",
+                "samplesDropped",
+                "startedAtMs",
+                "state",
+                "summary",
+                "target"
+            ]
+        );
+        assert_eq!(v["session"]["interface"], "os_routed");
+
+        let v = serde_json::to_value(AgentEvent::MeasurementList {
+            sessions: vec![MeasurementListEntryJson::from(&s)],
+            store_stats: StoreStats {
+                sessions: 1,
+                est_bytes: 900,
+                evicted_expired: 0,
+                evicted_cap: 2,
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            v,
+            json!({"type":"measurement_list","sessions":[{
+                "id":"ms-1765700000000-0","kind":"traceroute","state":"failed",
+                "failure":{"reason":"invalid_config","detail":"hostnames are not accepted"},
+                "queuedAtMs":1765700000000u64,"startedAtMs":null,"endedAtMs":1765700000001u64,
+                "summary":null
+            }],"storeStats":{"sessions":1,"estBytes":900,"evictedExpired":0,"evictedCap":2}})
+        );
     }
 }

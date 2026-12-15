@@ -859,6 +859,66 @@ type-first events separately with a 16 MiB ceiling (including LF); unknown
 layouts start with the 192 KiB ceiling. Ambiguous top-level type keys,
 including escaped spellings, are rejected before full-line JSON decoding.
 
+### Measurement events (KAN-226, `MEASUREMENTS=1`)
+
+Spec: `docs/superpowers/specs/2026-12-14-measurement-framework-design.md`. Sent only when the agent starts with `MEASUREMENTS=1`. Sessions live in a process-wide store (72 h after they end, at most 1,000 sessions or 64 MiB), so they outlive the connection that started them, and an agent restart empties it.
+
+`measurement_state`, `measurement_sample` and `measurement_summary` are **stream events sent to every client**, not only the one that asked. `measurement_session`, `measurement_list` and `measurement_error` are **replies written only to the connection that sent the control**, inline as for `tcp_samples`.
+
+**`measurement_state`**: sent on every transition. Every session starts `queued`, including a refused one, so a refusal reads `queued` then `failed`. `failure` is present only when `state` is `failed`. `clientRef` echoes the `start_measurement` that created the session.
+
+```json
+{"type":"measurement_state","id":"ms-1765700000000-0","kind":"traceroute","state":"running","clientRef":"ui-1"}
+{"type":"measurement_state","id":"ms-1765700000000-0","kind":"traceroute","state":"failed","failure":{"reason":"local_error","detail":"queue full"}}
+```
+
+- `state`: `queued`, `running`, `completed`, `partial`, `cancelled`, `timed_out` or `failed`. The last five are final.
+- `failure.reason`: `unsupported`, `invalid_config`, `local_error` or `remote_error`, always with a human-readable `detail`.
+
+**`measurement_sample`**: one raw sample, as measured. `seq` counts from 0; `value` is kind-specific. A session keeps at most 1,024 samples; later ones are counted in the session's `samplesDropped` and not sent.
+
+```json
+{"type":"measurement_sample","id":"ms-1765700000000-0","sample":{"seq":0,"atMs":1765700000120,"value":{"hop":1,"attempt":1,"address":"192.0.2.1","rttUs":812}}}
+```
+
+**`measurement_summary`**: sent once, when a run returns a summary. Derived only from the samples; kind-specific.
+
+```json
+{"type":"measurement_summary","id":"ms-1765700000000-0","summary":{"reachedTarget":true,"hops":3}}
+```
+
+**`measurement_session`**: the reply to `get_measurement`: the whole session, samples included. `samplesTruncated` is true when the session dropped samples past its 1,024 cap.
+
+```json
+{"type":"measurement_session","samplesTruncated":false,"session":{
+  "id":"ms-1765700000000-0","kind":"traceroute","kindVersion":1,
+  "target":{"requested":"192.0.2.7","resolved":"192.0.2.7"},"addressFamily":"ipv4","interface":"os_routed",
+  "captureInterface":null,"params":{"requested":{},"effective":{"deadlineMs":45000}},
+  "queuedAtMs":1765700000000,"startedAtMs":1765700000001,"deadlineAtMs":1765700045001,"endedAtMs":1765700002400,
+  "state":"completed","samples":[{"seq":0,"atMs":1765700000120,"value":{"hop":1,"attempt":1,"address":"192.0.2.1","rttUs":812}}],
+  "samplesDropped":0,"summary":{"reachedTarget":true,"hops":3},
+  "provenance":{"agentStartMs":1765699000000,"agentVersion":"0.1.0","correlation":{
+    "sessionId":"ms-1765700000000-0","targetResolved":"192.0.2.7","interfaceEpoch":null,"startedAtMs":1765700000001,"endedAtMs":1765700002400}}}}
+```
+
+**`measurement_list`**: the reply to `list_measurements`: newest first, at most 100 entries, without samples, params or provenance. `storeStats` counts what the store holds and every eviction, so a missing session is explained.
+
+```json
+{"type":"measurement_list","sessions":[{"id":"ms-1765700000000-0","kind":"traceroute","state":"failed",
+  "failure":{"reason":"invalid_config","detail":"hostnames are not accepted"},
+  "queuedAtMs":1765700000000,"startedAtMs":null,"endedAtMs":1765700000001,"summary":null}],
+ "storeStats":{"sessions":1,"estBytes":900,"evictedExpired":0,"evictedCap":2}}
+```
+
+**`measurement_error`**: one refused control. No session is created. `request` is the refused control's `type`; `clientRef` is echoed for `start_measurement`.
+
+```json
+{"type":"measurement_error","request":"start_measurement","reason":"rate_limited","detail":"more than 8 starts in one second","clientRef":"ui-1"}
+```
+
+- `reason`: `measurement_disabled` (the agent started without `MEASUREMENTS=1`; every measurement control gets it), `not_found` (no session with that `id`, or it was evicted), `rate_limited` (more than 8 starts in one second on this connection) or `invalid` (an unknown `kind`, or a `clientRef` over 64 bytes).
+- A bad target, a zero deadline or a full queue is not a `measurement_error`: the session is created and fails with `invalid_config` or `local_error`, so the refusal stays visible in the store.
+
 ## Relay → browser (SSE, not the raw agent protocol)
 
 `app/api/stream/route.ts` re-wraps agent events as Server-Sent Events (`data: <json>\n\n`) and adds one synthetic event type the agent itself never sends:
@@ -979,6 +1039,22 @@ Sent only by the relay's own Follow Stream route; `app/api/control/route.ts` nev
 - **`relayPort`** is the relay's own listening port (`req.socket.localPort`), so the agent can refuse content when it is not the port it excludes from capture (plan P2). It decodes tolerantly: missing, `null`, not an integer, 0 or above 65 535 still gets a correlated `relay_port_mismatch` reply rather than silence.
 
 **`REPLAY_WAIT_FOR_IO_SERIES=1`** (startup, only with `REPLAY_FILE`; unset or empty means off, any other value fails startup): the replay reader waits before reading the first frame until a `set_io_series` with at least one compiling series is accepted. Because that message arrives through a browser's `/api/control` call, a subscriber exists by then and receives every bucket of the file. While waiting, `capture_stats` and `io_series_status` report `replayWaiting: true`. Without it, a replay that finishes before series are set has no IO graph.
+
+### Measurement controls (KAN-226, `MEASUREMENTS=1`)
+
+```json
+{"type":"start_measurement","kind":"traceroute","target":"192.0.2.7","params":{},"deadlineMs":20000,"clientRef":"ui-1"}
+{"type":"cancel_measurement","id":"ms-1765700000000-0"}
+{"type":"list_measurements","since":1765700000000,"limit":50}
+{"type":"get_measurement","id":"ms-1765700000000-0"}
+```
+
+Without `MEASUREMENTS=1` every one of these gets `measurement_error` `measurement_disabled`.
+
+- **`start_measurement`**: `params`, `deadlineMs` and `clientRef` are optional. `target` must be an IP literal (no hostnames); unspecified, multicast and broadcast addresses are refused, loopback is allowed. The deadline is `min(deadlineMs, the kind's maximum)`, counted from the start of the run. At most 4 sessions run and 16 queue; beyond that the session fails `local_error` `"queue full"`. At most 8 starts per second per connection. `clientRef` is an opaque string of at most 64 bytes, echoed on the session's `measurement_state` events.
+- **`cancel_measurement`**: a queued or running session ends `cancelled` within 1 s, keeping its samples. Cancelling a finished session changes nothing and replies with its current `measurement_state`. An unknown or evicted `id` gets `not_found`.
+- **`list_measurements`**: sessions queued at or after `since` (epoch ms), newest first. `limit` defaults to and is clamped at 100; a `since` in the future returns an empty list.
+- **`get_measurement`**: replies `measurement_session`, or `not_found`.
 
 ## Adding a new field or event type
 

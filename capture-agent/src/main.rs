@@ -4756,6 +4756,13 @@ where
                                     break;
                                 }
                             }
+                            // KAN-226: dispatched in Task 6.
+                            Some(
+                                wire::ControlMessage::StartMeasurement { .. }
+                                | wire::ControlMessage::CancelMeasurement { .. }
+                                | wire::ControlMessage::ListMeasurements { .. }
+                                | wire::ControlMessage::GetMeasurement { .. },
+                            ) => {}
                             None => {}
                         }
                     }
