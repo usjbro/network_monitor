@@ -40,15 +40,16 @@ pub fn parse_target(s: &str, rule: &str) -> Result<TargetSpec, Rejection> {
         let Ok(addr) = addr.parse::<IpAddr>() else {
             return refuse("not an address/prefix");
         };
-        if let IpAddr::V6(v6) = addr {
-            if v6.to_ipv4_mapped().is_some() {
-                return refuse("use IPv4 notation for an IPv4 prefix");
-            }
-        }
         let width = if addr.is_ipv4() { 32 } else { 128 };
         let Some(len) = len.parse::<u8>().ok().filter(|l| *l <= width) else {
             return refuse("prefix length out of range");
         };
+        // A prefix inside ::ffff:0:0/96 is an IPv4 prefix in disguise.
+        if let IpAddr::V6(v6) = addr {
+            if len > 96 && v6.to_ipv4_mapped().is_some() {
+                return refuse("use IPv4 notation for an IPv4 prefix");
+            }
+        }
         let host_bits = match addr {
             IpAddr::V4(a) => u32::from(a) & !mask32(len) != 0,
             IpAddr::V6(a) => u128::from(a) & !mask128(len) != 0,
@@ -287,8 +288,11 @@ impl TargetSet {
         }
     }
 
+    /// Bounds are taken as written: `parse_target` has already normalized
+    /// addresses and ranges, and a CIDR's bounds must stay in its family
+    /// (normalizing `::ffff:0:0/96`'s bounds would make it all of IPv4).
     fn from_bounds(a: IpAddr, b: IpAddr) -> Self {
-        match (normalize(a), normalize(b)) {
+        match (a, b) {
             (IpAddr::V4(a), IpAddr::V4(b)) => Self {
                 v4: Ranges::from_pairs(vec![(u32::from(a), u32::from(b))]),
                 v6: Ranges::default(),
@@ -354,32 +358,49 @@ fn set_of(specs: &[&str]) -> TargetSet {
     })
 }
 
-/// Addresses that are never scanned, whatever the policy says.
+/// Addresses that are never scanned, whatever the policy says. The IPv6
+/// blocks that embed an IPv4 address (IPv4-compatible `::/96`, which also
+/// holds `::` and `::1`; IPv4-mapped `::ffff:0:0/96`; NAT64 `64:ff9b::/96`)
+/// are here so an IPv6 range can never reach an IPv4 address in disguise.
+/// Cloud instance metadata (169.254.169.254, fd00:ec2::254) is never a
+/// target.
+pub const NEVER_TARGETS: [&str; 10] = [
+    "0.0.0.0/8",
+    "127.0.0.0/8",
+    "224.0.0.0/4",
+    "240.0.0.0/4",
+    "169.254.169.254",
+    "::/96",
+    "::ffff:0:0/96",
+    "64:ff9b::/96",
+    "ff00::/8",
+    "fd00:ec2::254",
+];
+
+/// Not globally routable, so scannable without `allow_public`. Carrier-grade
+/// NAT (100.64.0.0/10) is not here: it holds other customers' addresses.
+pub const PRIVATE_RANGES: [&str; 6] = [
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "fc00::/7",
+    "fe80::/10",
+];
+
 pub fn never_target_set() -> TargetSet {
-    set_of(&[
-        "0.0.0.0/8",
-        "127.0.0.0/8",
-        "224.0.0.0/4",
-        "240.0.0.0/4",
-        "::/128",
-        "::1/128",
-        "ff00::/8",
-    ])
+    set_of(&NEVER_TARGETS)
 }
 
-/// Anything outside the private list is public: unknown space errs toward
+/// The private (not globally routable) ranges; everything else is public.
+pub fn private_set() -> TargetSet {
+    set_of(&PRIVATE_RANGES)
+}
+
+/// Anything outside [`private_set`] is public: unknown space errs toward
 /// needing `allow_public`.
 pub fn is_public(ip: IpAddr) -> bool {
-    let private = set_of(&[
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "100.64.0.0/10",
-        "169.254.0.0/16",
-        "fc00::/7",
-        "fe80::/10",
-    ]);
-    !private.contains(ip)
+    !private_set().contains(ip)
 }
 
 #[cfg(test)]
@@ -490,7 +511,6 @@ mod tests {
             "10.1.2.3",
             "172.31.0.1",
             "192.168.0.1",
-            "100.64.0.1",
             "169.254.1.1",
             "fd00::1",
             "fe80::1",
@@ -518,5 +538,26 @@ mod tests {
             assert!(never.contains(ip(addr)), "{addr}");
         }
         assert!(!never.contains(ip("10.0.0.1")));
+    }
+
+    // Security review on 6bbea09: an IPv6 range can contain IPv4-mapped
+    // (::ffff:0:0/96), IPv4-compatible (::/96) or NAT64 (64:ff9b::/96)
+    // forms of any IPv4 address, loopback included. They must never be
+    // yielded in IPv6 form, whatever the v4 rules say.
+    #[test]
+    fn embedded_ipv4_space_is_never_yielded() {
+        let wide = set(&["::/64", "64:ff9b::/64"]).subtract(&never_target_set());
+        for embedded in ["::ffff:0:0/96", "::/96", "64:ff9b::/96"] {
+            assert!(wide.intersect(&set(&[embedded])).is_empty(), "{embedded}");
+        }
+    }
+
+    #[test]
+    fn cloud_metadata_is_never_a_target_and_cgnat_is_public() {
+        let never = never_target_set();
+        assert!(never.contains(ip("169.254.169.254")));
+        assert!(never.contains(ip("fd00:ec2::254")));
+        assert!(is_public(ip("100.64.0.1")));
+        assert!(!is_public(ip("169.254.1.1")));
     }
 }
