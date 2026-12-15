@@ -27,6 +27,9 @@ base64 = "0.23.1"
 
 [dev-dependencies]
 etherparse = { version = "0.20", features = ["std"] }
+# KAN-226: paused tokio time (start_paused, advance) for deterministic
+# deadline and cancellation tests. A feature of the existing tokio crate.
+tokio = { version = "1", features = ["test-util"] }
 
 [patch.crates-io]
 # fluke-hpack 0.3.1's update_max_dynamic_size() panics (`.ok().unwrap()`)
