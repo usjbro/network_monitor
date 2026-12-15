@@ -304,6 +304,13 @@ impl Runner {
             });
             me.emit_state(&id, K::KIND, State::Running, None);
 
+            // A cancel accepted before this task first ran wins outright:
+            // no probe is started.
+            if cancel.is_cancelled() {
+                me.finish(&id, State::Cancelled, None, None);
+                me.next();
+                return;
+            }
             let sink = SampleSink {
                 id: id.clone(),
                 store: me.inner.store.clone(),
@@ -315,7 +322,15 @@ impl Runner {
             // probe is aborted rather than left running.
             let mut probe = tokio::spawn(kind.run(target, effective, sink, cancel));
             let until = Instant::now() + deadline;
+            // `biased`: when several branches are ready at once, a cancel is
+            // honoured first, then the deadline, then the probe's result.
             let outcome = tokio::select! {
+                biased;
+                _ = watcher.cancelled() => (State::Cancelled, None, None),
+                _ = tokio::time::sleep_until(until) => {
+                    let has_samples = me.inner.store.lock().unwrap().get(&id).is_some_and(|s| !s.samples.is_empty());
+                    (if has_samples { State::Partial } else { State::TimedOut }, None, None)
+                }
                 r = &mut probe => match r {
                     Ok(Ok(summary)) => (State::Completed, None, Some(summary)),
                     Ok(Err(f)) => (State::Failed, Some(f), None),
@@ -325,11 +340,6 @@ impl Runner {
                         None,
                     ),
                 },
-                _ = tokio::time::sleep_until(until) => {
-                    let has_samples = me.inner.store.lock().unwrap().get(&id).is_some_and(|s| !s.samples.is_empty());
-                    (if has_samples { State::Partial } else { State::TimedOut }, None, None)
-                }
-                _ = watcher.cancelled() => (State::Cancelled, None, None),
             };
             probe.abort();
             me.finish(&id, outcome.0, outcome.1, outcome.2);
@@ -871,6 +881,23 @@ mod tests {
             rx.try_recv(),
             Err(broadcast::error::TryRecvError::Empty)
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancel_before_the_first_poll_wins_and_probes_nothing() {
+        let (r, mut rx) = runner();
+        let fake = Fake::new(vec![], false);
+        let id = r.start(
+            fake.clone(),
+            "127.0.0.1",
+            serde_json::json!({}),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(r.cancel(&id), CancelOutcome::Cancelled);
+        assert_eq!(terminal(&mut rx, &id).await.0, State::Cancelled);
+        assert_eq!(fake.runs.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test(start_paused = true)]
