@@ -1,3 +1,21 @@
+# KAN-364 done; protocol naming complete — 2026-12-14
+
+**Shipped:** #414 (`976dcf6`). This completes protocol naming N1–N3 (KAN-362 to KAN-364).
+- `docs/protocols/decoders.json` declares what the agent decodes.
+- `capture-agent/tests/catalog_decoders.rs` proves each entry against the real parser. It rejects unknown decoders, wrong protocol numbers and ports where the decoder doesn't apply.
+- `scripts/protocols/check-catalog.mjs` runs in the CI Web job and fails closed:
+  - range rows can't claim decoding;
+  - a declared value covered only by a range fails;
+  - malformed cells fail;
+  - every `needs-code` row needs a KAN issue.
+
+**Checks**
+- CI green on the last commit. Main CI green on `976dcf6`.
+- `/code-review`: 6 findings, all fixed.
+- Automated security review: 4 findings, all fixed. One run hit HTTP 429; see `~/.claude/security/log.txt`.
+
+**Next:** KAN-226, measurement framework spec. Worktree `.worktrees/measurement-framework-spec`, branch `KAN-226-measurement-framework-spec`. It needs an approved spec before any code. KAN-210 (unified model) and KAN-215 (provenance), which were GitHub #154 and #155, reuse its identity and provenance fields.
+
 # KAN-363 done — 2026-12-14
 
 **Shipped:** #413 (`2709603`). With `PROTOCOL_NAMES=1` on the relay, the UI shows:

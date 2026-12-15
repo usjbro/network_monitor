@@ -113,14 +113,14 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | # | Issue | Status | Notes |
 |---|---|---|---|
 | 15 | Spec: name every IANA protocol and port, decode through descriptions | ✅ #405 | Merged 2026-12-14 (`329d33c`). The catalog (`docs/protocols/*.csv`) puts 136 IP protocol numbers and 11,739 port entries as unsupported. 38 issues, KAN-362 to KAN-399, are filed under KAN-22, and KAN-201/143/258/142/140/139/223/255 are reused. Blocks links are set. |
-| 16 | KAN-362 to KAN-364 naming, then KAN-365 description format | 🔄 | KAN-362 ✅ #412 (`09cdb9a`). KAN-363 ✅ #413 (`2709603`). KAN-364 started 2026-12-14 (`.worktrees/protocol-catalog-check`). KAN-201 blocks KAN-366, and the KAN-370 pilot gates every family and port range. |
+| 16 | KAN-362 to KAN-364 naming, then KAN-365 description format | ✅ naming | KAN-362 ✅ #412 (`09cdb9a`). KAN-363 ✅ #413 (`2709603`). KAN-364 ✅ #414 (`976dcf6`). KAN-365 is filler work in the cross-track order (wave 3). KAN-201 blocks KAN-366, and the KAN-370 pilot gates every family and port range. |
 
 ### KAN-400 Active scanning (spec #406)
 
 | # | Issue | Status | Notes |
 |---|---|---|---|
 | 17 | Spec: device discovery, port scanning, continuous monitoring | ✅ #406 | Merged 2026-12-14. Policy file plus `ACTIVE_SCAN=1`, enforced in the agent, with no new privilege in Phases 1–4. KAN-401 to KAN-413 are filed. It supersedes the scanning non-goals of KAN-244/247/252 for this capability only. |
-| 18 | KAN-226 measurement framework, then KAN-401 policy and KAN-402 wire | ⏳ | KAN-226 blocks both. The privileged helper (KAN-413) needs its own spec and James's approval. |
+| 18 | KAN-226 measurement framework, then KAN-401 policy and KAN-402 wire | 🔄 | KAN-226 blocks both. The privileged helper (KAN-413) needs its own spec and James's approval. |
 
 ### Needs James first (not in the queue until decided)
 
@@ -149,3 +149,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-14: KAN-326 spec merged (#410, with Codex fixes in #411); KAN-326 Done. KAN-362 started.
 - 2026-12-14: KAN-362 merged (#412) and Done. KAN-363 started.
 - 2026-12-14: KAN-363 merged (#413) and Done. KAN-364 started.
+- 2026-12-14: KAN-364 merged (#414) and Done; protocol naming complete. KAN-226 spec started.
