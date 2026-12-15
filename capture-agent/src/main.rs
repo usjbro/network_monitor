@@ -2429,6 +2429,50 @@ fn validate_interface_name_len(name: &str) -> Result<(), String> {
 /// everything it buffered for the old interface (JAM-183), and the active capture
 /// filter/snap length reset to their defaults, since a filter tuned for
 /// one interface may not even be meaningful on another.
+/// Resets the flow table (and Follow Stream store) for an interface switch
+/// and records the new interface name and address, returning the closed
+/// connection ids and the new interface epoch.
+///
+/// KAN-314: `reset` raises the interface epoch, read under the same lock.
+/// KAN-226: the name is written while the flow table is still locked, so
+/// `capture_interface_snapshot`, which takes the locks in the same order
+/// (flow table, then interface), never pairs the new epoch with the old
+/// name.
+fn reset_flows_for_switch(
+    flow_table: &Mutex<FlowTable>,
+    follow_store: Option<&Mutex<follow::FollowStore>>,
+    current_interface: &Mutex<(String, String)>,
+    name: &str,
+    ip_address: &str,
+    new_local_addrs: Vec<String>,
+) -> (Vec<String>, u64) {
+    let mut ft = flow_table.lock().unwrap();
+    // KAN-110: retained bytes are keyed by the old interface's flows
+    // too; emptied under the same lock, so no tick sees one without the
+    // other.
+    if let Some(store) = follow_store {
+        store.lock().unwrap().reset();
+    }
+    let closed = ft
+        .reset(new_local_addrs)
+        .into_iter()
+        .map(|k| k.connection_id())
+        .collect();
+    *current_interface.lock().unwrap() = (name.to_string(), ip_address.to_string());
+    (closed, ft.interface_epoch())
+}
+
+/// The capture interface name and its epoch, read as one consistent pair
+/// (see `reset_flows_for_switch` for the lock order).
+fn capture_interface_snapshot(
+    flow_table: &Mutex<FlowTable>,
+    current_interface: &Mutex<(String, String)>,
+) -> (String, u64) {
+    let ft = flow_table.lock().unwrap();
+    let name = current_interface.lock().unwrap().0.clone();
+    (name, ft.interface_epoch())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_interface_switch_request(
     name: &str,
@@ -2514,22 +2558,14 @@ fn apply_interface_switch_request(
     // stopped being captured — reset rather than let them linger with a
     // now-wrong local-address frame of reference (see this fn's doc
     // comment).
-    // KAN-314: `reset` raises the interface epoch; read under the same lock.
-    let (closed_ids, interface_epoch): (Vec<String>, u64) = {
-        let mut ft = flow_table.lock().unwrap();
-        // KAN-110: retained bytes are keyed by the old interface's flows
-        // too; emptied under the same lock, so no tick sees one without the
-        // other.
-        if let Some(store) = follow_store {
-            store.lock().unwrap().reset();
-        }
-        let closed = ft
-            .reset(new_local_addrs.clone())
-            .into_iter()
-            .map(|k| k.connection_id())
-            .collect();
-        (closed, ft.interface_epoch())
-    };
+    let (closed_ids, interface_epoch) = reset_flows_for_switch(
+        flow_table,
+        follow_store,
+        current_interface,
+        name,
+        &new_ip_address,
+        new_local_addrs.clone(),
+    );
     for id in closed_ids {
         let _ = tx.send(wire::encode_event(&wire::AgentEvent::ConnectionClosed {
             id,
@@ -2548,7 +2584,6 @@ fn apply_interface_switch_request(
     *device_for_reopen = new_device;
     *link_type = new_link_type;
     *local_addrs = new_local_addrs;
-    *current_interface.lock().unwrap() = (name.to_string(), new_ip_address.clone());
     *current_link_type.lock().unwrap() = new_link_type;
     // A filter/snaplen tuned for the previous interface may not even be
     // meaningful on this one — reset to defaults rather than carry it
@@ -2905,9 +2940,10 @@ async fn main() -> std::io::Result<()> {
                 wall_clock_ms(),
             )
             .with_capture_interface(move || {
-                let epoch = capture_flows.lock().unwrap().interface_epoch();
-                let name = capture_interface.lock().unwrap().0.clone();
-                Some((name, epoch))
+                Some(capture_interface_snapshot(
+                    &capture_flows,
+                    &capture_interface,
+                ))
             });
             Some(Arc::new(
                 capture_agent::measurement::dispatch::Dispatcher::new(runner)
@@ -8801,5 +8837,61 @@ mod measurement_control_tests {
             }
         }
         assert_eq!(seen, ["queued", "failed"]);
+    }
+}
+
+#[cfg(test)]
+mod interface_switch_snapshot_tests {
+    use super::{capture_interface_snapshot, reset_flows_for_switch};
+    use capture_agent::flow::FlowTable;
+    use std::sync::{Arc, Mutex, TryLockError};
+    use std::time::{Duration, Instant};
+
+    // KAN-226 (#418 review): a session's capture interface must never pair
+    // the new epoch with the old name. The test holds the name lock while a
+    // switch runs; if the switch released the flow table before writing the
+    // name, the advanced epoch would be readable here beside the old name.
+    #[test]
+    fn a_switch_never_exposes_the_new_epoch_with_the_old_name() {
+        let flows = Arc::new(Mutex::new(FlowTable::new(vec!["10.0.0.2".into()])));
+        let iface = Arc::new(Mutex::new(("en0".to_string(), "10.0.0.2".to_string())));
+        let old_epoch = flows.lock().unwrap().interface_epoch();
+
+        let name_guard = iface.lock().unwrap();
+        let switch = {
+            let (flows, iface) = (flows.clone(), iface.clone());
+            std::thread::spawn(move || {
+                reset_flows_for_switch(
+                    &flows,
+                    None,
+                    &iface,
+                    "en1",
+                    "10.0.1.2",
+                    vec!["10.0.1.2".into()],
+                )
+            })
+        };
+        let until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < until {
+            match flows.try_lock() {
+                Ok(ft) => assert_eq!(
+                    ft.interface_epoch(),
+                    old_epoch,
+                    "the epoch advanced while the old name was still readable"
+                ),
+                Err(TryLockError::WouldBlock) => {}
+                Err(e) => panic!("{e}"),
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(name_guard);
+        let (_, new_epoch) = switch.join().unwrap();
+
+        assert_eq!(
+            capture_interface_snapshot(&flows, &iface),
+            ("en1".to_string(), new_epoch)
+        );
+        assert_ne!(new_epoch, old_epoch);
+        assert_eq!(iface.lock().unwrap().1, "10.0.1.2");
     }
 }
