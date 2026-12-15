@@ -5,7 +5,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -311,7 +311,8 @@ fn cutoff(now_ms: u64, retention_days: u32) -> u64 {
 }
 
 fn open_append(path: &Path) -> Result<File, Rejection> {
-    let file = OpenOptions::new()
+    let mut file = OpenOptions::new()
+        .read(true)
         .append(true)
         .create(true)
         .mode(0o600)
@@ -319,6 +320,17 @@ fn open_append(path: &Path) -> Result<File, Rejection> {
         .open(path)
         .map_err(|e| io_file_error(path, &e))?;
     check_file(&file, path)?;
+    // A write cut short (a crash, a full disk) can leave a fragment with no
+    // newline; close it, so the next record starts its own line.
+    let len = file.metadata().map_err(|e| io_file_error(path, &e))?.len();
+    if len > 0 {
+        let mut last = [0u8; 1];
+        file.read_exact_at(&mut last, len - 1)
+            .map_err(|e| io_file_error(path, &e))?;
+        if last[0] != b'\n' {
+            file.write_all(b"\n").map_err(|e| io_file_error(path, &e))?;
+        }
+    }
     Ok(file)
 }
 
@@ -705,6 +717,29 @@ mod tests {
         // A minute on, it prunes and the record fits.
         log.append(&record(expiry + 80_000)).unwrap();
         assert_eq!(lines(&dir.audit_dir()).len(), 1);
+    }
+
+    #[test]
+    fn a_torn_last_line_is_closed_before_the_next_record() {
+        let dir = Dir::new("torn");
+        {
+            let log = AuditLog::open(&dir.audit_dir(), 3, NOW).unwrap();
+            log.append(&record(NOW)).unwrap();
+        }
+        let path = dir.audit_dir().join(AUDIT_FILE);
+        let mut text = fs::read_to_string(&path).unwrap();
+        text.push_str("{\"at\":17656");
+        fs::write(&path, text).unwrap();
+        let log = AuditLog::open(&dir.audit_dir(), 3, NOW).unwrap();
+        log.append(&record(NOW + 1)).unwrap();
+        let lines = lines(&dir.audit_dir());
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(
+            lines[1], "{\"at\":17656",
+            "the fragment stays on its own line"
+        );
+        let last: serde_json::Value = serde_json::from_str(&lines[2]).unwrap();
+        assert_eq!(last["at"], NOW + 1);
     }
 
     #[test]

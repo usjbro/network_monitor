@@ -125,7 +125,7 @@ FORGED_SUBJECT="$(printf 'x%.0s' $(seq 1 600))"
 STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -k --cert "$CLIENT_CERT" --key "$CLIENT_KEY" \
   -H "X-Mtls-Subject: $FORGED_SUBJECT" -H 'Sec-Fetch-Site: same-origin' -H 'Content-Type: application/json' \
   -X POST --data '{"type":"cancel_scan","id":"sj-0-0"}' "https://$ADDR/api/control" || true)"
-[ "$STATUS" = "200" ] || [ "$STATUS" = "503" ] \
+[[ "$STATUS" = "200" || "$STATUS" = "503" ]] \
   || fail "/api/control through Caddy returned HTTP $STATUS for a forged X-Mtls-Subject, expected 200 or 503 (400 means Caddy passed the client's header through)"
 echo "  OK: accepted with Caddy's subject (HTTP $STATUS)"
 
