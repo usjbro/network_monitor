@@ -10,3 +10,6 @@ pub mod config;
 pub mod dispatch;
 pub mod jobs;
 pub mod policy_state;
+pub mod worker;
+
+pub use worker::ScanContext;

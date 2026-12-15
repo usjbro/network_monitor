@@ -79,6 +79,27 @@ pub fn handle_disabled(message: &ControlMessage) -> Option<AgentEvent> {
     ))
 }
 
+/// The `detail` of a scan control refused because this connection already
+/// has `worker::QUEUE` scan controls waiting.
+pub const QUEUE_FULL_DETAIL: &str = "too many scan controls waiting on this connection";
+
+/// The reply to a scan control that found this connection's scan queue
+/// full; `None` for any other control.
+pub fn queue_full(message: &ControlMessage) -> Option<AgentEvent> {
+    let request = request_name(message)?;
+    let client_ref = match message {
+        ControlMessage::StartScan(start) => start.client_ref.clone(),
+        _ => None,
+    };
+    Some(error(
+        request,
+        ScanErrorReason::RateLimited,
+        None,
+        QUEUE_FULL_DETAIL,
+        client_ref,
+    ))
+}
+
 fn hex(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -899,6 +920,16 @@ mod tests {
             assert_eq!(reply["request"], request);
         }
         assert!(handle_disabled(&ControlMessage::Pause).is_none());
+    }
+
+    #[test]
+    fn queue_full_reply_is_rate_limited_and_echoes_client_ref() {
+        let reply = serde_json::to_value(queue_full(&start("discovery", &[])).unwrap()).unwrap();
+        assert_eq!(reply["reason"], "rate_limited");
+        assert_eq!(reply["request"], "start_scan");
+        assert_eq!(reply["clientRef"], "ui-1");
+        assert_eq!(reply["detail"], QUEUE_FULL_DETAIL);
+        assert!(queue_full(&ControlMessage::Pause).is_none());
     }
 
     #[test]
