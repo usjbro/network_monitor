@@ -1,19 +1,23 @@
 //! Loading the scan policy file.
 //!
 //! The file gets the same checks as `AGENT_TOKEN_FILE` (`control_auth.rs`):
-//! an absolute path whose directory is not a symlink, opened without
-//! following a final symlink, and checked on the open descriptor, so the
-//! file checked is the file read. It must be a regular file, owned by the
-//! agent's user, mode 0600 or 0400, with one link. A file that fails any
+//! an absolute path whose own directory is not a symlink and is owned by
+//! the agent's user with mode 0700. The file is opened relative to that
+//! directory's descriptor without following a symlink, and checked on its
+//! own descriptor, so what was checked is what is read. It must be a
+//! regular file, owned by the agent's user, mode 0600 or 0400 (the token
+//! file allows only 0600), with one link. A file that fails any
 //! check, or holds an invalid policy, makes scanning unavailable; nothing
 //! falls back to defaults.
 //!
-//! Not testable without root: the owner check (`st_uid == geteuid()`).
+//! Not testable without root: the owner checks (`st_uid == geteuid()`).
 
+use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::io::AsRawFd;
+use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -65,30 +69,68 @@ fn read_checked(path: &Path) -> Result<Vec<u8>, Rejection> {
     if !path.is_absolute() {
         return Err(file_error(format!("{shown} is not an absolute path")));
     }
-    let parent = path
+    let no_dir = || file_error(format!("{shown} has no directory"));
+    let name = path.file_name().ok_or_else(no_dir)?;
+    let name = CString::new(name.as_bytes())
+        .map_err(|_| file_error(format!("{shown}: name holds a NUL")))?;
+    let parent = path.parent().ok_or_else(no_dir)?;
+    // As control_auth.rs: resolve only the ancestors; the policy's own
+    // directory may not be a symlink.
+    let dir_path = parent
         .parent()
-        .ok_or_else(|| file_error(format!("{shown} has no directory")))?;
-    match fs::symlink_metadata(parent) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(file_error(format!(
-                "{}: the directory is a symlink",
-                parent.display()
-            )))
-        }
-        Ok(_) => {}
-        Err(e) => return Err(io_error(path, &e)),
+        .ok_or_else(no_dir)?
+        .canonicalize()
+        .map_err(|e| io_error(parent, &e))?
+        .join(parent.file_name().ok_or_else(no_dir)?);
+    let dir_shown = dir_path.display();
+    if fs::symlink_metadata(&dir_path)
+        .map_err(|e| io_error(&dir_path, &e))?
+        .file_type()
+        .is_symlink()
+    {
+        return Err(file_error(format!(
+            "{dir_shown}: the directory is a symlink"
+        )));
     }
-    let file = OpenOptions::new()
+    let dir = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| io_error(path, &e))?;
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&dir_path)
+        .map_err(|e| io_error(&dir_path, &e))?;
+    let dir_stat = fstat(&dir).map_err(|e| io_error(&dir_path, &e))?;
+    if dir_stat.st_uid != euid() {
+        return Err(file_error(format!(
+            "the directory {dir_shown} is not owned by the agent's user"
+        )));
+    }
+    let dir_mode = dir_stat.st_mode & 0o7777;
+    if dir_mode != 0o700 {
+        return Err(file_error(format!(
+            "the directory {dir_shown} has mode {dir_mode:o}; use 0700"
+        )));
+    }
+
+    // Opened relative to the directory just checked, so the directory
+    // checked is the directory read from.
+    // SAFETY: `dir` is an open directory descriptor and `name` is
+    // NUL-terminated.
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        )
+    };
+    if fd < 0 {
+        return Err(io_error(path, &io::Error::last_os_error()));
+    }
+    // SAFETY: openat returned a fresh descriptor this function now owns.
+    let file = unsafe { File::from_raw_fd(fd) };
     let stat = fstat(&file).map_err(|e| io_error(path, &e))?;
     if stat.st_mode & libc::S_IFMT != libc::S_IFREG {
         return Err(file_error(format!("{shown} is not a regular file")));
     }
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    if stat.st_uid != unsafe { libc::geteuid() } {
+    if stat.st_uid != euid() {
         return Err(file_error(format!(
             "{shown} is not owned by the agent's user"
         )));
@@ -122,6 +164,11 @@ fn read_checked(path: &Path) -> Result<Vec<u8>, Rejection> {
         return Err(too_big());
     }
     Ok(bytes)
+}
+
+fn euid() -> libc::uid_t {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
 }
 
 fn io_error(path: &Path, e: &io::Error) -> Rejection {
@@ -166,6 +213,7 @@ mod tests {
                 .join(format!("scan-policy-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
             Self(dir)
         }
         fn file(&self, name: &str, bytes: &[u8], mode: u32) -> PathBuf {
@@ -233,6 +281,7 @@ mod tests {
         let dir = Dir::new("parent");
         let real = dir.0.join("real");
         fs::create_dir(&real).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(real.join("p.json"), EXAMPLE).unwrap();
         fs::set_permissions(real.join("p.json"), fs::Permissions::from_mode(0o600)).unwrap();
         let link = dir.0.join("link");
@@ -240,6 +289,21 @@ mod tests {
         let err = unavailable(load(&link.join("p.json")));
         assert_eq!(err.rule, "policy.file");
         assert!(err.detail.contains("symlink"), "{}", err.detail);
+    }
+
+    // Security review on 52a7df9: the directory gets the token file's
+    // checks too (owned by the agent's user, mode 0700), and the file is
+    // opened relative to the directory that was checked.
+    #[test]
+    fn a_directory_other_than_0700_is_refused() {
+        let dir = Dir::new("dirmode");
+        let path = dir.file("p.json", EXAMPLE, 0o600);
+        for mode in [0o755, 0o770] {
+            fs::set_permissions(&dir.0, fs::Permissions::from_mode(mode)).unwrap();
+            let err = unavailable(load(&path));
+            assert_eq!(err.rule, "policy.file");
+            assert!(err.detail.contains("directory"), "{}", err.detail);
+        }
     }
 
     #[test]
