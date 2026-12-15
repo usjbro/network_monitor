@@ -7,6 +7,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Most samples one session keeps, the same as `get_measurement`'s page.
+/// Later samples are counted in `samples_dropped`, never silently lost, so
+/// one session can't grow past the store's memory cap.
+pub const MAX_SAMPLES: usize = 1_024;
+
 /// `ms-<epoch_ms>-<seq>`; `seq` is process-wide, so IDs are unique within
 /// one agent run.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -132,6 +137,7 @@ pub struct Session {
     pub state: State,
     pub failure: Option<Failure>,
     pub samples: Vec<Sample>,
+    pub samples_dropped: u64,
     pub summary: Option<serde_json::Value>,
     pub provenance: Provenance,
 }
@@ -170,6 +176,7 @@ impl Session {
             state: State::Queued,
             failure: None,
             samples: Vec::new(),
+            samples_dropped: 0,
             summary: None,
             provenance,
         }
@@ -216,15 +223,21 @@ impl Session {
         Ok(())
     }
 
-    /// Appends a sample as measured; samples are never rewritten.
-    pub fn push_sample(&mut self, value: serde_json::Value, now_ms: u64) -> u32 {
+    /// Appends a sample as measured; samples are never rewritten. Past
+    /// `MAX_SAMPLES` the sample is counted in `samples_dropped` and `None`
+    /// is returned.
+    pub fn push_sample(&mut self, value: serde_json::Value, now_ms: u64) -> Option<u32> {
+        if self.samples.len() >= MAX_SAMPLES {
+            self.samples_dropped += 1;
+            return None;
+        }
         let seq = self.samples.len() as u32;
         self.samples.push(Sample {
             seq,
             at_ms: now_ms,
             value,
         });
-        seq
+        Some(seq)
     }
 }
 
@@ -288,6 +301,7 @@ struct SessionView<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     failure: Option<&'a Failure>,
     samples: &'a [Sample],
+    samples_dropped: u64,
     summary: Option<&'a serde_json::Value>,
     provenance: ProvenanceView<'a>,
 }
@@ -321,6 +335,7 @@ impl Serialize for Session {
             state: self.state,
             failure: self.failure.as_ref(),
             samples: &self.samples,
+            samples_dropped: self.samples_dropped,
             summary: self.summary.as_ref(),
             provenance: ProvenanceView {
                 agent_start_ms: self.provenance.agent_start_ms,
@@ -348,8 +363,17 @@ pub fn validate_target(raw: &str) -> Result<IpAddr, Failure> {
             format!("target {raw:?}: {why}"),
         ))
     };
-    let Ok(ip) = raw.trim().parse::<IpAddr>() else {
+    let Ok(parsed) = raw.trim().parse::<IpAddr>() else {
         return refuse("not an IP address (hostnames are not accepted)");
+    };
+    // Check an IPv4-mapped IPv6 address (::ffff:a.b.c.d) as the IPv4 address
+    // it reaches, so the checks below can't be sidestepped by notation.
+    let ip = match parsed {
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(v6)),
+        v4 => v4,
     };
     if ip.is_unspecified() {
         return refuse("unspecified address");
@@ -360,6 +384,10 @@ pub fn validate_target(raw: &str) -> Result<IpAddr, Failure> {
     if let IpAddr::V4(v4) = ip {
         if v4.is_broadcast() {
             return refuse("broadcast address");
+        }
+        // 240.0.0.0/4 is reserved (RFC 1112 section 4); nothing legitimate answers there.
+        if v4.octets()[0] >= 240 {
+            return refuse("reserved address (240.0.0.0/4)");
         }
     }
     Ok(ip)
@@ -439,8 +467,8 @@ mod tests {
     #[test]
     fn samples_are_append_only_and_numbered() {
         let mut s = session();
-        assert_eq!(s.push_sample(serde_json::json!({"a": 1}), 10), 0);
-        assert_eq!(s.push_sample(serde_json::json!({"a": 2}), 11), 1);
+        assert_eq!(s.push_sample(serde_json::json!({"a": 1}), 10), Some(0));
+        assert_eq!(s.push_sample(serde_json::json!({"a": 2}), 11), Some(1));
         assert_eq!(s.samples[0].at_ms, 10);
         assert_eq!(s.samples[0].value, serde_json::json!({"a": 1}));
         assert_eq!(s.samples[1].seq, 1);
@@ -462,6 +490,35 @@ mod tests {
         for good in ["127.0.0.1", "::1", "93.184.216.34"] {
             assert!(validate_target(good).is_ok(), "{good}");
         }
+    }
+
+    #[test]
+    fn ipv4_mapped_addresses_are_checked_as_ipv4() {
+        for bad in [
+            "::ffff:255.255.255.255",
+            "::ffff:224.0.0.1",
+            "::ffff:0.0.0.0",
+            "240.0.0.1",
+            "::ffff:240.0.0.1",
+        ] {
+            let err = validate_target(bad).unwrap_err();
+            assert_eq!(err.reason, FailureReason::InvalidConfig, "{bad}");
+        }
+        assert_eq!(
+            validate_target("::ffff:127.0.0.1").unwrap(),
+            "127.0.0.1".parse::<IpAddr>().unwrap()
+        );
+    }
+
+    #[test]
+    fn samples_are_capped_and_drops_counted() {
+        let mut s = session();
+        for i in 0..MAX_SAMPLES + 5 {
+            s.push_sample(serde_json::json!(i), 1);
+        }
+        assert_eq!(s.samples.len(), MAX_SAMPLES);
+        assert_eq!(s.samples_dropped, 5);
+        assert_eq!(serde_json::to_value(&s).unwrap()["samplesDropped"], 5);
     }
 
     #[test]
