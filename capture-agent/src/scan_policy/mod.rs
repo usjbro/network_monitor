@@ -7,6 +7,7 @@
 //! until KAN-402 wires it behind `ACTIVE_SCAN=1`.
 
 pub mod addr;
+pub mod authorize;
 pub mod load;
 pub mod schema;
 
