@@ -12,6 +12,7 @@ use tokio::sync::broadcast;
 
 use super::audit::{
     AuditFailure, AuditLog, AuditRates, AuditRecord, AuditRequester, AuditSource, RecordKind,
+    END_RECORD_SLACK, MAX_REFUSED_DETAIL_BYTES, MAX_REFUSED_TARGETS,
 };
 #[cfg(test)]
 use super::jobs::MAX_JOBS;
@@ -98,6 +99,15 @@ pub fn queue_full(message: &ControlMessage) -> Option<AgentEvent> {
         QUEUE_FULL_DETAIL,
         client_ref,
     ))
+}
+
+/// At most `max` bytes of `text`, cut on a character boundary.
+fn truncate(text: &str, max: usize) -> String {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
 }
 
 fn hex(bytes: &[u8; 32]) -> String {
@@ -343,13 +353,24 @@ impl Scanner {
         let job = match authorize(&policy, req, resolver) {
             Ok(job) => job,
             Err(r) => {
+                // Bounded, and below the soft limit, so a flood of refusals
+                // can't leave a real job without room for its records.
                 let refused = AuditRecord {
                     record: RecordKind::JobRefused,
+                    requested: Some(
+                        req.targets
+                            .iter()
+                            .take(MAX_REFUSED_TARGETS)
+                            .cloned()
+                            .collect(),
+                    ),
+                    requested_count: (req.targets.len() > MAX_REFUSED_TARGETS)
+                        .then_some(req.targets.len()),
                     rule: Some(r.rule.clone()),
-                    detail: Some(r.detail.clone()),
+                    detail: Some(truncate(&r.detail, MAX_REFUSED_DETAIL_BYTES)),
                     ..base
                 };
-                if let Err(e) = audit.append(&refused) {
+                if let Err(e) = audit.append_soft(&refused) {
                     eprintln!("capture-agent: scan audit job_refused not written: {e}");
                 }
                 return Some(error(
@@ -378,7 +399,8 @@ impl Scanner {
             }),
             ..base
         };
-        if let Err(e) = audit.append(&start_record) {
+        let start_len = serde_json::to_vec(&start_record).map_or(0, |v| v.len() as u64);
+        if let Err(e) = audit.append_reserving(&start_record, start_len + END_RECORD_SLACK) {
             return Some(audit_unavailable(REQUEST, e.to_string(), client_ref));
         }
         let json = ScanJobJson {
@@ -482,7 +504,7 @@ impl Scanner {
                 policy_sha256: sha,
                 ..AuditRecord::default()
             };
-            if let Err(e) = audit.append(&record) {
+            if let Err(e) = audit.append_soft(&record) {
                 eprintln!("capture-agent: scan audit policy_reload not written: {e}");
             }
         }
@@ -501,6 +523,11 @@ impl Scanner {
 
     fn lock_jobs(&self) -> std::sync::MutexGuard<'_, JobRegistry> {
         self.jobs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn audit_for_test(&self) -> &AuditLog {
+        self.audit.as_ref().expect("an open audit log")
     }
 
     #[cfg(test)]
@@ -1020,20 +1047,10 @@ mod tests {
         assert_eq!(reason(&reply), "audit_unavailable");
     }
 
-    /// Bytes of the one `job_start` line a start writes, measured on an
-    /// uncapped log, so a cap can admit it and not the `job_end` after it.
-    fn start_line_len() -> u64 {
-        let h = harness("measure");
-        h.once(start("discovery", &["192.168.1.7"]));
-        let text =
-            fs::read_to_string(h.dir.audit_dir().join(crate::scan::audit::AUDIT_FILE)).unwrap();
-        text.lines().next().unwrap().len() as u64 + 1
-    }
-
     #[test]
     fn end_record_failure_breaks_the_log_and_refuses_later_starts() {
-        let cap = start_line_len() + 10;
-        let mut h = harness_with("no-end", true, Some(cap));
+        let mut h = harness("no-end");
+        h.scanner.audit_for_test().fail_writes_after(1);
         assert_eq!(h.once(start("discovery", &["192.168.1.7"])), None);
         let jobs = h.broadcasts();
         assert_eq!(
@@ -1044,6 +1061,64 @@ mod tests {
         assert_eq!(h.dir.audit_lines().len(), 1);
         let reply = h.once(start("discovery", &["192.168.1.7"]));
         assert_eq!(reason(&reply), "audit_unavailable");
+    }
+
+    /// Bytes of the one `job_start` line a start writes, measured on an
+    /// uncapped log.
+    fn start_line_len() -> u64 {
+        let h = harness("measure");
+        h.once(start("discovery", &["192.168.1.7"]));
+        let text =
+            fs::read_to_string(h.dir.audit_dir().join(crate::scan::audit::AUDIT_FILE)).unwrap();
+        text.lines().next().unwrap().len() as u64 + 1
+    }
+
+    #[test]
+    fn a_start_without_room_for_its_end_is_refused() {
+        let mut h = harness_with("no-room", true, Some(start_line_len() + 10));
+        assert_eq!(
+            reason(&h.once(start("discovery", &["192.168.1.7"]))),
+            "audit_unavailable"
+        );
+        assert!(h.broadcasts().is_empty());
+        assert!(h.dir.audit_lines().is_empty());
+    }
+
+    #[test]
+    fn refusal_flood_cannot_lock_out_jobs() {
+        let mut h = harness_with("flood", true, Some(64 * 1024));
+        let long: Vec<String> = (0..200)
+            .map(|i| format!("10.{}.{}.1", i / 250, i % 250))
+            .collect();
+        let long: Vec<&str> = long.iter().map(String::as_str).collect();
+        for _ in 0..400 {
+            assert_eq!(reason(&h.once(start("discovery", &long))), "rejected");
+        }
+        let refused = h.dir.audit_lines().len();
+        assert!(
+            refused > 0 && refused < 400,
+            "refusals stopped being written: {refused}"
+        );
+        assert_eq!(h.once(start("discovery", &["192.168.1.7"])), None);
+        let jobs = h.broadcasts();
+        assert_eq!(jobs.len(), 2, "a job still starts and ends: {jobs:?}");
+        let lines = h.dir.audit_lines();
+        assert_eq!(lines[lines.len() - 2]["record"], "job_start");
+        assert_eq!(lines[lines.len() - 1]["record"], "job_end");
+    }
+
+    #[test]
+    fn refused_record_keeps_the_first_16_targets_and_the_count() {
+        let h = harness("refused-size");
+        let many: Vec<String> = (0..40).map(|i| format!("10.0.0.{i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        h.once(start("discovery", &many));
+        let line = &h.dir.audit_lines()[0];
+        assert_eq!(line["record"], "job_refused");
+        assert_eq!(line["requested"].as_array().unwrap().len(), 16);
+        assert_eq!(line["requested"][0], "10.0.0.0");
+        assert_eq!(line["requestedCount"], 40);
+        assert!(line["detail"].as_str().unwrap().len() <= 512);
     }
 
     #[test]

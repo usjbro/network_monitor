@@ -4952,13 +4952,7 @@ where
                                 // off or the queue is full.
                                 let refusal = match &scan_queue {
                                     None => capture_agent::scan::dispatch::handle_disabled(&message),
-                                    Some(queue) => match queue.try_send(message) {
-                                        Ok(()) => None,
-                                        Err(tokio::sync::mpsc::error::TrySendError::Full(message))
-                                        | Err(tokio::sync::mpsc::error::TrySendError::Closed(message)) => {
-                                            capture_agent::scan::dispatch::queue_full(&message)
-                                        }
-                                    },
+                                    Some(lanes) => lanes.queue(message),
                                 };
                                 if let Some(reply) = refusal {
                                     if write_half.write_all(wire::encode_event(&reply).as_bytes()).await.is_err() {
@@ -9165,6 +9159,28 @@ mod scan_control_tests {
             assert_eq!(types(&got), ["scan_job", "scan_job"], "{got:?}");
             assert_eq!(got[1]["state"], "failed");
         }
+    }
+
+    #[tokio::test]
+    async fn slow_resolver_does_not_block_cancel_on_the_same_connection() {
+        let dir = Dir::new("slow-cancel");
+        let (trace_tx, _) = broadcast::channel(64);
+        let ctx = scanning(&dir, &trace_tx, Duration::from_secs(2));
+        let (peer, _) = connect_with_scanning(&trace_tx, Some(ctx));
+        let (mut lines, mut write) = split(peer);
+        drain(&mut lines, Duration::from_millis(200)).await;
+        write.write_all(HOSTNAME).await.unwrap();
+        write
+            .write_all(b"{\"type\":\"cancel_scan\",\"id\":\"sj-1-99\"}\n")
+            .await
+            .unwrap();
+        let reply = drain(&mut lines, Duration::from_millis(500)).await;
+        assert_eq!(
+            types(&reply),
+            ["scan_error"],
+            "cancel waited behind the resolver"
+        );
+        assert_eq!(reply[0]["reason"], "not_found");
     }
 
     #[tokio::test]

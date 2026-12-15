@@ -20,6 +20,12 @@ pub const AUDIT_FILE: &str = "audit.jsonl";
 /// Rule 7: raising it needs an approved plan).
 pub const MAX_AUDIT_BYTES: u64 = 16 * 1024 * 1024;
 const DAY_MS: u64 = 86_400_000;
+/// A `job_refused` record keeps this many of the requested targets.
+pub const MAX_REFUSED_TARGETS: usize = 16;
+/// Room the `job_end` record may need beyond its `job_start`'s size.
+pub const END_RECORD_SLACK: u64 = 512;
+/// A `job_refused` record's `detail` is cut to this many bytes.
+pub const MAX_REFUSED_DETAIL_BYTES: usize = 512;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -75,6 +81,10 @@ pub struct AuditRecord {
     pub scope: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested: Option<Vec<String>>,
+    /// How many targets were asked for, when `requested` holds only the
+    /// first [`MAX_REFUSED_TARGETS`] (a `job_refused` record).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_count: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,8 +123,15 @@ pub fn default_dir() -> Result<PathBuf, Rejection> {
 
 pub struct AuditLog {
     file: Mutex<File>,
+    /// The checked directory, for pruning when the log fills; `None` for a
+    /// log built from a bare file (tests).
+    dir: Option<PathBuf>,
+    retention_days: u32,
     cap: u64,
     broken: AtomicBool,
+    /// Writes left before every write fails (tests only).
+    #[cfg(test)]
+    fail_after: Mutex<Option<usize>>,
 }
 
 fn dir_error(detail: impl Into<String>) -> Rejection {
@@ -140,30 +157,62 @@ impl AuditLog {
     ) -> Result<AuditLog, Rejection> {
         check_dir(dir)?;
         let path = dir.join(AUDIT_FILE);
-        let cutoff = now_ms.saturating_sub(u64::from(retention_days) * DAY_MS);
-        prune(dir, &path, cutoff)?;
-        let file = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&path)
-            .map_err(|e| io_file_error(&path, &e))?;
-        check_file(&file, &path)?;
-        Ok(AuditLog::from_file(file, cap))
+        prune(dir, &path, cutoff(now_ms, retention_days))?;
+        let file = open_append(&path)?;
+        let mut log = AuditLog::from_file(file, cap);
+        log.dir = Some(dir.to_path_buf());
+        log.retention_days = retention_days;
+        Ok(log)
     }
 
     pub(crate) fn from_file(file: File, cap: u64) -> AuditLog {
         AuditLog {
             file: Mutex::new(file),
+            dir: None,
+            retention_days: 0,
             cap,
             broken: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_after: Mutex::new(None),
         }
     }
 
-    /// Writes `record` as one line. Refused with `audit.full` over the cap;
-    /// a failed write returns `audit.write` and marks the log broken.
+    /// A job record (`job_end`, or a `job_start` through
+    /// [`AuditLog::append_reserving`]): may use the whole cap.
     pub fn append(&self, record: &AuditRecord) -> Result<(), Rejection> {
+        self.append_within(record, self.cap, 0)
+    }
+
+    /// As [`AuditLog::append`], but also leaves `reserve` bytes free, so the
+    /// `job_end` a `job_start` promises always has room.
+    pub fn append_reserving(&self, record: &AuditRecord, reserve: u64) -> Result<(), Rejection> {
+        self.append_within(record, self.cap, reserve)
+    }
+
+    /// A record nobody's job depends on (`job_refused`, `policy_reload`):
+    /// refused past three quarters of the cap, so a flood of them can never
+    /// leave job records without room.
+    pub fn append_soft(&self, record: &AuditRecord) -> Result<(), Rejection> {
+        self.append_within(record, self.cap / 4 * 3, 0)
+    }
+
+    /// Makes every write after the next `n` fail, as a full disk would.
+    #[cfg(test)]
+    pub(crate) fn fail_writes_after(&self, n: usize) {
+        *self.fail_after.lock().unwrap() = Some(n);
+    }
+
+    /// Writes `record` as one line if the log stays within `limit` with
+    /// `reserve` bytes to spare. When it wouldn't, lines older than the
+    /// retention are pruned first (a long-running agent would otherwise
+    /// only prune at startup), then it is refused with `audit.full`. A
+    /// failed write returns `audit.write` and marks the log broken.
+    fn append_within(
+        &self,
+        record: &AuditRecord,
+        limit: u64,
+        reserve: u64,
+    ) -> Result<(), Rejection> {
         if self.is_broken() {
             return Err(Rejection::new(
                 "audit.write",
@@ -173,16 +222,36 @@ impl AuditLog {
         let mut line =
             serde_json::to_vec(record).map_err(|e| Rejection::new("audit.write", e.to_string()))?;
         line.push(b'\n');
+        let needed = line.len() as u64 + reserve;
         let mut file = self.file.lock().unwrap_or_else(|e| e.into_inner());
-        let size = match file.metadata() {
+        let mut size = match file.metadata() {
             Ok(meta) => meta.len(),
             Err(e) => return Err(self.fail(&e)),
         };
-        if size + line.len() as u64 > self.cap {
+        if size + needed > limit {
+            if let Some(dir) = &self.dir {
+                let path = dir.join(AUDIT_FILE);
+                if prune(dir, &path, cutoff(record.at, self.retention_days))? {
+                    *file = open_append(&path)?;
+                    size = file.metadata().map_err(|e| self.fail(&e))?.len();
+                }
+            }
+        }
+        if size + needed > limit {
             return Err(Rejection::new(
                 "audit.full",
-                format!("the audit log has reached {} bytes", self.cap),
+                format!("the audit log has reached its {limit}-byte limit"),
             ));
+        }
+        #[cfg(test)]
+        {
+            let mut left = self.fail_after.lock().unwrap();
+            if let Some(n) = left.as_mut() {
+                if *n == 0 {
+                    return Err(self.fail(&io::Error::other("injected write failure")));
+                }
+                *n -= 1;
+            }
         }
         file.write_all(&line).map_err(|e| self.fail(&e))
     }
@@ -200,6 +269,22 @@ impl AuditLog {
         self.mark_broken();
         Rejection::new("audit.write", e.to_string())
     }
+}
+
+fn cutoff(now_ms: u64, retention_days: u32) -> u64 {
+    now_ms.saturating_sub(u64::from(retention_days) * DAY_MS)
+}
+
+fn open_append(path: &Path) -> Result<File, Rejection> {
+    let file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|e| io_file_error(path, &e))?;
+    check_file(&file, path)?;
+    Ok(file)
 }
 
 fn io_file_error(path: &Path, e: &io::Error) -> Rejection {
@@ -266,15 +351,16 @@ fn check_file(file: &File, path: &Path) -> Result<(), Rejection> {
 
 /// Drops lines whose `at` is before `cutoff`. A line it can't read is kept:
 /// pruning never destroys what it can't date. Rewrites through a 0600
-/// temporary file and a rename, only when something is dropped.
-fn prune(dir: &Path, path: &Path, cutoff: u64) -> Result<(), Rejection> {
+/// temporary file and a rename, only when something is dropped; returns
+/// whether it did.
+fn prune(dir: &Path, path: &Path, cutoff: u64) -> Result<bool, Rejection> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
     {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(io_file_error(path, &e)),
     };
     check_file(&file, path)?;
@@ -296,7 +382,7 @@ fn prune(dir: &Path, path: &Path, cutoff: u64) -> Result<(), Rejection> {
         kept.push(b'\n');
     }
     if !dropped {
-        return Ok(());
+        return Ok(false);
     }
     let tmp = dir.join(format!("{AUDIT_FILE}.tmp"));
     let _ = fs::remove_file(&tmp);
@@ -310,7 +396,8 @@ fn prune(dir: &Path, path: &Path, cutoff: u64) -> Result<(), Rejection> {
     out.write_all(&kept)
         .and_then(|()| out.sync_all())
         .map_err(|e| io_file_error(&tmp, &e))?;
-    fs::rename(&tmp, path).map_err(|e| io_file_error(path, &e))
+    fs::rename(&tmp, path).map_err(|e| io_file_error(path, &e))?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -464,6 +551,84 @@ mod tests {
         assert_eq!(err.rule, "audit.full");
         assert_eq!(lines(&dir.audit_dir()).len(), 1);
         assert!(!log.is_broken(), "full is not broken: pruning frees it");
+    }
+
+    fn line_len(at: u64) -> u64 {
+        serde_json::to_vec(&record(at)).unwrap().len() as u64 + 1
+    }
+
+    #[test]
+    fn soft_records_stop_at_three_quarters_of_the_cap() {
+        let dir = Dir::new("soft");
+        let len = line_len(NOW);
+        // Room for exactly three lines; three quarters of it holds two.
+        let log = AuditLog::open_with_cap(&dir.audit_dir(), 3, NOW, len * 3).unwrap();
+        log.append_soft(&record(NOW)).unwrap();
+        log.append_soft(&record(NOW)).unwrap();
+        assert_eq!(
+            log.append_soft(&record(NOW)).unwrap_err().rule,
+            "audit.full"
+        );
+        log.append(&record(NOW)).unwrap();
+        assert_eq!(lines(&dir.audit_dir()).len(), 3);
+    }
+
+    #[test]
+    fn a_reserving_append_needs_room_for_the_reserve_too() {
+        let dir = Dir::new("reserve");
+        let len = line_len(NOW);
+        let log = AuditLog::open_with_cap(&dir.audit_dir(), 3, NOW, len * 2).unwrap();
+        assert_eq!(
+            log.append_reserving(&record(NOW), len + 1)
+                .unwrap_err()
+                .rule,
+            "audit.full"
+        );
+        log.append_reserving(&record(NOW), len).unwrap();
+        log.append(&record(NOW)).unwrap();
+        assert_eq!(lines(&dir.audit_dir()).len(), 2);
+    }
+
+    #[test]
+    fn a_full_log_prunes_expired_lines_and_retries() {
+        let dir = Dir::new("runtime-prune");
+        let old = NOW - 4 * DAY_MS;
+        let len = line_len(old);
+        let log = AuditLog::open_with_cap(&dir.audit_dir(), 3, old, len * 2).unwrap();
+        log.append(&record(old)).unwrap();
+        log.append(&record(old)).unwrap();
+        // Four days later, on a long-running agent: the old lines expired.
+        log.append(&record(NOW)).unwrap();
+        let lines = lines(&dir.audit_dir());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains(&NOW.to_string()));
+        assert_eq!(mode(&dir.audit_dir().join(AUDIT_FILE)), 0o600);
+        log.append(&record(NOW)).unwrap();
+        assert_eq!(
+            super::tests::lines(&dir.audit_dir()).len(),
+            2,
+            "appends go to the new file"
+        );
+    }
+
+    #[test]
+    fn a_full_log_with_nothing_expired_stays_full() {
+        let dir = Dir::new("still-full");
+        let len = line_len(NOW);
+        let log = AuditLog::open_with_cap(&dir.audit_dir(), 3, NOW, len).unwrap();
+        log.append(&record(NOW)).unwrap();
+        assert_eq!(log.append(&record(NOW)).unwrap_err().rule, "audit.full");
+        assert!(!log.is_broken());
+    }
+
+    #[test]
+    fn fail_writes_after_lets_n_writes_through() {
+        let dir = Dir::new("fail-after");
+        let log = AuditLog::open(&dir.audit_dir(), 3, NOW).unwrap();
+        log.fail_writes_after(1);
+        log.append(&record(NOW)).unwrap();
+        assert_eq!(log.append(&record(NOW)).unwrap_err().rule, "audit.write");
+        assert!(log.is_broken());
     }
 
     #[test]

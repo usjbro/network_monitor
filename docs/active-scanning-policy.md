@@ -89,6 +89,7 @@ A request names a scope, its targets (empty means the whole scope), a port set, 
 | The port set is allowed | `ports`, `allow_all_ports` |
 | The profile exists and is no less gentle than the scope's (rate no higher, `tcp_only` and no-greetings kept) | `profiles` |
 | At most 256 targets, each well formed | `request.target` |
+| At most 16 targets are hostnames (each is a blocking lookup) | `request.hostnames` |
 | Each hostname resolves, once, to 1–64 addresses, none of them never scanned | `request.resolve` (names the address) |
 | Every target and every resolved address lies entirely inside the scope's include | `scopes.include` (the whole request fails; nothing is trimmed) |
 | No public address unless `allow_public` | `allow_public` |
@@ -103,7 +104,7 @@ These are the stable names a refusal can carry.
 
 **When the file loads:** `policy.file`, `policy.schema`, `policy.version`, `scopes`, `scopes.include`, `scopes.exclude`, `scopes.entries`, `allow_public`, `allow_all_ports`, `max_addresses_per_job`, `ports`, `rates`, `profiles`, `fragile_hosts`, `windows`, `schedules`, `announce`, `retention_days`.
 
-**When a request is checked:** `request.scope`, `request.ticket`, `require_ticket`, `ports`, `allow_all_ports`, `profiles`, `request.target`, `request.resolve`, `scopes.include`, `allow_public`, `request.empty`, `max_addresses_per_job`.
+**When a request is checked:** `request.scope`, `request.ticket`, `require_ticket`, `ports`, `allow_all_ports`, `profiles`, `request.target`, `request.hostnames`, `request.resolve`, `scopes.include`, `allow_public`, `request.empty`, `max_addresses_per_job`.
 
 ## Audit log (KAN-402)
 
@@ -111,8 +112,8 @@ Every scan request the policy is asked about leaves a record, so an operator or 
 
 - **Where:** `~/.network-monitor/scan/audit.jsonl`, one JSON object per line. The agent creates the directory with mode 0700 if it is missing and refuses it if it is a symlink, owned by another user, or not 0700. The file is 0600, opened for append without following a symlink.
 - **Records:** `job_start` and `job_end` for every job, `job_refused` for a request the policy refused (with `rule` and `detail`), and `policy_reload` with its `outcome`. A job record holds the job id, method, scope, requested targets, effective address count, port set, profile, rates (the policy's, plus the profile's per-host rate), ticket, `requestedBy` (how the caller authenticated, and the mTLS certificate subject when it came through the front door), `source` (the scope's interface and the `announce` addresses) and `policySha256`, the hash of the policy file it ran under.
-- **Fails closed:** if the `job_start` record can't be written, the job doesn't start (`audit_unavailable`). If a `job_end` record can't be written, the job still ends, the agent logs it, and no further job starts until the agent restarts. Starts that fail validation or the rate limit write nothing, so a caller can't fill the log with refusals.
-- **Bounded:** at 16 MiB new records are refused, and so new jobs. At startup, lines older than `retention_days` (3 by default, Standing Rule 7) are pruned; a line the agent can't read is kept. Raising either limit needs an approved plan. The scan store (KAN-403) takes over retention later.
+- **Fails closed:** if the `job_start` record can't be written, the job doesn't start (`audit_unavailable`). A `job_start` is written only if there is also room for its `job_end`. If a `job_end` record still can't be written (a write error), the job still ends, the agent logs it, and no further job starts until the agent restarts. Starts that fail validation or the rate limit write nothing.
+- **Bounded:** the log holds at most 16 MiB. Records no job depends on (`job_refused`, `policy_reload`) stop being written at three quarters of that, so a flood of refused requests can't use up the room job records need; a `job_refused` record keeps only the first 16 requested targets (with `requestedCount`) and 512 bytes of `detail`. At startup, and again whenever a record would not fit, lines older than `retention_days` (3 by default, Standing Rule 7) are pruned; a line the agent can't read is kept. Only if the log is still full are new jobs refused. Retention comes from the policy the agent started with (3 days if none loaded); a reload doesn't change it until restart. Raising either limit needs an approved plan. The scan store (KAN-403) takes over retention later.
 - **No secrets:** the record never holds a token. A ticket isn't a secret.
 
 ## Tests
