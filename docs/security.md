@@ -156,6 +156,17 @@ Writing a live capture to disk, or replaying one, is the point at which this too
 
 **DNS TXT redaction covers the decoded field only (JAM-21).** A `dns.answer.<i>.data` value for a TXT record is redacted when its key looks sensitive (`authorization=...`, `Cookie: a=b`, a `Bearer ...` value; escaped whitespace and the `=` or `:` separator are handled). Redaction runs on the decoded field the UI shows. The packet event's `hexDump` (first 64 payload bytes) and any capture file hold the raw bytes, so a TXT secret stays readable there. Only the key before the first `=` or `:` is checked, so a sensitive key later in the text (`v=1; cookie=x`) is not redacted, and a bearer token is caught only at the start of the text, after any whitespace. Treat a capture file as containing every DNS TXT value sent in the clear.
 
+## Scan policy file (KAN-401)
+
+Active scanning (epic KAN-400, not built yet) will be authorized by a policy file that the agent enforces, not by the relay or the browser. It's the first policy file Standing Rule 8 asks for.
+- **The file:** it gets the same checks as `AGENT_TOKEN_FILE`: its directory is owned by the agent's user with mode 0700, and the file is 0600 or 0400 and not a symlink.
+- **Limits in code:** the policy can't exceed them; a value over a limit is refused, not reduced.
+- **Addresses never scanned:** loopback, multicast, cloud metadata, and the well-known IPv6 blocks that embed an IPv4 address (a site's own NAT64 prefix has to be excluded by the policy).
+- **Public addresses:** refused unless `allow_public` is set and an include names them.
+- **Not wired in yet:** the code is a library; KAN-402 loads it behind `ACTIVE_SCAN=1`.
+
+Reference: `docs/active-scanning-policy.md`. The full "Scanning" guidance (authorization to scan, fragile networks) comes with KAN-411.
+
 ## Dependency hygiene
 
 Given active, ongoing npm supply-chain attacks (compromised popular packages, credential-stealing worms propagating through maintainer accounts) are a real and current threat as of this writing, this repo enforces:
