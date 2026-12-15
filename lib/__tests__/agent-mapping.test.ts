@@ -246,6 +246,25 @@ describe('mapTracerouteHopEvent', () => {
     const event = { type: 'traceroute_hop', targetIp: '93.184.216.34', hopNumber: 4 };
     expect(() => mapTracerouteHopEvent(event)).toThrow('missing "hop" field');
   });
+
+  // KAN-226: with MEASUREMENTS=1 the agent adds the hop's traceroute session.
+  it('keeps a sessionId when present', () => {
+    const event = { type: 'traceroute_hop', hop: { targetIp: '198.51.100.9', hopNumber: 1, sessionId: 'ms-1765700000000-0' } };
+    expect(mapTracerouteHopEvent(event).sessionId).toBe('ms-1765700000000-0');
+  });
+
+  it('keeps the hop and drops a sessionId that is not a string', () => {
+    const event = { type: 'traceroute_hop', hop: { targetIp: '198.51.100.9', hopNumber: 1, sessionId: 7 } };
+    const hop = mapTracerouteHopEvent(event);
+    expect(hop.hopNumber).toBe(1);
+    expect(hop.sessionId).toBeUndefined();
+  });
+
+  it('leaves sessionId undefined when absent', () => {
+    const event = { type: 'traceroute_hop', hop: { targetIp: '198.51.100.9', hopNumber: 1 } };
+    expect(mapTracerouteHopEvent(event)).not.toHaveProperty('sessionId', expect.anything());
+    expect(mapTracerouteHopEvent(event).sessionId).toBeUndefined();
+  });
 });
 
 describe('mapProtocolHierarchyEvent', () => {

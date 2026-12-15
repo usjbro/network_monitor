@@ -53,6 +53,8 @@ import {
   mapProtocolHierarchyEvent,
   mapServiceTimeUpdateEvent,
   mapSystemStatsEvent,
+  mapMeasurementErrorEvent,
+  mapMeasurementStateEvent,
   mapTracerouteHopEvent,
   mergeLayerStats,
   mapIoBucketsEvent,
@@ -66,7 +68,7 @@ import { applyEnrichmentEvent, replaceConnections, withoutEnrichment } from '@/l
 import { ClosedTombstones } from '@/lib/closed-tombstones';
 import { CompleteTick, TickAssembler } from '@/lib/tick-assembler';
 import { EnrichmentMap, replaceHostRows, withEnrichment } from '@/lib/rollup-state';
-import { isTraceComplete, mergeGeoHopUpdate, mergeTracerouteHop } from '@/lib/traceroute-state';
+import { endedTraceTarget, isTraceComplete, mergeGeoHopUpdate, mergeTracerouteHop } from '@/lib/traceroute-state';
 import { HeaderBar } from '@/components/HeaderBar';
 import { DashboardView } from '@/components/DashboardView';
 import { LayerDetailView } from '@/components/LayerDetailView';
@@ -630,6 +632,16 @@ export default function TerminalApp() {
           if (isTraceComplete(hop, hop.targetIp)) {
             setTraceInFlight((prev) => ({ ...prev, [connectionId]: false }));
           }
+        }
+      }
+      // KAN-226 (MEASUREMENTS=1): a trace can end without a final hop.
+      if (data.type === 'measurement_state' || data.type === 'measurement_error') {
+        const target = endedTraceTarget(
+          data.type === 'measurement_state' ? mapMeasurementStateEvent(data) : mapMeasurementErrorEvent(data)
+        );
+        const connectionId = target === undefined ? undefined : targetIpToConnectionId.current.get(target);
+        if (connectionId) {
+          setTraceInFlight((prev) => ({ ...prev, [connectionId]: false }));
         }
       }
       if (data.type === 'io_series_status') {

@@ -12,9 +12,13 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::time::{timeout, Instant};
+
+use crate::measurement::runner::{CancelToken, Measurement, SampleSink};
+use crate::measurement::{Failure, FailureReason};
 
 #[derive(Debug, Clone)]
 pub struct HopResult {
@@ -184,7 +188,7 @@ pub fn parse_icmp_reply(bytes: &[u8]) -> Option<ParsedIcmpReply> {
 
 const HOP_CEILING: u8 = 30;
 const PER_HOP_TIMEOUT: Duration = Duration::from_secs(1);
-const PER_HOP_RETRIES: u8 = 3;
+pub(crate) const PER_HOP_RETRIES: u8 = 3;
 const TOTAL_TRACE_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// A boxed, `Send` future carrying one probe attempt's result. Boxing is
@@ -198,13 +202,24 @@ type BoxedProbeFuture<'a> = Pin<Box<dyn Future<Output = Option<(String, f64)>> +
 /// implementation (`ProbeSession`) sends genuine ICMP packets; tests use a
 /// fake that never replies, so `cargo test`'s default run never touches a
 /// socket or the network — see `mod tests` below.
-trait Prober {
+pub(crate) trait Prober {
     fn probe<'a>(
         &'a mut self,
         target_ip: &'a str,
         ttl: u8,
         timeout_duration: Duration,
     ) -> BoxedProbeFuture<'a>;
+}
+
+impl<P: Prober + ?Sized> Prober for Box<P> {
+    fn probe<'a>(
+        &'a mut self,
+        target_ip: &'a str,
+        ttl: u8,
+        timeout_duration: Duration,
+    ) -> BoxedProbeFuture<'a> {
+        (**self).probe(target_ip, ttl, timeout_duration)
+    }
 }
 
 /// One ICMP ping-socket, opened once per traceroute run (not once per
@@ -319,24 +334,63 @@ pub async fn run_traceroute_with_timeouts(
     .await)
 }
 
-/// The actual bounded probe loop (hop ceiling / per-hop timeout+retry /
-/// total-trace timeout / progressive `on_hop`), generic over the probe
-/// mechanism so it can run against a real socket (production, and the
-/// `#[ignore]`d live integration test below) or a fake that never replies
-/// (the two hermetic bounding tests below — no socket, no network).
-async fn run_traceroute_loop<P: Prober>(
+/// The bounded probe loop with today's signature: no per-attempt callback
+/// and no cancellation. Kept so the existing callers and tests are unchanged.
+pub(crate) async fn run_traceroute_loop<P: Prober>(
     target_ip: &str,
     per_hop_timeout: Duration,
     total_trace_timeout: Duration,
+    on_hop: impl FnMut(HopResult),
+    prober: P,
+) -> Vec<HopResult> {
+    run_probe_loop(
+        target_ip,
+        per_hop_timeout,
+        Some(total_trace_timeout),
+        on_hop,
+        |_| {},
+        None,
+        prober,
+    )
+    .await
+}
+
+/// One probe attempt's outcome, reported as it happens. `attempt` counts
+/// from 0 within its hop; `address` and `rtt_ms` are both `None` when the
+/// attempt got no reply.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttemptResult {
+    pub hop: u8,
+    pub attempt: u8,
+    pub address: Option<String>,
+    pub rtt_ms: Option<f64>,
+}
+
+/// The actual bounded probe loop (hop ceiling / per-hop timeout+retry /
+/// optional total-trace timeout / progressive `on_hop` and `on_attempt`),
+/// generic over the probe mechanism so it can run against a real socket
+/// (production, and the `#[ignore]`d live integration test below) or a fake
+/// (the hermetic tests below — no socket, no network).
+///
+/// `total_trace_timeout: None` leaves the deadline to the caller (the
+/// measurement runner owns it). With a `cancel` token, each probe wait
+/// races it, and a cancel returns the hops finished so far at once.
+async fn run_probe_loop<P: Prober>(
+    target_ip: &str,
+    per_hop_timeout: Duration,
+    total_trace_timeout: Option<Duration>,
     mut on_hop: impl FnMut(HopResult),
+    mut on_attempt: impl FnMut(AttemptResult),
+    mut cancel: Option<CancelToken>,
     mut prober: P,
 ) -> Vec<HopResult> {
     // Wall-clock monotonic deadline: traceroute bounds real probe time, not capture timestamps.
-    let deadline = Instant::now() + total_trace_timeout;
+    let deadline = total_trace_timeout.map(|t| Instant::now() + t);
+    let past_deadline = || deadline.is_some_and(|d| Instant::now() >= d);
     let mut results = Vec::new();
 
     for ttl in 1..=HOP_CEILING {
-        if Instant::now() >= deadline {
+        if past_deadline() {
             break;
         }
         let mut hop = HopResult {
@@ -344,18 +398,31 @@ async fn run_traceroute_loop<P: Prober>(
             hop_ip: None,
             rtt_ms: None,
         };
-        for _attempt in 0..PER_HOP_RETRIES {
-            if Instant::now() >= deadline {
+        for attempt in 0..PER_HOP_RETRIES {
+            if past_deadline() {
                 break;
             }
-            match prober.probe(target_ip, ttl, per_hop_timeout).await {
-                Some((ip, rtt)) => {
-                    hop.hop_ip = Some(ip);
-                    hop.rtt_ms = Some(rtt);
-                    break;
-                }
-                None => continue, // this attempt timed out — retry, up to PER_HOP_RETRIES
+            let probe = prober.probe(target_ip, ttl, per_hop_timeout);
+            let answer = match cancel.as_mut() {
+                Some(token) => tokio::select! {
+                    biased;
+                    _ = token.cancelled() => return results,
+                    answer = probe => answer,
+                },
+                None => probe.await,
+            };
+            on_attempt(AttemptResult {
+                hop: ttl,
+                attempt,
+                address: answer.as_ref().map(|(ip, _)| ip.clone()),
+                rtt_ms: answer.as_ref().map(|(_, rtt)| *rtt),
+            });
+            if let Some((ip, rtt)) = answer {
+                hop.hop_ip = Some(ip);
+                hop.rtt_ms = Some(rtt);
+                break;
             }
+            // this attempt timed out — retry, up to PER_HOP_RETRIES
         }
         let destination_reached = hop.hop_ip.as_deref() == Some(target_ip);
         on_hop(hop.clone());
@@ -365,6 +432,146 @@ async fn run_traceroute_loop<P: Prober>(
         }
     }
     results
+}
+
+type ProberFactory = dyn Fn() -> io::Result<Box<dyn Prober + Send>> + Send + Sync;
+
+/// Traceroute as a measurement kind (KAN-226). Probe limits stay the
+/// constants above; the runner owns the deadline (at most 45 s) and
+/// cancellation. One sample per probe attempt; the summary reports observed
+/// values per hop, never statistics (a hop is answered at most once).
+#[derive(Clone)]
+pub struct TracerouteKind {
+    open: Arc<ProberFactory>,
+}
+
+impl TracerouteKind {
+    /// The production kind: each run opens its own ICMP ping socket.
+    pub fn new() -> TracerouteKind {
+        TracerouteKind::with_prober(|| {
+            ProbeSession::open().map(|s| Box::new(s) as Box<dyn Prober + Send>)
+        })
+    }
+
+    fn with_prober(
+        open: impl Fn() -> io::Result<Box<dyn Prober + Send>> + Send + Sync + 'static,
+    ) -> TracerouteKind {
+        TracerouteKind {
+            open: Arc::new(open),
+        }
+    }
+}
+
+impl Default for TracerouteKind {
+    fn default() -> Self {
+        TracerouteKind::new()
+    }
+}
+
+/// `rtt_ms` as whole microseconds, rounded half away from zero.
+fn rtt_us(rtt_ms: f64) -> u64 {
+    (rtt_ms * 1000.0).round() as u64
+}
+
+#[derive(Default)]
+struct HopTally {
+    address: Option<String>,
+    rtt_us: Option<u64>,
+    unanswered: u8,
+}
+
+impl Measurement for TracerouteKind {
+    const KIND: &'static str = "traceroute";
+    const VERSION: u16 = 1;
+    const MAX_DEADLINE: Duration = TOTAL_TRACE_TIMEOUT;
+
+    fn validate(
+        &self,
+        target: IpAddr,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value, Failure> {
+        if target.is_ipv6() {
+            return Err(Failure::new(FailureReason::Unsupported, "IPv4 only"));
+        }
+        if params.as_object().is_none_or(|p| !p.is_empty()) {
+            return Err(Failure::new(
+                FailureReason::InvalidConfig,
+                "traceroute takes no parameters in v1; only the deadline can be set",
+            ));
+        }
+        Ok(serde_json::json!({
+            "maxHops": HOP_CEILING,
+            "perHopTimeoutMs": PER_HOP_TIMEOUT.as_millis() as u64,
+            "attemptsPerHop": PER_HOP_RETRIES,
+        }))
+    }
+
+    fn run(
+        &self,
+        target: IpAddr,
+        _effective: serde_json::Value,
+        sink: SampleSink,
+        cancel: CancelToken,
+    ) -> impl Future<Output = Result<serde_json::Value, Failure>> + Send + 'static {
+        let open = self.open.clone();
+        async move {
+            let prober = open().map_err(|e| {
+                Failure::new(
+                    FailureReason::LocalError,
+                    format!("ICMP probe socket unavailable: {e}"),
+                )
+            })?;
+            let target = target.to_string();
+            let mut tally: Vec<HopTally> = Vec::new();
+            let hops = run_probe_loop(
+                &target,
+                PER_HOP_TIMEOUT,
+                None,
+                |_| {},
+                |a| {
+                    let rtt = a.rtt_ms.map(rtt_us);
+                    sink.push(serde_json::json!({
+                        "hop": a.hop,
+                        "attempt": a.attempt,
+                        "address": a.address,
+                        "rttUs": rtt,
+                    }));
+                    let i = usize::from(a.hop - 1);
+                    if tally.len() <= i {
+                        tally.resize_with(i + 1, HopTally::default);
+                    }
+                    match a.address {
+                        Some(address) => {
+                            tally[i].address = Some(address);
+                            tally[i].rtt_us = rtt;
+                        }
+                        None => tally[i].unanswered += 1,
+                    }
+                },
+                Some(cancel),
+                prober,
+            )
+            .await;
+            let reached = hops.last().and_then(|h| h.hop_ip.as_deref()) == Some(target.as_str());
+            let per_hop: Vec<serde_json::Value> = tally
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    serde_json::json!({
+                        "hop": i + 1,
+                        "address": t.address,
+                        "observedRttUs": t.rtt_us,
+                        "unansweredAttempts": t.unanswered,
+                    })
+                })
+                .collect();
+            Ok(serde_json::json!({
+                "reachedTarget": reached,
+                "hops": hops.len(),
+                "perHop": per_hop,
+            }))
+        }
+    }
 }
 
 /// Sends one ICMP Echo Request at the given TTL on `session`'s socket and
@@ -437,6 +644,60 @@ async fn send_probe_and_await_reply(
     .flatten();
 
     reply_ip.map(|ip| (ip, started.elapsed().as_secs_f64() * 1000.0))
+}
+
+/// Test doubles shared by this file's tests and `measurement::trace_route`'s.
+#[cfg(test)]
+pub(crate) mod scripted {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// A scripted prober: `answers[ttl] = (attempt that answers, address,
+    /// rtt_ms)`. Any other attempt waits out its timeout and gets nothing.
+    /// `hang` makes every probe wait that long instead. `calls[ttl]` counts
+    /// the probes sent at each TTL.
+    #[derive(Clone, Default)]
+    pub(crate) struct Scripted {
+        pub(crate) answers: HashMap<u8, (u8, &'static str, f64)>,
+        pub(crate) hang: Option<Duration>,
+        pub(crate) calls: Arc<Mutex<HashMap<u8, u8>>>,
+    }
+
+    impl Prober for Scripted {
+        fn probe<'a>(
+            &'a mut self,
+            _target_ip: &'a str,
+            ttl: u8,
+            timeout_duration: Duration,
+        ) -> BoxedProbeFuture<'a> {
+            let attempt = {
+                let mut calls = self.calls.lock().unwrap();
+                let n = calls.entry(ttl).or_insert(0);
+                *n += 1;
+                *n - 1
+            };
+            let answer = self.answers.get(&ttl).copied();
+            let hang = self.hang;
+            Box::pin(async move {
+                if let Some(h) = hang {
+                    tokio::time::sleep(h).await;
+                    return None;
+                }
+                match answer {
+                    Some((on, ip, rtt)) if on == attempt => Some((ip.to_string(), rtt)),
+                    _ => {
+                        tokio::time::sleep(timeout_duration).await;
+                        None
+                    }
+                }
+            })
+        }
+    }
+
+    pub(crate) fn kind(prober: Scripted) -> TracerouteKind {
+        TracerouteKind::with_prober(move || Ok(Box::new(prober.clone()) as Box<dyn Prober + Send>))
+    }
 }
 
 #[cfg(test)]
@@ -585,5 +846,227 @@ mod tests {
             Some("127.0.0.1"),
             "loopback should answer hop 1 directly"
         );
+    }
+
+    // ---- KAN-226 Task 8: traceroute as a Measurement ----
+
+    use super::scripted::{kind, Scripted};
+    use crate::measurement::runner::{Runner, RunnerEvent};
+    use crate::measurement::store::Store;
+    use crate::measurement::{FailureReason, Session, SessionId, State};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use tokio::sync::broadcast;
+
+    fn runner() -> (Runner, broadcast::Receiver<RunnerEvent>) {
+        let (tx, rx) = broadcast::channel(4096);
+        (
+            Runner::new(Arc::new(Mutex::new(Store::default_limits())), tx, 0),
+            rx,
+        )
+    }
+
+    async fn finished(
+        r: &Runner,
+        rx: &mut broadcast::Receiver<RunnerEvent>,
+        id: &SessionId,
+    ) -> Session {
+        loop {
+            if let RunnerEvent::State { id: got, state, .. } = rx.recv().await.unwrap() {
+                if &got == id && state.is_terminal() {
+                    return r.store().lock().unwrap().get(id).cloned().unwrap();
+                }
+            }
+        }
+    }
+
+    async fn trace(prober: Scripted, target: &str) -> Session {
+        let (r, mut rx) = runner();
+        let id = r.start(
+            kind(prober),
+            target,
+            serde_json::json!({}),
+            None,
+            None,
+            None,
+        );
+        finished(&r, &mut rx, &id).await
+    }
+
+    fn values(s: &Session) -> Vec<serde_json::Value> {
+        s.samples.iter().map(|x| x.value.clone()).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_attempt_is_a_sample() {
+        let p = Scripted {
+            answers: HashMap::from([(1, (1, "198.51.100.9", 2.0))]),
+            ..Default::default()
+        };
+        let calls = p.calls.clone();
+        let s = trace(p, "198.51.100.9").await;
+        assert_eq!(
+            values(&s),
+            vec![
+                serde_json::json!({ "hop": 1, "attempt": 0, "address": null, "rttUs": null }),
+                serde_json::json!({ "hop": 1, "attempt": 1, "address": "198.51.100.9", "rttUs": 2000 }),
+            ]
+        );
+        assert_eq!(calls.lock().unwrap().get(&1), Some(&2), "no extra probes");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rtt_is_rounded_to_microseconds() {
+        let p = Scripted {
+            answers: HashMap::from([(1, (0, "198.51.100.9", 1.2345))]),
+            ..Default::default()
+        };
+        let s = trace(p, "198.51.100.9").await;
+        assert_eq!(values(&s)[0]["rttUs"], 1235);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_hops_still_complete() {
+        let p = Scripted {
+            answers: HashMap::from([
+                (1, (0, "192.0.2.1", 1.0)),
+                (3, (0, "192.0.2.3", 3.0)),
+                (4, (0, "198.51.100.9", 4.0)),
+            ]),
+            ..Default::default()
+        };
+        let s = trace(p, "198.51.100.9").await;
+        assert_eq!(s.state, State::Completed);
+        let summary = s.summary.unwrap();
+        assert_eq!(summary["reachedTarget"], true);
+        assert_eq!(summary["hops"], 4);
+        assert_eq!(
+            summary["perHop"][1],
+            serde_json::json!({ "hop": 2, "address": null, "observedRttUs": null, "unansweredAttempts": 3 })
+        );
+        assert_eq!(
+            summary["perHop"][3],
+            serde_json::json!({ "hop": 4, "address": "198.51.100.9", "observedRttUs": 4000, "unansweredAttempts": 0 })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ceiling_without_target_completes_unreached() {
+        // Every hop answers from a router, so the 30-hop ceiling ends the
+        // run well inside the 45 s deadline.
+        let p = Scripted {
+            answers: (1..=30).map(|ttl| (ttl, (0, "192.0.2.1", 1.0))).collect(),
+            ..Default::default()
+        };
+        let s = trace(p, "198.51.100.9").await;
+        assert_eq!(s.state, State::Completed);
+        let summary = s.summary.unwrap();
+        assert_eq!(summary["reachedTarget"], false);
+        assert_eq!(summary["hops"], 30);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ipv6_is_unsupported() {
+        let s = trace(Scripted::default(), "::1").await;
+        assert_eq!(s.state, State::Failed);
+        let failure = s.failure.unwrap();
+        assert_eq!(failure.reason, FailureReason::Unsupported);
+        assert_eq!(failure.detail, "IPv4 only");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn params_are_fixed_in_v1() {
+        let (r, mut rx) = runner();
+        let id = r.start(
+            kind(Scripted::default()),
+            "198.51.100.9",
+            serde_json::json!({ "maxHops": 5 }),
+            None,
+            None,
+            None,
+        );
+        let s = finished(&r, &mut rx, &id).await;
+        assert_eq!(s.failure.unwrap().reason, FailureReason::InvalidConfig);
+
+        let id = r.start(
+            kind(Scripted::default()),
+            "198.51.100.9",
+            serde_json::json!({}),
+            None,
+            None,
+            None,
+        );
+        let s = r.store().lock().unwrap().get(&id).cloned().unwrap();
+        assert_eq!(
+            s.params_effective,
+            Some(
+                serde_json::json!({ "maxHops": 30, "perHopTimeoutMs": 1000, "attemptsPerHop": 3 })
+            )
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancel_interrupts_a_probe_wait() {
+        let p = Scripted {
+            hang: Some(Duration::from_secs(1)),
+            ..Default::default()
+        };
+        let calls = p.calls.clone();
+        let (r, mut rx) = runner();
+        let started = tokio::time::Instant::now();
+        let id = r.start(
+            kind(p),
+            "198.51.100.9",
+            serde_json::json!({}),
+            None,
+            None,
+            None,
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        r.cancel(&id);
+        let s = finished(&r, &mut rx, &id).await;
+        assert_eq!(s.state, State::Cancelled);
+        assert!(started.elapsed() <= Duration::from_millis(200));
+        // Nothing probes after the cancel.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(calls.lock().unwrap().values().sum::<u8>(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_itself_stops_at_a_cancel() {
+        // Without the runner: the probe loop returns as soon as its token
+        // is cancelled, rather than waiting out the probe.
+        let (tx, token) = crate::measurement::runner::cancel_pair();
+        let p = Scripted {
+            hang: Some(Duration::from_secs(1)),
+            ..Default::default()
+        };
+        let started = tokio::time::Instant::now();
+        let looped = tokio::spawn(run_probe_loop(
+            "198.51.100.9",
+            PER_HOP_TIMEOUT,
+            None,
+            |_| {},
+            |_| {},
+            Some(token),
+            p,
+        ));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let _ = tx.send(true);
+        let hops = looped.await.unwrap();
+        assert!(started.elapsed() < Duration::from_millis(200));
+        assert!(hops.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn summary_has_no_statistics() {
+        let p = Scripted {
+            answers: HashMap::from([(1, (0, "198.51.100.9", 1.0))]),
+            ..Default::default()
+        };
+        let summary = trace(p, "198.51.100.9").await.summary.unwrap();
+        let text = summary.to_string();
+        assert!(!text.contains("medianUs"));
+        assert!(!text.contains("p95Us"));
     }
 }

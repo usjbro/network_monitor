@@ -146,6 +146,9 @@ export interface TracerouteHop {
   hopIp?: string;
   rttMs?: number;
   location?: { city?: string; country?: string };
+  // KAN-226: the traceroute session this hop came from; only when the agent
+  // runs with MEASUREMENTS=1.
+  sessionId?: string;
 }
 
 // Capture health, from the agent's `capture_stats` wire event

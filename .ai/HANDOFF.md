@@ -1,3 +1,12 @@
+# KAN-226 PR 2 merged; PR 3 started — 2026-12-15
+
+**Shipped:** PR 2 #417 (`4dd5309`): measurement controls and events behind `MEASUREMENTS=1` (`capture-agent/src/measurement/dispatch.rs`, `wire.rs`), per-connection 8/s start limit, TypeScript mappers and `/api/control` validation. No kind is registered yet.
+- Checks: CI green; SonarCloud gate passed (duplication 0 after `lib/__tests__/helpers/route-harness.ts`); CodeQL 0; security review clean; Codex: 1 fixed (empty `clientRef`).
+
+**Known gap (follow-up):** the relay uses one agent connection for all browser tabs, so every tab sees every measurement reply (`get`, `list`, errors). Documented in `docs/wire-protocol.md`; the fix needs a request ID on the wire.
+
+**Next:** PR 3 (Tasks 8–9: traceroute as a `Measurement`, `trace_route` through the framework when the flag is on). Same worktree, branch `KAN-226-measurement-traceroute`. Decide whether measurement targets may be loopback, RFC 1918 or link-local addresses (security review noted `validate_target` allows them).
+
 # KAN-226 PR 1 merged; PR 2 started — 2026-12-14
 
 **Shipped:** spec #415 (`3738b4d`), then PR 1 #416 (`c7f9a6a`): `capture-agent/src/measurement/` with the session model, statistics, the bounded store and the runner. No wire change yet.

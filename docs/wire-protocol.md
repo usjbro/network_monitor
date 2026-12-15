@@ -621,6 +621,7 @@ Field notes:
 - `hopIp`/`rttMs` are both **omitted from the JSON entirely** (not `null`) when that hop got no reply within its retry budget — this is expected, real trace data ("no response at this hop"), not an error. See the design spec's Error handling & lifecycle section.
 - `hopNumber` never exceeds the hop ceiling (30); a trace stops early once `hopIp` equals `targetIp` (destination reached) or the total-trace timeout (45s) elapses.
 - `targetIp` is repeated on every hop of a given trace so the relay/browser can correlate hops to the trace that produced them without tracking a separate trace-id — see `docs/geoip-protocol.md` for how the relay uses this same field to attach geoIP results.
+- `sessionId` (KAN-226, additive): present only when the agent runs with `MEASUREMENTS=1`. It names the traceroute session the hop came from (see "Measurement events"); consumers that don't know it ignore it. Without the flag the event is byte-for-byte as above.
 
 ### `capture_config`
 
@@ -867,7 +868,9 @@ Spec: `docs/superpowers/specs/2026-12-14-measurement-framework-design.md`. Sent 
 
 **Through the relay today, every browser tab sees the replies too.** The relay sends every tab's controls over its one agent connection, and these replies are not registered reply types, so the SSE stream passes them to every tab like any other event. `/api/control` returns only `{ok:true}`, so a tab matches a reply by `clientRef` (start) or `id`. Routing a reply back to the one caller that asked, with a `requestId` as `get_stream` does, is a follow-up.
 
-**No measurement kind is registered yet.** Traceroute moves onto the framework in KAN-226 PR 3. Until then, with `MEASUREMENTS=1`, every `start_measurement` gets `measurement_error` `invalid` `"unknown kind"`.
+**Kinds:** `traceroute` (version 1) is the only one. Any other `kind` gets `measurement_error` `invalid` `"unknown kind"`.
+
+**Traceroute sessions:** IPv4 only (an IPv6 target fails `unsupported`, `"IPv4 only"`). `params` must be `{}`: the 30-hop ceiling, 1 s per attempt and 3 attempts per hop are fixed in v1 and recorded as the session's effective params; only the deadline (at most 45 s) can be set. A run that reaches the target or the hop ceiling ends `completed`, whatever the answers; silent hops don't make it `partial`. Every session records `interface: "os_routed"` (the ping socket is unbound) and the capture interface with its `interfaceEpoch` at the moment it was created; a later interface switch doesn't change that record.
 
 **`measurement_state`**: sent on every transition. Every session starts `queued`, including a refused one, so a refusal reads `queued` then `failed`. `failure` is present only when `state` is `failed`. `clientRef` echoes the `start_measurement` that created the session.
 
@@ -885,11 +888,17 @@ Spec: `docs/superpowers/specs/2026-12-14-measurement-framework-design.md`. Sent 
 {"type":"measurement_sample","id":"ms-1765700000000-0","sample":{"seq":0,"atMs":1765700000120,"value":{"hop":1,"attempt":1,"address":"192.0.2.1","rttUs":812}}}
 ```
 
+A traceroute sample is one probe attempt: `hop` (from 1), `attempt` (from 0 within the hop), and `address` and `rttUs` (`round(rtt_ms × 1000)`), both `null` when that attempt got no reply.
+
 **`measurement_summary`**: sent once, when a run returns a summary. Derived only from the samples; kind-specific.
 
 ```json
-{"type":"measurement_summary","id":"ms-1765700000000-0","summary":{"reachedTarget":true,"hops":3}}
+{"type":"measurement_summary","id":"ms-1765700000000-0","summary":{"reachedTarget":true,"hops":2,"perHop":[
+  {"hop":1,"address":"192.0.2.1","observedRttUs":812,"unansweredAttempts":1},
+  {"hop":2,"address":"192.0.2.7","observedRttUs":4210,"unansweredAttempts":0}]}}
 ```
+
+A traceroute summary reports observed values only, never a median or percentiles: a hop is answered at most once. `hops` is the number of hops probed; a hop with no answer has `address` and `observedRttUs` `null`.
 
 **`measurement_session`**: the reply to `get_measurement`: the whole session, samples included. `samplesTruncated` is true when the session dropped samples past its 1,024 cap.
 
@@ -955,6 +964,10 @@ Sent by `app/api/control/route.ts` (POST endpoint, called by the UI's `pause`/`r
 ```
 
 Sent by `app/api/traceroute/start/route.ts` (POST endpoint, called by `ConnectionsView`'s "Trace Route" button — see `docs/geoip-protocol.md` and this repo's `CLAUDE.md` for the rest of the UI wiring). On-demand only; the agent never starts a trace on its own. Triggers `traceroute::run_traceroute` (`capture-agent/src/traceroute.rs`) on a dedicated task per trace, bounded by a 30-hop ceiling, a 1s-per-hop-attempt timeout with up to 3 retries per hop, and a 45s total-trace timeout — these bounds are enforced agent-side regardless of what the relay sends. Each resolved hop streams back as its own `traceroute_hop` event (above) as soon as it's known, not batched until the trace completes.
+
+**With `MEASUREMENTS=1` (KAN-226)** a `trace_route` is a `traceroute` measurement session, started exactly like `start_measurement` (same target checks, queue, deadline and 8-per-second budget). Its `traceroute_hop` events carry `sessionId` and are built from the session's samples: a hop's event goes out when its answering attempt arrives (`hopIp` = the sample's `address`, `rttMs` = `rttUs / 1000`) or its third attempt goes unanswered. A refused trace (for example a multicast `targetIp`) reports `measurement_state` `failed` with its reason and sends no `traceroute_hop`; without the flag such a failure only reaches the agent's log. Over the start budget the asker gets `measurement_error` with `request: "trace_route"` and `reason: "rate_limited"`. A hop cut short by the 45 s deadline sends no `traceroute_hop`; the session ends `partial`.
+
+The session's `measurement_state` events, and a rate-limit refusal, carry `clientRef: "trace_route:<targetIp>"`. A trace can end with no final hop, so the UI clears "tracing" for that target on a final state (`endedTraceTarget`, `lib/traceroute-state.ts`). If the agent falls behind on events, it re-sends any finished hop it missed from the stored session, so each hop is still sent exactly once.
 
 ### `set_capture_filter` / `set_snaplen`
 

@@ -44,7 +44,9 @@ Field notes:
 - `targetIp`/`hopNumber` correlate this event back to the `traceroute_hop`
   event it enriches — there is no separate trace-id, matching the
   correlation approach `traceroute_hop` itself uses (see
-  `docs/wire-protocol.md`).
+  `docs/wire-protocol.md`). With `MEASUREMENTS=1` a `traceroute_hop` also
+  carries an additive `sessionId` (KAN-226); geoIP ignores it, and this
+  event is unchanged.
 - `location` is `null` when the lookup failed (provider error, timeout, or a
   non-OK HTTP response) — a real, expected outcome, not something the
   browser should treat as an error state distinct from "no data yet."
