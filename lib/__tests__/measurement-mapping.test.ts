@@ -233,7 +233,7 @@ describe('POST /api/control: measurement controls', () => {
   });
 
   it('still refuses unknown controls', async () => {
-    const res = await POST(req({ type: 'start_scan' }));
+    const res = await POST(req({ type: 'start_teleport' }));
     expect(res.status).toBe(400);
     expect(agent.sendControl).not.toHaveBeenCalled();
   });
