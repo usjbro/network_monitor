@@ -1,0 +1,1 @@
+{"type":"scan_policy_status","state":"available","scopes":["lab"],"portSets":["top100","web"],"profiles":["fragile","normal"],"maxAddressesPerJob":1024,"rates":{"globalPps":100,"perHostPps":5,"maxConcurrent":64},"requireTicket":false,"methods":[]}
