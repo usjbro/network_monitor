@@ -1,4 +1,4 @@
-import { AgentStatus, MEASUREMENT_ERROR_REASONS, MEASUREMENT_FAILURE_REASONS, MEASUREMENT_STATES, MeasurementError, MeasurementFailure, MeasurementListEntry, MeasurementSample, MeasurementSession, MeasurementState, MeasurementStateUpdate, MeasurementStoreStats, CaptureConfig, CaptureFileStatus, CaptureStats, Conversation, DecryptionDirection, DecryptionStatus, Endpoint, Finding, FOLLOW_LIMITS, FollowDirectionPage, FollowGap, FollowMask, FollowResponse, FollowTurn, IoAggregateBucket, IoAggregateFn, IoBucket, IoBuckets, IoPlainBucket, IoNotObserved, IoNotObservedReason, IoSeriesStatus, NetworkConnection, NetworkInterface, OSILayerInfo, OSILayerNumber, PacketFrame, ProtocolNode, RollupBounds, RollupTraffic, RollupUpdate, ServiceTimeSummary, SystemStats, TCP_LABEL_TEXT_MAX, TCP_SAMPLE_MARK, TcpSample, TcpSampleLabel, TcpSamplesPage, TcpSamplesRelativeTo, TracerouteHop } from './types';
+import { AgentStatus, SCAN_BACKOFF_ACTIONS, SCAN_CHANGE_KINDS, SCAN_ERROR_REASONS, SCAN_FAILURE_REASONS, SCAN_PORT_STATES, ScanBackoff, ScanChange, ScanError, ScanJob, ScanPolicyStatus, ScanPort, ScanResult, ScanRule, MEASUREMENT_ERROR_REASONS, MEASUREMENT_FAILURE_REASONS, MEASUREMENT_STATES, MeasurementError, MeasurementFailure, MeasurementListEntry, MeasurementSample, MeasurementSession, MeasurementState, MeasurementStateUpdate, MeasurementStoreStats, CaptureConfig, CaptureFileStatus, CaptureStats, Conversation, DecryptionDirection, DecryptionStatus, Endpoint, Finding, FOLLOW_LIMITS, FollowDirectionPage, FollowGap, FollowMask, FollowResponse, FollowTurn, IoAggregateBucket, IoAggregateFn, IoBucket, IoBuckets, IoPlainBucket, IoNotObserved, IoNotObservedReason, IoSeriesStatus, NetworkConnection, NetworkInterface, OSILayerInfo, OSILayerNumber, PacketFrame, ProtocolNode, RollupBounds, RollupTraffic, RollupUpdate, ServiceTimeSummary, SystemStats, TCP_LABEL_TEXT_MAX, TCP_SAMPLE_MARK, TcpSample, TcpSampleLabel, TcpSamplesPage, TcpSamplesRelativeTo, TracerouteHop } from './types';
 import { STATIC_LAYER_INFO } from './osi-engine';
 
 function requireField<T>(obj: Record<string, unknown>, key: string): T {
@@ -1155,5 +1155,165 @@ export function mapMeasurementErrorEvent(json: unknown): MeasurementError {
     reason: measurementOneOf(w.reason, '"reason"', MEASUREMENT_ERROR_REASONS),
     detail: measurementString(w, 'detail'),
     clientRef: optionalString(w, 'clientRef'),
+  };
+}
+
+// KAN-402: scan events (docs/wire-protocol.md "Scan events"). Closed sets
+// are checked as for measurements; absent optional fields stay absent.
+function scanFail(what: string): never {
+  throw new Error(`malformed scan event: ${what}`);
+}
+
+function scanObject(value: unknown, what: string): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) scanFail(what);
+  return value as Record<string, unknown>;
+}
+
+function scanString(obj: Record<string, unknown>, key: string): string {
+  const v = obj[key];
+  if (typeof v !== 'string' || v.length === 0) scanFail(`"${key}"`);
+  return v;
+}
+
+/** A string that may be empty (`detail`, `evidence`). */
+function scanText(obj: Record<string, unknown>, key: string): string {
+  const v = obj[key];
+  if (typeof v !== 'string') scanFail(`"${key}"`);
+  return v;
+}
+
+function scanCount(obj: Record<string, unknown>, key: string, max = Number.MAX_SAFE_INTEGER): number {
+  const v = obj[key];
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > max) scanFail(`"${key}"`);
+  return v;
+}
+
+function scanOneOf<T extends string>(value: unknown, what: string, known: readonly T[]): T {
+  if (typeof value !== 'string' || !(known as readonly string[]).includes(value)) scanFail(what);
+  return value as T;
+}
+
+function scanStrings(obj: Record<string, unknown>, key: string): string[] {
+  const v = obj[key];
+  if (!Array.isArray(v) || v.some((x) => typeof x !== 'string')) scanFail(`"${key}"`);
+  return v as string[];
+}
+
+/** Copies `obj[key]` onto `out` only when present, checked as a string. */
+function scanOptionalString<T extends object>(out: T, obj: Record<string, unknown>, key: string): T {
+  if (obj[key] === undefined) return out;
+  if (typeof obj[key] !== 'string') scanFail(`"${key}"`);
+  return { ...out, [key]: obj[key] };
+}
+
+function scanRule(value: unknown, what: string): ScanRule {
+  const r = scanObject(value, what);
+  return { rule: scanString(r, 'rule'), detail: scanText(r, 'detail') };
+}
+
+export function mapScanPolicyStatusEvent(json: unknown): ScanPolicyStatus {
+  const w = scanObject(json, 'event');
+  const state = scanOneOf(w.state, '"state"', ['available', 'unavailable'] as const);
+  if (state === 'unavailable') return { state, reason: scanRule(w.reason, '"reason"') };
+  const rates = scanObject(w.rates, '"rates"');
+  if (typeof w.requireTicket !== 'boolean') scanFail('"requireTicket"');
+  return {
+    state,
+    scopes: scanStrings(w, 'scopes'),
+    portSets: scanStrings(w, 'portSets'),
+    profiles: scanStrings(w, 'profiles'),
+    maxAddressesPerJob: scanCount(w, 'maxAddressesPerJob'),
+    rates: {
+      globalPps: scanCount(rates, 'globalPps'),
+      perHostPps: scanCount(rates, 'perHostPps'),
+      maxConcurrent: scanCount(rates, 'maxConcurrent'),
+    },
+    requireTicket: w.requireTicket,
+    methods: scanStrings(w, 'methods'),
+  };
+}
+
+export function mapScanJobEvent(json: unknown): ScanJob {
+  const w = scanObject(json, 'event');
+  const state = scanOneOf(w.state, '"state"', MEASUREMENT_STATES);
+  let job: ScanJob = {
+    id: scanString(w, 'id'),
+    method: scanString(w, 'method'),
+    state,
+    scope: scanString(w, 'scope'),
+    requested: scanStrings(w, 'requested'),
+    effectiveCount: scanCount(w, 'effectiveCount'),
+    portSet: scanString(w, 'portSet'),
+    profile: scanString(w, 'profile'),
+  };
+  job = scanOptionalString(job, w, 'ticket');
+  job = scanOptionalString(job, w, 'clientRef');
+  if (w.failure === undefined) {
+    if (state === 'failed') scanFail('"failure" missing on a failed job');
+    return job;
+  }
+  if (state !== 'failed') scanFail('"failure" on a job that is not failed');
+  const f = scanObject(w.failure, '"failure"');
+  return {
+    ...job,
+    failure: {
+      reason: scanOneOf(f.reason, '"failure.reason"', SCAN_FAILURE_REASONS),
+      detail: scanText(f, 'detail'),
+    },
+  };
+}
+
+export function mapScanErrorEvent(json: unknown): ScanError {
+  const w = scanObject(json, 'event');
+  let error: ScanError = {
+    request: scanString(w, 'request'),
+    reason: scanOneOf(w.reason, '"reason"', SCAN_ERROR_REASONS),
+    detail: scanText(w, 'detail'),
+  };
+  error = scanOptionalString(error, w, 'rule');
+  return scanOptionalString(error, w, 'clientRef');
+}
+
+function scanPort(value: unknown): ScanPort {
+  const p = scanObject(value, '"ports[]"');
+  return {
+    port: scanCount(p, 'port', 65535),
+    transport: scanOneOf(p.transport, '"transport"', ['tcp', 'udp'] as const),
+    state: scanOneOf(p.state, '"ports[].state"', SCAN_PORT_STATES),
+    evidence: scanText(p, 'evidence'),
+  };
+}
+
+export function mapScanResultEvent(json: unknown): ScanResult {
+  const w = scanObject(json, 'event');
+  if (!Array.isArray(w.ports)) scanFail('"ports"');
+  return {
+    jobId: scanString(w, 'jobId'),
+    host: scanString(w, 'host'),
+    ports: w.ports.map(scanPort),
+    at: scanCount(w, 'at'),
+  };
+}
+
+export function mapScanChangeEvent(json: unknown): ScanChange {
+  const w = scanObject(json, 'event');
+  return {
+    kind: scanOneOf(w.kind, '"kind"', SCAN_CHANGE_KINDS),
+    jobId: scanString(w, 'jobId'),
+    host: scanString(w, 'host'),
+    ...(w.port !== undefined && { port: scanCount(w, 'port', 65535) }),
+    ...scanOptionalString({}, w, 'before'),
+    ...scanOptionalString({}, w, 'after'),
+    at: scanCount(w, 'at'),
+  };
+}
+
+export function mapScanBackoffEvent(json: unknown): ScanBackoff {
+  const w = scanObject(json, 'event');
+  return {
+    jobId: scanString(w, 'jobId'),
+    action: scanOneOf(w.action, '"action"', SCAN_BACKOFF_ACTIONS),
+    reason: scanText(w, 'reason'),
+    at: scanCount(w, 'at'),
   };
 }
