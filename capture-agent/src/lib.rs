@@ -15,6 +15,7 @@ pub mod io_series;
 pub mod ja3;
 pub mod keylog;
 pub mod l7;
+pub mod measurement;
 pub mod parse;
 pub mod pcapng;
 pub mod process_lookup;
