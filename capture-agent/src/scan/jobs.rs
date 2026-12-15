@@ -32,14 +32,22 @@ impl JobRegistry {
         id
     }
 
+    /// Whether a new job fits: under [`MAX_JOBS`], or some job has ended
+    /// and can make way. A live job is never dropped (its cancel and its
+    /// `job_end` would be lost).
+    pub fn has_room(&self) -> bool {
+        self.jobs.len() < MAX_JOBS || self.jobs.iter().any(|j| j.json.state.is_terminal())
+    }
+
+    /// Adds `job`, dropping the oldest ended job if the registry is full.
+    /// Starts check [`JobRegistry::has_room`] first; two that race past it
+    /// may take the registry briefly over [`MAX_JOBS`] rather than drop a
+    /// live job.
     pub fn insert(&mut self, job: Job) {
         if self.jobs.len() >= MAX_JOBS {
-            let victim = self
-                .jobs
-                .iter()
-                .position(|j| j.json.state.is_terminal())
-                .unwrap_or(0);
-            self.jobs.remove(victim);
+            if let Some(victim) = self.jobs.iter().position(|j| j.json.state.is_terminal()) {
+                self.jobs.remove(victim);
+            }
         }
         self.jobs.push_back(job);
     }

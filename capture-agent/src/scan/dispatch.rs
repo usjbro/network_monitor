@@ -392,6 +392,18 @@ impl Scanner {
             }
         };
         let rates = policy.rates();
+        if !self.lock_jobs().has_room() {
+            return Some(error(
+                REQUEST,
+                ScanErrorReason::RateLimited,
+                None,
+                format!(
+                    "{} scan jobs are still queued or running",
+                    super::jobs::MAX_JOBS
+                ),
+                client_ref,
+            ));
+        }
         let id = self.lock_jobs().next_id(self.agent_start_ms);
         let start_record = AuditRecord {
             job_id: Some(id.clone()),
@@ -457,6 +469,12 @@ impl Scanner {
             let Some(job) = jobs.get_mut(id) else {
                 return;
             };
+            // Two paths can end a job (its own run and a cancel); only the
+            // first writes a job_end and redeems the reservation.
+            if job.json.state.is_terminal() {
+                return;
+            }
+            let reserve = std::mem::take(&mut job.reserve);
             job.json.state = state;
             job.json.failure = failure.clone();
             let record = AuditRecord {
@@ -472,7 +490,7 @@ impl Scanner {
                 }),
                 ..job.audit.clone()
             };
-            (job.json.clone(), record, job.reserve)
+            (job.json.clone(), record, reserve)
         };
         self.broadcast(&json);
         if let Ok(audit) = &self.audit {
@@ -1215,6 +1233,49 @@ mod tests {
         assert_eq!(end["record"], "job_end");
         assert_eq!(end["state"], "cancelled");
         assert_eq!(end["jobId"], id.as_str());
+    }
+
+    #[test]
+    fn a_job_ends_once_even_if_two_paths_end_it() {
+        let mut h = harness("end-once");
+        let id = h
+            .scanner
+            .register_queued_for_test(&start("discovery", &["192.168.1.7"]));
+        h.broadcasts();
+        h.scanner.end(&id, State::Cancelled, None, NOW_MS);
+        h.scanner.end(
+            &id,
+            State::Failed,
+            Some(ScanFailureJson {
+                reason: ScanFailureReason::MethodUnavailable,
+                detail: "x".into(),
+            }),
+            NOW_MS,
+        );
+        let ends: Vec<Value> = h
+            .dir
+            .audit_lines()
+            .into_iter()
+            .filter(|l| l["record"] == "job_end")
+            .collect();
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        assert_eq!(ends[0]["state"], "cancelled");
+        let jobs = h.broadcasts();
+        assert_eq!(jobs.len(), 1, "one transition broadcast: {jobs:?}");
+    }
+
+    #[test]
+    fn a_registry_full_of_live_jobs_refuses_new_starts() {
+        let h = harness("live-full");
+        for _ in 0..MAX_JOBS {
+            h.scanner
+                .register_queued_for_test(&start("discovery", &["192.168.1.7"]));
+        }
+        let before = h.dir.audit_lines().len();
+        let reply = h.once(start("discovery", &["192.168.1.7"]));
+        assert_eq!(reason(&reply), "rate_limited");
+        assert_eq!(h.scanner.job_count(), MAX_JOBS, "no live job was dropped");
+        assert_eq!(h.dir.audit_lines().len(), before, "nothing written");
     }
 
     #[test]

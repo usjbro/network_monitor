@@ -947,7 +947,7 @@ Spec: `docs/superpowers/specs/2026-12-13-active-scanning-design.md`; policy: `do
 {"type":"scan_policy_status","state":"unavailable","reason":{"rule":"policy.file","detail":"/home/op/.network-monitor/scan-policy.json not found"}}
 ```
 
-**`scan_job`**: sent on every transition. `state` uses the measurement states. `requested` is the request's targets as sent; `effectiveCount` is the address count after the policy's excludes and never-scanned ranges. `failure` is present only when `state` is `failed`; its `reason` is `method_unavailable` or `local_error`. `clientRef` echoes the `start_scan`. Ids are `sj-<agentStartMs>-<n>`; the agent keeps the last 256 jobs in memory (a restart empties them; the scan store is KAN-403).
+**`scan_job`**: sent on every transition. `state` uses the measurement states. `requested` is the request's targets as sent; `effectiveCount` is the address count after the policy's excludes and never-scanned ranges. `failure` is present only when `state` is `failed`; its `reason` is `method_unavailable` or `local_error`. `clientRef` echoes the `start_scan`. Ids are `sj-<agentStartMs>-<n>`; the agent keeps the last 256 jobs in memory (a restart empties them; the scan store is KAN-403). It never drops a job that is still queued or running: when all 256 are, a new start gets `rate_limited`.
 
 ```json
 {"type":"scan_job","id":"sj-1765700000000-0","method":"tcp_connect","state":"failed","scope":"lab","requested":["192.0.2.0/28"],"effectiveCount":16,"portSet":"top100","profile":"normal","ticket":"CHG-1","clientRef":"ui-1","failure":{"reason":"method_unavailable","detail":"this build has no tcp_connect probes"}}
