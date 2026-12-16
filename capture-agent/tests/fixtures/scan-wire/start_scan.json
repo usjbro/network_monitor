@@ -1,0 +1,1 @@
+{"type":"start_scan","method":"tcp_connect","scope":"lab","targets":["192.0.2.0/28","printer.lab"],"portSet":"top100","profile":"normal","ticket":"CHG-1","clientRef":"ui-1","requestedBy":{"via":"proxy","subject":"CN=ops-laptop,O=Example"}}

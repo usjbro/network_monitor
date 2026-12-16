@@ -14,7 +14,7 @@ import {
   type DropReason,
 } from './agent-request';
 import './tcp-samples-reply';
-import { FOLLOW_LIMITS, type AgentAuthenticateMessage, type FollowRequest, type FollowResponse, type MeasurementControl } from './types';
+import { FOLLOW_LIMITS, type AgentAuthenticateMessage, type FollowRequest, type FollowResponse, type MeasurementControl, type ScanControl } from './types';
 
 const RECONNECT_DELAY_MS = 2000;
 
@@ -90,6 +90,9 @@ export class AgentClient extends EventEmitter {
   // agent, cumulative on the connection), so a tab that opens later counts
   // only the losses after it opened.
   private deliveryStatus: unknown = undefined;
+  // KAN-402: and the latest scan_policy_status, which the agent sends only
+  // on connect and after a reload.
+  private scanPolicyStatus: unknown = undefined;
   // KAN-129: requests awaiting a correlated reply (lib/agent-request.ts).
   private requests = new PendingRequests();
   // Set while dropping the rest of an over-ceiling reply line.
@@ -143,6 +146,7 @@ export class AgentClient extends EventEmitter {
       this.ioSeriesStatus = undefined;
       this.captureConfig = undefined;
       this.deliveryStatus = undefined;
+      this.scanPolicyStatus = undefined;
       this.resetLine();
       this.waitingForDrain = false;
       this.discardingLine = false;
@@ -283,6 +287,7 @@ export class AgentClient extends EventEmitter {
     if (type === 'io_series_status') this.ioSeriesStatus = event;
     if (type === 'capture_config') this.captureConfig = event;
     if (type === 'delivery_status') this.deliveryStatus = event;
+    if (type === 'scan_policy_status') this.scanPolicyStatus = event;
     this.emit('event', event);
   }
 
@@ -348,6 +353,7 @@ export class AgentClient extends EventEmitter {
           series: { id: string; filter: string }[];
         }
       | MeasurementControl
+      | ScanControl
   ): void {
     if (this.authenticated) this.socket?.write(JSON.stringify(message) + '\n');
   }
@@ -364,6 +370,10 @@ export class AgentClient extends EventEmitter {
     return this.authenticated ? this.deliveryStatus : undefined;
   }
 
+  latestScanPolicyStatus(): unknown {
+    return this.authenticated ? this.scanPolicyStatus : undefined;
+  }
+
   isConnected(): boolean {
     return this.authenticated && this.socket !== null;
   }
@@ -372,6 +382,7 @@ export class AgentClient extends EventEmitter {
     this.stopped = true;
     this.ioSeriesStatus = undefined;
     this.captureConfig = undefined;
+    this.scanPolicyStatus = undefined;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     if (this.authTimer) clearTimeout(this.authTimer);

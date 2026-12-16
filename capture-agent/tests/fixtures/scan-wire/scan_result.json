@@ -1,0 +1,1 @@
+{"type":"scan_result","jobId":"sj-1765700000000-0","host":"192.0.2.7","ports":[{"port":22,"transport":"tcp","state":"open","evidence":"connected"},{"port":53,"transport":"udp","state":"unknown","evidence":"no_reply"}],"at":1765700001000}

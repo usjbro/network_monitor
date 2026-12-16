@@ -743,6 +743,142 @@ export interface MeasurementError {
   clientRef?: string;
 }
 
+// KAN-402: active scanning (docs/wire-protocol.md "Scan events"). Sent only
+// when the agent runs with ACTIVE_SCAN=1. Job states reuse the measurement
+// states.
+export interface ScanRule {
+  rule: string;
+  detail: string;
+}
+
+export interface ScanRates {
+  globalPps: number;
+  perHostPps: number;
+  maxConcurrent: number;
+}
+
+/** `reason` only when unavailable; the policy summary only when available. */
+export type ScanPolicyStatus =
+  | {
+      state: 'available';
+      scopes: string[];
+      portSets: string[];
+      profiles: string[];
+      maxAddressesPerJob: number;
+      rates: ScanRates;
+      requireTicket: boolean;
+      /** The methods this agent build can run. */
+      methods: string[];
+    }
+  | { state: 'unavailable'; reason: ScanRule };
+
+export const SCAN_METHODS = ['discovery', 'liveness', 'tcp_connect', 'udp'] as const;
+export type ScanMethod = (typeof SCAN_METHODS)[number];
+
+export const SCAN_FAILURE_REASONS = ['method_unavailable', 'local_error'] as const;
+export interface ScanFailure {
+  reason: (typeof SCAN_FAILURE_REASONS)[number];
+  detail: string;
+}
+
+export interface ScanJob {
+  id: string;
+  method: string;
+  state: MeasurementState;
+  scope: string;
+  /** The request's targets as sent. */
+  requested: string[];
+  /** Addresses after authorization. */
+  effectiveCount: number;
+  portSet: string;
+  profile: string;
+  ticket?: string;
+  clientRef?: string;
+  failure?: ScanFailure;
+}
+
+export const SCAN_ERROR_REASONS = [
+  'scan_disabled',
+  'caller_auth_required',
+  'policy_unavailable',
+  'rejected',
+  'audit_unavailable',
+  'not_found',
+  'rate_limited',
+  'invalid',
+] as const;
+export interface ScanError {
+  request: string;
+  reason: (typeof SCAN_ERROR_REASONS)[number];
+  rule?: string;
+  detail: string;
+  clientRef?: string;
+}
+
+export const SCAN_PORT_STATES = ['open', 'closed', 'filtered', 'unknown'] as const;
+export interface ScanPort {
+  port: number;
+  transport: 'tcp' | 'udp';
+  state: (typeof SCAN_PORT_STATES)[number];
+  evidence: string;
+}
+
+export interface ScanResult {
+  jobId: string;
+  host: string;
+  ports: ScanPort[];
+  at: number;
+}
+
+export const SCAN_CHANGE_KINDS = [
+  'device_new',
+  'device_missing',
+  'port_opened',
+  'port_closed',
+  'service_changed',
+  'mac_changed_for_ip',
+  'scan_coverage_dropped',
+] as const;
+export interface ScanChange {
+  kind: (typeof SCAN_CHANGE_KINDS)[number];
+  jobId: string;
+  host: string;
+  port?: number;
+  before?: string;
+  after?: string;
+  at: number;
+}
+
+export const SCAN_BACKOFF_ACTIONS = ['halved', 'paused', 'resumed'] as const;
+export interface ScanBackoff {
+  jobId: string;
+  action: (typeof SCAN_BACKOFF_ACTIONS)[number];
+  reason: string;
+  at: number;
+}
+
+/** KAN-402: who asked, as the relay saw it. */
+export interface ScanRequestedBy {
+  via: 'session' | 'relay-token' | 'proxy';
+  subject?: string;
+}
+
+/** KAN-402: scan controls the relay forwards to the agent. */
+export type ScanControl =
+  | {
+      type: 'start_scan';
+      method: ScanMethod;
+      scope: string;
+      targets: string[];
+      portSet: string;
+      profile?: string;
+      ticket?: string;
+      clientRef?: string;
+      requestedBy: ScanRequestedBy;
+    }
+  | { type: 'cancel_scan'; id: string }
+  | { type: 'reload_scan_policy' };
+
 /** KAN-226: measurement controls the relay forwards to the agent. */
 export type MeasurementControl =
   | {

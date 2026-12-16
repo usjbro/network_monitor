@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { AgentClient } from '@/lib/agent-client';
 import { rejectIfCrossSite } from '@/lib/same-origin';
-import { rejectUnlessRelayCaller } from '@/lib/relay-auth/guard';
-import type { MeasurementControl } from '@/lib/types';
+import { checkRelayCaller, rejectUnlessRelayCaller } from '@/lib/relay-auth/guard';
+import { SCAN_METHODS, type MeasurementControl, type ScanControl, type ScanMethod, type ScanRequestedBy } from '@/lib/types';
 
 declare global {
   var __agentClient: AgentClient | undefined;
@@ -153,6 +153,82 @@ function validateMeasurementControl(body: Record<string, unknown>): MeasurementC
   }
 }
 
+// KAN-402 scan controls (docs/wire-protocol.md "Scan controls"). The agent
+// checks everything against its policy file; these bounds only keep
+// malformed or oversized input off its control channel. Names are any
+// policy-defined string, so they are bounded, not pattern-matched.
+const SCAN_TYPES = ['start_scan', 'cancel_scan', 'reload_scan_policy'];
+const SCAN_JOB_ID = /^sj-\d{1,20}-\d{1,20}$/;
+const MAX_SCAN_NAME_BYTES = 64;
+const MAX_SCAN_TARGETS = 256;
+const MAX_SCAN_TARGET_BYTES = 255;
+const SCAN_TICKET = /^[\x20-\x7e]{0,128}$/;
+const MAX_SCAN_CLIENT_REF_BYTES = 64;
+const MAX_MTLS_SUBJECT_BYTES = 512;
+const CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f]/;
+
+function isBoundedText(value: unknown, maxBytes: number): value is string {
+  return typeof value === 'string' && value.length > 0 && utf8Length(value) <= maxBytes && !CONTROL_CHAR.test(value);
+}
+
+/** The scan control to forward, rebuilt from validated fields, or null. */
+function validateScanControl(body: Record<string, unknown>, requestedBy: ScanRequestedBy): ScanControl | null {
+  switch (body.type) {
+    case 'start_scan': {
+      const { method, scope, targets, portSet, profile, ticket, clientRef } = body;
+      if (typeof method !== 'string' || !(SCAN_METHODS as readonly string[]).includes(method)) return null;
+      if (!isBoundedText(scope, MAX_SCAN_NAME_BYTES) || !isBoundedText(portSet, MAX_SCAN_NAME_BYTES)) return null;
+      if (!Array.isArray(targets) || targets.length > MAX_SCAN_TARGETS) return null;
+      if (!targets.every((t) => isBoundedText(t, MAX_SCAN_TARGET_BYTES))) return null;
+      const message: Extract<ScanControl, { type: 'start_scan' }> = {
+        type: 'start_scan',
+        method: method as ScanMethod,
+        scope,
+        targets: targets as string[],
+        portSet,
+        requestedBy,
+      };
+      if (profile !== undefined) {
+        if (!isBoundedText(profile, MAX_SCAN_NAME_BYTES)) return null;
+        message.profile = profile;
+      }
+      if (ticket !== undefined) {
+        if (typeof ticket !== 'string' || !SCAN_TICKET.test(ticket)) return null;
+        message.ticket = ticket;
+      }
+      if (clientRef !== undefined) {
+        // May be empty (an opaque value, as for measurements); never a
+        // control character, since every tab receives it in scan_job.
+        if (typeof clientRef !== 'string' || utf8Length(clientRef) > MAX_SCAN_CLIENT_REF_BYTES) return null;
+        if (CONTROL_CHAR.test(clientRef)) return null;
+        message.clientRef = clientRef;
+      }
+      return message;
+    }
+    case 'cancel_scan':
+      if (typeof body.id !== 'string' || !SCAN_JOB_ID.test(body.id)) return null;
+      return { type: 'cancel_scan', id: body.id };
+    case 'reload_scan_policy':
+      return { type: 'reload_scan_policy' };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Who is asking, for the agent's audit log. The certificate subject is read
+ * only from a request that carried Caddy's proxy secret; Caddy overwrites
+ * any X-Mtls-Subject the client sent (deploy/Caddyfile). `null` means a
+ * malformed subject.
+ */
+function scanRequester(request: NextRequest, via: 'relay-token' | 'session' | 'proxy'): ScanRequestedBy | null {
+  if (via !== 'proxy') return { via };
+  const subject = request.headers.get('x-mtls-subject');
+  if (subject === null || subject === '') return { via };
+  if (!isBoundedText(subject, MAX_MTLS_SUBJECT_BYTES)) return null;
+  return { via, subject };
+}
+
 export async function POST(request: NextRequest) {
   // KAN-105: caller authentication first, before any body, agent or stream.
   const denied = rejectUnlessRelayCaller(request);
@@ -178,6 +254,7 @@ export async function POST(request: NextRequest) {
     'stop_capture_file',
     'set_io_series',
     ...MEASUREMENT_TYPES,
+    ...SCAN_TYPES,
   ];
   if (!allowedTypes.includes(body.type)) {
     return NextResponse.json({ error: 'invalid control message type' }, { status: 400 });
@@ -211,6 +288,23 @@ export async function POST(request: NextRequest) {
     if (!isValidModeThreshold(body.autostop, AUTOSTOP_MODES)) {
       return NextResponse.json({ error: 'invalid autostop configuration' }, { status: 400 });
     }
+  }
+  if (SCAN_TYPES.includes(body.type)) {
+    // KAN-402: scanning needs caller authentication, whatever the agent says.
+    const caller = checkRelayCaller(request.headers);
+    if (!caller.ok || caller.via === 'disabled') {
+      return NextResponse.json({ error: 'scanning requires RELAY_CALLER_AUTH=1' }, { status: 403 });
+    }
+    const requestedBy = scanRequester(request, caller.via);
+    const message = requestedBy && validateScanControl(body, requestedBy);
+    if (!message) {
+      return NextResponse.json({ error: 'invalid scan control' }, { status: 400 });
+    }
+    if (!global.__agentClient) {
+      return NextResponse.json({ error: 'agent not connected' }, { status: 503 });
+    }
+    global.__agentClient.sendControl(message);
+    return NextResponse.json({ ok: true });
   }
   if (MEASUREMENT_TYPES.includes(body.type)) {
     const message = validateMeasurementControl(body);

@@ -1,3 +1,14 @@
+# KAN-401 done; KAN-402 started — 2026-12-15
+
+**Shipped:** #419 (`0ce4b32`): `capture-agent/src/scan_policy/` (address syntax and interval sets, policy schema with hard ceilings, 0600/0700 file loading via `openat`, `authorize` producing an `AuthorizedJob` that only it can build). Schema in `docs/active-scanning-policy.md`, example in `docs/examples/scan-policy.json`, fuzz target `scan_targets` with a CI step. Library only: nothing loads the policy, and the agent's behaviour is unchanged.
+- Plan: `docs/superpowers/plans/2026-12-15-scan-policy.md` (approved by James, run natively).
+
+**Checks:** CI 10/10 on `448d3c2`; SonarCloud gate passed; CodeQL 0; security review clean; Codex: no findings. `/code-review`: 3 important findings fixed, each with a test shown failing first. Fuzz: 1,175,996 runs in 61 s locally, no crash.
+
+**Left open:** the known macOS `follow-replay-audit` failures (5) are unchanged.
+
+**Next:** KAN-402 (S2: `ACTIVE_SCAN=1`, scan wire events and controls, audit log). It changes the wire protocol and adds a flag, so its plan goes to James before any code. Worktree `.worktrees/kan-402-scan-wire`, branch `KAN-402-scan-wire`. Start by reading spec §6 and `capture-agent/src/measurement/dispatch.rs`.
+
 # KAN-226 done; KAN-401 started — 2026-12-15
 
 **Shipped:** PR 3 #418 (`5f62241`): traceroute is the framework's first kind. With `MEASUREMENTS=1`, `trace_route` runs as a session (validated, queued, 8/s budget), `traceroute_hop` carries `sessionId`, and an ended trace clears the UI's "tracing" state through the `trace_route:<target>` clientRef. Flag off: byte-identical hops.

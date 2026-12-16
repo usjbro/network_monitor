@@ -2952,6 +2952,51 @@ async fn main() -> std::io::Result<()> {
         } else {
             None
         };
+    // KAN-402: active scanning, only with `ACTIVE_SCAN=1`. The policy file
+    // is the authority; the agent also requires its own RELAY_CALLER_AUTH=1.
+    // Scan job and policy events go to every client through `tx`.
+    let scanning: Option<capture_agent::scan::ScanContext> =
+        if capture_agent::scan::config::active_scan_enabled(
+            std::env::var("ACTIVE_SCAN").ok().as_deref(),
+        ) {
+            use capture_agent::scan::{audit, dispatch, policy_state};
+            let policy = policy_state::PolicyState::load(
+                capture_agent::scan_policy::load::policy_path(),
+                capture_agent::scan::config::caller_auth_enabled(
+                    std::env::var("RELAY_CALLER_AUTH").ok().as_deref(),
+                ),
+            );
+            let retention_days = match policy.current() {
+                policy_state::PolicyStatusView::Available { policy, .. } => policy.retention_days(),
+                policy_state::PolicyStatusView::Unavailable(_) => {
+                    capture_agent::scan_policy::ceilings::RETENTION_DAYS
+                }
+            };
+            match policy.current() {
+                policy_state::PolicyStatusView::Available { .. } => {
+                    println!("Active scanning: policy loaded (ACTIVE_SCAN=1)")
+                }
+                policy_state::PolicyStatusView::Unavailable(r) => {
+                    eprintln!("capture-agent: active scanning unavailable: {r}")
+                }
+            }
+            let audit = audit::default_dir()
+                .and_then(|dir| audit::AuditLog::open(&dir, retention_days, wall_clock_ms()));
+            if let Err(e) = &audit {
+                eprintln!("capture-agent: scan audit log unavailable, no scan will start: {e}");
+            }
+            Some(capture_agent::scan::ScanContext {
+                scanner: Arc::new(dispatch::Scanner::new(
+                    policy,
+                    audit,
+                    wall_clock_ms(),
+                    tx.clone(),
+                )),
+                resolver: Arc::new(capture_agent::scan_policy::authorize::SystemResolver),
+            })
+        } else {
+            None
+        };
     // KAN-314: each tick's framed state lines, latest value only; see
     // `TickState`.
     let state_tx: TickSlot = watch::Sender::new(None);
@@ -4344,6 +4389,7 @@ async fn main() -> std::io::Result<()> {
         let flow_table = flow_table.clone();
         let follow_store = follow_store.clone();
         let measurements = measurements.clone();
+        let scanning = scanning.clone();
         tokio::spawn(async move {
             let (read_half, mut write_half) = socket.into_split();
             let mut reader = BufReader::new(read_half);
@@ -4381,6 +4427,7 @@ async fn main() -> std::io::Result<()> {
                 follow_store,
                 relay_port: follow_ports.map(|ports| ports.relay),
                 measurements,
+                scanning,
                 #[cfg(test)]
                 observe_stream_wipe: None,
             };
@@ -4461,6 +4508,8 @@ struct ConnectionShared {
     relay_port: Option<u16>,
     /// KAN-226: `None` unless the agent started with `MEASUREMENTS=1`.
     measurements: Option<Arc<capture_agent::measurement::dispatch::Dispatcher>>,
+    /// KAN-402: `None` unless the agent started with `ACTIVE_SCAN=1`.
+    scanning: Option<capture_agent::scan::ScanContext>,
     #[cfg(test)]
     observe_stream_wipe: Option<Box<StreamWipeObserver>>,
 }
@@ -4543,6 +4592,7 @@ where
         follow_store,
         relay_port,
         measurements,
+        scanning,
         #[cfg(test)]
         observe_stream_wipe,
     } = shared;
@@ -4584,6 +4634,28 @@ where
     let mut stream_output: Option<zeroize::Zeroizing<Vec<u8>>> = None;
     // KAN-226: this connection's start budget (8 per second).
     let mut measurement_starts = capture_agent::measurement::dispatch::StartLimiter::new();
+    // KAN-402: with ACTIVE_SCAN=1, this connection's scan policy status, and
+    // a worker that runs its scan controls off this loop (a hostname target
+    // blocks on DNS). Replies come back through `scan_replies`.
+    let (scan_reply_tx, mut scan_replies) =
+        tokio::sync::mpsc::channel(capture_agent::scan::worker::QUEUE);
+    let scan_queue = match scanning {
+        Some(ctx) => {
+            let status = wire::encode_event(&ctx.scanner.status_event());
+            if write_half.write_all(status.as_bytes()).await.is_err() {
+                return;
+            }
+            Some(capture_agent::scan::worker::spawn(
+                ctx.clone(),
+                scan_reply_tx,
+                wall_clock_ms,
+            ))
+        }
+        None => {
+            drop(scan_reply_tx);
+            None
+        }
+    };
 
     loop {
         // KAN-314: a waiting tick is picked up here, not only when the
@@ -4870,10 +4942,34 @@ where
                                     }
                                 }
                             }
+                            Some(
+                                message @ (wire::ControlMessage::StartScan(_)
+                                | wire::ControlMessage::CancelScan { .. }
+                                | wire::ControlMessage::ReloadScanPolicy),
+                            ) => {
+                                // KAN-402: queued for this connection's scan
+                                // worker; refused at once when ACTIVE_SCAN is
+                                // off or the queue is full.
+                                let refusal = match &scan_queue {
+                                    None => capture_agent::scan::dispatch::handle_disabled(&message),
+                                    Some(lanes) => lanes.queue(message),
+                                };
+                                if let Some(reply) = refusal {
+                                    if write_half.write_all(wire::encode_event(&reply).as_bytes()).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
                             None => {}
                         }
                     }
                     _ => break,
+                }
+            }
+            Some(reply) = scan_replies.recv() => {
+                // KAN-402: a scan worker's reply, to this connection only.
+                if write_half.write_all(wire::encode_event(&reply).as_bytes()).await.is_err() {
+                    break;
                 }
             }
             _ = status_timer.tick() => {
@@ -7259,6 +7355,7 @@ mod tcp_samples_reply_path_tests {
             follow_store: None,
             relay_port: None,
             measurements: None,
+            scanning: None,
             observe_stream_wipe: None,
         }
     }
@@ -7285,6 +7382,24 @@ mod tcp_samples_reply_path_tests {
             serve_connection(BufReader::new(read_half), write_half, &shared).await;
         });
         peer
+    }
+
+    /// KAN-402: as `connect_with_measurements`, with `scanning` (`None` is
+    /// `ACTIVE_SCAN` off). Returns the shared state too.
+    pub(super) fn connect_with_scanning(
+        trace_tx: &broadcast::Sender<String>,
+        scanning: Option<capture_agent::scan::ScanContext>,
+    ) -> (DuplexStream, Arc<ConnectionShared>) {
+        let (agent_end, peer) = tokio::io::duplex(256 * 1024);
+        let mut shared = shared(trace_tx, &flow_table_with_samples(0));
+        shared.scanning = scanning;
+        let shared = Arc::new(shared);
+        let task_shared = shared.clone();
+        tokio::spawn(async move {
+            let (read_half, write_half) = tokio::io::split(agent_end);
+            serve_connection(BufReader::new(read_half), write_half, &task_shared).await;
+        });
+        (peer, shared)
     }
 
     /// Starts `serve_connection` on one end of a duplex pipe with an
@@ -8893,5 +9008,198 @@ mod interface_switch_snapshot_tests {
         );
         assert_ne!(new_epoch, old_epoch);
         assert_eq!(iface.lock().unwrap().1, "10.0.1.2");
+    }
+}
+
+/// KAN-402: scan controls on a live connection. The handler itself is
+/// tested in `capture_agent::scan::dispatch`; this checks the wiring.
+#[cfg(test)]
+mod scan_control_tests {
+    use super::tcp_samples_reply_path_tests::connect_with_scanning;
+    use super::*;
+    use capture_agent::scan::audit::AuditLog;
+    use capture_agent::scan::dispatch::{Resolver, Scanner};
+    use capture_agent::scan::policy_state::PolicyState;
+    use capture_agent::scan::ScanContext;
+    use serde_json::Value;
+    use std::net::IpAddr;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, DuplexStream, ReadHalf};
+    use tokio::time::timeout;
+
+    const EXAMPLE: &[u8] = include_bytes!("../../docs/examples/scan-policy.json");
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .canonicalize()
+                .unwrap()
+                .join(format!("scan-main-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let policy = dir.join("scan-policy.json");
+            std::fs::write(&policy, EXAMPLE).unwrap();
+            std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o600)).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Answers every hostname with one in-scope address after `delay`.
+    struct Slow(Duration);
+    impl Resolver for Slow {
+        fn resolve(&self, _host: &str) -> std::io::Result<Vec<IpAddr>> {
+            std::thread::sleep(self.0);
+            Ok(vec!["192.168.1.20".parse().unwrap()])
+        }
+    }
+
+    fn scanning(dir: &Dir, trace_tx: &broadcast::Sender<String>, delay: Duration) -> ScanContext {
+        let policy = PolicyState::load(Ok(dir.0.join("scan-policy.json")), true);
+        let audit = AuditLog::open(&dir.0.join("scan"), 3, wall_clock_ms());
+        ScanContext {
+            scanner: Arc::new(Scanner::new(policy, audit, 1, trace_tx.clone())),
+            resolver: Arc::new(Slow(delay)),
+        }
+    }
+
+    type Lines = tokio::io::Lines<BufReader<ReadHalf<DuplexStream>>>;
+
+    fn split(peer: DuplexStream) -> (Lines, tokio::io::WriteHalf<DuplexStream>) {
+        let (read, write) = tokio::io::split(peer);
+        (BufReader::new(read).lines(), write)
+    }
+
+    /// Every line that arrives before `quiet` passes with nothing new.
+    async fn drain(lines: &mut Lines, quiet: Duration) -> Vec<Value> {
+        let mut out = Vec::new();
+        while let Ok(Ok(Some(line))) = timeout(quiet, lines.next_line()).await {
+            out.push(serde_json::from_str(&line).unwrap());
+        }
+        out
+    }
+
+    fn types(lines: &[Value]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|v| v["type"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    const START: &[u8] = b"{\"type\":\"start_scan\",\"method\":\"discovery\",\"scope\":\"home-lan\",\"targets\":[\"192.168.1.7\"],\"portSet\":\"top100\",\"clientRef\":\"a-1\",\"requestedBy\":{\"via\":\"session\"}}\n";
+    const BAD_METHOD: &[u8] = b"{\"type\":\"start_scan\",\"method\":\"nope\",\"scope\":\"home-lan\",\"targets\":[],\"portSet\":\"top100\",\"requestedBy\":{\"via\":\"session\"}}\n";
+    const HOSTNAME: &[u8] = b"{\"type\":\"start_scan\",\"method\":\"discovery\",\"scope\":\"home-lan\",\"targets\":[\"printer.lab\"],\"portSet\":\"top100\",\"requestedBy\":{\"via\":\"session\"}}\n";
+
+    #[tokio::test]
+    async fn flag_off_connect_output_is_unchanged() {
+        let (trace_tx, _) = broadcast::channel(64);
+        let (peer, _) = connect_with_scanning(&trace_tx, None);
+        let (mut lines, _write) = split(peer);
+        let first = drain(&mut lines, Duration::from_millis(300)).await;
+        assert_eq!(types(&first), ["io_series_status", "capture_config"]);
+    }
+
+    #[tokio::test]
+    async fn flag_off_scan_control_gets_scan_disabled() {
+        let (trace_tx, _) = broadcast::channel(64);
+        let (peer, _) = connect_with_scanning(&trace_tx, None);
+        let (mut lines, mut write) = split(peer);
+        drain(&mut lines, Duration::from_millis(200)).await;
+        write.write_all(START).await.unwrap();
+        let reply = drain(&mut lines, Duration::from_millis(300)).await;
+        assert_eq!(reply.len(), 1, "{reply:?}");
+        assert_eq!(reply[0]["type"], "scan_error");
+        assert_eq!(reply[0]["reason"], "scan_disabled");
+        assert_eq!(reply[0]["clientRef"], "a-1");
+    }
+
+    #[tokio::test]
+    async fn flag_on_connect_writes_scan_policy_status() {
+        let dir = Dir::new("status");
+        let (trace_tx, _) = broadcast::channel(64);
+        let ctx = scanning(&dir, &trace_tx, Duration::ZERO);
+        let (peer, _) = connect_with_scanning(&trace_tx, Some(ctx));
+        let (mut lines, _write) = split(peer);
+        let first = drain(&mut lines, Duration::from_millis(300)).await;
+        assert_eq!(
+            types(&first),
+            ["io_series_status", "capture_config", "scan_policy_status"]
+        );
+        assert_eq!(first[2]["state"], "available");
+    }
+
+    #[tokio::test]
+    async fn start_scan_reply_goes_only_to_the_asking_connection_and_scan_job_to_all() {
+        let dir = Dir::new("routing");
+        let (trace_tx, _) = broadcast::channel(64);
+        let ctx = scanning(&dir, &trace_tx, Duration::ZERO);
+        let (a, _) = connect_with_scanning(&trace_tx, Some(ctx.clone()));
+        let (b, _) = connect_with_scanning(&trace_tx, Some(ctx));
+        let (mut a_lines, mut a_write) = split(a);
+        let (mut b_lines, _b_write) = split(b);
+        drain(&mut a_lines, Duration::from_millis(200)).await;
+        drain(&mut b_lines, Duration::from_millis(200)).await;
+
+        a_write.write_all(BAD_METHOD).await.unwrap();
+        let a_got = drain(&mut a_lines, Duration::from_millis(300)).await;
+        assert_eq!(types(&a_got), ["scan_error"]);
+        assert!(drain(&mut b_lines, Duration::from_millis(200))
+            .await
+            .is_empty());
+
+        a_write.write_all(START).await.unwrap();
+        for lines in [&mut a_lines, &mut b_lines] {
+            let got = drain(lines, Duration::from_millis(300)).await;
+            assert_eq!(types(&got), ["scan_job", "scan_job"], "{got:?}");
+            assert_eq!(got[1]["state"], "failed");
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_resolver_does_not_block_cancel_on_the_same_connection() {
+        let dir = Dir::new("slow-cancel");
+        let (trace_tx, _) = broadcast::channel(64);
+        let ctx = scanning(&dir, &trace_tx, Duration::from_secs(2));
+        let (peer, _) = connect_with_scanning(&trace_tx, Some(ctx));
+        let (mut lines, mut write) = split(peer);
+        drain(&mut lines, Duration::from_millis(200)).await;
+        write.write_all(HOSTNAME).await.unwrap();
+        write
+            .write_all(b"{\"type\":\"cancel_scan\",\"id\":\"sj-1-99\"}\n")
+            .await
+            .unwrap();
+        let reply = drain(&mut lines, Duration::from_millis(500)).await;
+        assert_eq!(
+            types(&reply),
+            ["scan_error"],
+            "cancel waited behind the resolver"
+        );
+        assert_eq!(reply[0]["reason"], "not_found");
+    }
+
+    #[tokio::test]
+    async fn slow_resolver_does_not_block_pause_on_the_same_connection() {
+        let dir = Dir::new("slow");
+        let (trace_tx, _) = broadcast::channel(64);
+        let ctx = scanning(&dir, &trace_tx, Duration::from_secs(2));
+        let (peer, shared) = connect_with_scanning(&trace_tx, Some(ctx));
+        let (mut lines, mut write) = split(peer);
+        drain(&mut lines, Duration::from_millis(200)).await;
+        write.write_all(HOSTNAME).await.unwrap();
+        write.write_all(b"{\"type\":\"pause\"}\n").await.unwrap();
+        let started = Instant::now();
+        while !shared.paused.load(Ordering::Relaxed) {
+            assert!(
+                started.elapsed() < Duration::from_millis(500),
+                "pause waited behind the resolver"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 }

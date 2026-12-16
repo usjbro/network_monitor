@@ -158,12 +158,15 @@ Writing a live capture to disk, or replaying one, is the point at which this too
 
 ## Scan policy file (KAN-401)
 
-Active scanning (epic KAN-400, not built yet) will be authorized by a policy file that the agent enforces, not by the relay or the browser. It's the first policy file Standing Rule 8 asks for.
+Active scanning (epic KAN-400; the flag, wire and audit log from KAN-402, no probes yet) is authorized by a policy file that the agent enforces, not by the relay or the browser. It's the first policy file Standing Rule 8 asks for.
 - **The file:** it gets the same checks as `AGENT_TOKEN_FILE`: its directory is owned by the agent's user with mode 0700, and the file is 0600 or 0400 and not a symlink.
 - **Limits in code:** the policy can't exceed them; a value over a limit is refused, not reduced.
 - **Addresses never scanned:** loopback, multicast, cloud metadata, and the well-known IPv6 blocks that embed an IPv4 address (a site's own NAT64 prefix has to be excluded by the policy).
 - **Public addresses:** refused unless `allow_public` is set and an include names them.
-- **Not wired in yet:** the code is a library; KAN-402 loads it behind `ACTIVE_SCAN=1`.
+- **Behind a flag and caller auth (KAN-402):** the agent reads the policy only with `ACTIVE_SCAN=1`. Scan controls also need `RELAY_CALLER_AUTH=1` in **both** places: the relay answers `403` without it, and the agent, which reads the variable from its own environment, refuses them with `caller_auth_required`. Either check alone holds if the other is misconfigured.
+- **Who asked:** the relay attaches how the caller authenticated (`session`, `relay-token` or `proxy`). Through the front door, Caddy also forwards the verified client certificate's subject as `X-Mtls-Subject`, replacing any value the client sent, and the relay reads it only on a request that carries the proxy secret (`deploy/test-mtls-rejection.sh` check 7). A local process going through the relay can't claim to be a certificate holder; one holding the agent's control token could, as it can send any control.
+- **Audit log:** every job, and every request the policy refuses, is written to `~/.network-monitor/scan/audit.jsonl` (0700 directory, 0600 file) before anything happens. If the record can't be written, the job doesn't start. 16 MiB cap, with refusals kept under three quarters of it so they can't crowd out job records; 3-day retention by default, pruned at startup and whenever the log fills.
+- **No probe is sent yet:** this build has no scan methods, so an authorized job fails `method_unavailable`.
 
 Reference: `docs/active-scanning-policy.md`. The full "Scanning" guidance (authorization to scan, fragile networks) comes with KAN-411.
 

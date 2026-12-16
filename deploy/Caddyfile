@@ -90,8 +90,16 @@
 	# replaces any X-Relay-Proxy-Auth the client sent, so a client can't
 	# supply its own (deploy/test-mtls-rejection.sh check 4). With the flag
 	# off the relay ignores this header.
+	#
+	# KAN-402: X-Mtls-Subject carries the verified client certificate's
+	# subject, which the relay passes to the agent's scan audit log as who
+	# asked. header_up replaces any value the client sent, and the relay
+	# reads it only on a request that carries the proxy secret, so neither
+	# a LAN client nor a local process can name someone else
+	# (deploy/test-mtls-rejection.sh check 7).
 	reverse_proxy 127.0.0.1:3000 {
 		header_up X-Mtls-Verified "true"
 		header_up X-Relay-Proxy-Auth {env.RELAY_PROXY_SECRET}
+		header_up X-Mtls-Subject {http.request.tls.client.subject}
 	}
 }

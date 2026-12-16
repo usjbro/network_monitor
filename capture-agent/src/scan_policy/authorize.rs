@@ -165,10 +165,29 @@ pub fn authorize(
         );
     }
 
+    let specs = req
+        .targets
+        .iter()
+        .map(|raw| parse_target(raw, "request.target"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let hostnames = specs
+        .iter()
+        .filter(|spec| matches!(spec, TargetSpec::Host(_)))
+        .count();
+    if hostnames > ceilings::MAX_HOSTNAMES_PER_REQUEST {
+        return refuse(
+            "request.hostnames",
+            format!(
+                "{hostnames} hostname targets; at most {} per request",
+                ceilings::MAX_HOSTNAMES_PER_REQUEST
+            ),
+        );
+    }
+
     let never = never_target_set();
     let mut requested: Vec<TargetSet> = Vec::new();
-    for raw in &req.targets {
-        match parse_target(raw, "request.target")? {
+    for (raw, spec) in req.targets.iter().zip(specs) {
+        match spec {
             TargetSpec::Host(host) => {
                 let addrs = resolver
                     .resolve(&host)
@@ -313,6 +332,24 @@ mod tests {
         assert_eq!(job.count(), 255);
         assert!(!job.targets().contains(ip("192.168.1.1")));
         assert_eq!(job.profile(), "normal");
+    }
+
+    #[test]
+    fn more_than_16_hostnames_is_refused_before_any_lookup() {
+        let names: Vec<String> = (0..=ceilings::MAX_HOSTNAMES_PER_REQUEST)
+            .map(|i| format!("host{i}.lab"))
+            .collect();
+        let targets: Vec<&str> = names.iter().map(String::as_str).collect();
+        let resolver = FakeResolver::default();
+        let err = rule(&example(), &request(&targets), &resolver);
+        assert_eq!(err.rule, "request.hostnames");
+        assert_eq!(resolver.calls.get(), 0, "nothing resolved");
+        let resolver = FakeResolver::with("host0.lab", &["192.168.1.20"]);
+        let at_limit = &targets[..ceilings::MAX_HOSTNAMES_PER_REQUEST];
+        assert_ne!(
+            rule(&example(), &request(at_limit), &resolver).rule,
+            "request.hostnames"
+        );
     }
 
     #[test]

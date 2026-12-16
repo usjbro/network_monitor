@@ -25,6 +25,9 @@ pub mod ceilings {
     pub const MAX_SCOPES: usize = 64;
     pub const MAX_TARGETS_PER_REQUEST: usize = 256;
     pub const MAX_ADDRESSES_PER_HOSTNAME: usize = 64;
+    /// Hostname targets one request may name (KAN-402): each is a blocking
+    /// lookup, so this bounds how long one request can hold the scan worker.
+    pub const MAX_HOSTNAMES_PER_REQUEST: usize = 16;
     /// Standing Rule 7: the 3-day default; raising it needs an approved plan.
     pub const RETENTION_DAYS: u32 = 3;
     pub const MIN_SCHEDULE_INTERVAL_MINUTES: u32 = 15;

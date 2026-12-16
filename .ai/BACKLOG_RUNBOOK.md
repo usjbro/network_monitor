@@ -120,7 +120,7 @@ Status: ✅ done · 🔄 in progress · ⏳ next · ⏸ needs James · ⛔ block
 | # | Issue | Status | Notes |
 |---|---|---|---|
 | 17 | Spec: device discovery, port scanning, continuous monitoring | ✅ #406 | Merged 2026-12-14. Policy file plus `ACTIVE_SCAN=1`, enforced in the agent, with no new privilege in Phases 1–4. KAN-401 to KAN-413 are filed. It supersedes the scanning non-goals of KAN-244/247/252 for this capability only. |
-| 18 | KAN-226 measurement framework, then KAN-401 policy and KAN-402 wire | 🔄 | KAN-226 blocks both. The privileged helper (KAN-413) needs its own spec and James's approval. |
+| 18 | KAN-226 measurement framework, then KAN-401 policy and KAN-402 wire | 🔄 | KAN-226 ✅ #416–#418. KAN-401 ✅ #419 (`0ce4b32`), library only. KAN-402 started. The privileged helper (KAN-413) needs its own spec and James's approval. |
 
 ### Needs James first (not in the queue until decided)
 
@@ -154,3 +154,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-15: KAN-226 PR 2 (wire) merged (#417). PR 3 (traceroute on the framework) started.
 - 2026-12-15: KAN-226 PR 3 (traceroute) merged (#418); KAN-226 Done. KAN-401 started.
 - 2026-12-15: KAN-401 plan approved (native) and implemented: the scan policy library, not wired in until KAN-402.
+- 2026-12-15: KAN-401 merged (#419) and Done. KAN-402 started; plan goes to James first (wire change, new flag).

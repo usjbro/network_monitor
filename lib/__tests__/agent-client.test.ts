@@ -59,6 +59,15 @@ describe('AgentClient', () => {
       latest: (client: AgentClient) => client.latestDeliveryStatus(),
       expected: { type: 'delivery_status', stateTicksSkipped: 2, streamEventsDropped: 9, sinceMs: 1790400000000 },
     },
+    {
+      name: 'scan_policy_status',
+      lines: [
+        '{"type":"scan_policy_status","state":"unavailable","reason":{"rule":"policy.file","detail":"not found"}}',
+        '{"type":"scan_policy_status","state":"unavailable","reason":{"rule":"agent.caller_auth","detail":"off"}}',
+      ],
+      latest: (client: AgentClient) => client.latestScanPolicyStatus(),
+      expected: { type: 'scan_policy_status', state: 'unavailable', reason: { rule: 'agent.caller_auth', detail: 'off' } },
+    },
   ])('keeps the latest $name for later subscribers and forgets it on disconnect', async ({ lines, latest, expected }) => {
     let agentSocket: net.Socket | undefined;
     server = auth.createServer((socket) => {

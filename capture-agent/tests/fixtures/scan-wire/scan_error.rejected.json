@@ -1,0 +1,1 @@
+{"type":"scan_error","request":"start_scan","reason":"rejected","rule":"allow_public","detail":"203.0.113.9 is public and allow_public is false","clientRef":"ui-1"}

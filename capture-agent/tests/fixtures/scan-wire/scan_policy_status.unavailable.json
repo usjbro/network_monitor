@@ -1,0 +1,1 @@
+{"type":"scan_policy_status","state":"unavailable","reason":{"rule":"policy.file","detail":"/home/op/.network-monitor/scan-policy.json not found"}}
