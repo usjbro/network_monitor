@@ -183,7 +183,11 @@ impl FindingSet {
                 {
                     e.source = Some(reporter.to_string());
                 }
-                f.evidence.retain(|x| !(x.kind == e.kind && x.id == e.id));
+                // The same reference is the same kind, id and source: one
+                // frame cited by two detectors is two sources.
+                let key = class(&e, &detector);
+                f.evidence
+                    .retain(|x| !(x.kind == e.kind && x.id == e.id && class(x, &detector) == key));
                 f.evidence.push(e);
             }
             trim_evidence(&mut f.evidence, &detector);
@@ -852,5 +856,25 @@ mod tests {
         };
         let b = f.evidence.iter().find(|e| e.id == "b-0").unwrap();
         assert_eq!(b.source.as_deref(), Some("det-b"), "not credited to det-a");
+    }
+
+    #[test]
+    fn the_same_frame_from_two_detectors_stays_two_sources_across_repeats() {
+        let mut set = FindingSet::new(START);
+        let both = || {
+            let mut d = draft(vec![device("10.0.0.1")], "x");
+            d.grade = Grade::SuspectedExploitation;
+            d.evidence = vec![
+                ev(EvidenceKind::Frame, "pkt-9", Some("det-a")),
+                ev(EvidenceKind::Frame, "pkt-9", Some("det-b")),
+            ];
+            d
+        };
+        set.record(both(), REG, NOW).unwrap();
+        let Recorded::Updated(f, _) = set.record(both(), REG, NOW + 1).unwrap() else {
+            panic!()
+        };
+        assert_eq!(f.grade, Grade::SuspectedExploitation);
+        assert_eq!(f.evidence.len(), 2, "{:?}", f.evidence);
     }
 }

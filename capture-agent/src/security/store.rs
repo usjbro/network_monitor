@@ -123,8 +123,8 @@ impl FindingStore {
         }
     }
 
-    /// The current line for each id (greatest `at`), at most `max` of the
-    /// most recently seen. Lines that don't parse are skipped and counted in one log line.
+    /// The current line for each id (greatest `at`), at most `max`: the
+    /// highest grades first, then the most recently seen. Lines that don't parse are skipped and counted in one log line.
     pub fn load(&self, max: usize) -> Vec<FindingJson> {
         let mut latest: HashMap<String, (u64, FindingJson)> = HashMap::new();
         let mut skipped = 0usize;
@@ -149,7 +149,15 @@ impl FindingStore {
             );
         }
         let mut out: Vec<FindingJson> = latest.into_values().map(|(_, f)| f).collect();
-        out.sort_by_key(|f| std::cmp::Reverse(f.last_seen));
+        // Higher grades first, then the most recently seen, as the memory
+        // cap keeps them: a restart never trades a higher-grade finding
+        // for a newer, lower one.
+        out.sort_by_key(|f| {
+            (
+                std::cmp::Reverse(f.grade.rank()),
+                std::cmp::Reverse(f.last_seen),
+            )
+        });
         out.truncate(max);
         out
     }
@@ -414,5 +422,28 @@ mod tests {
         assert_eq!(store.compactions(), 2);
         let text = fs::read_to_string(dir.store_dir().join(FINDINGS_FILE)).unwrap();
         assert_eq!(text.lines().count(), 2, "the superseded line went");
+    }
+
+    #[test]
+    fn load_prefers_higher_grades_over_recency() {
+        let dir = Dir::new("grade-first");
+        let store = FindingStore::open(&dir.store_dir(), NOW).unwrap();
+        let mut high = finding("sf-1-0", NOW, FindingState::Open);
+        high.grade = Grade::SuspectedExploitation;
+        store.write_new(&high, NOW).unwrap();
+        for n in 1..4 {
+            store
+                .write_new(
+                    &finding(&format!("sf-1-{n}"), NOW + n as u64, FindingState::Open),
+                    NOW,
+                )
+                .unwrap();
+        }
+        let kept: Vec<String> = store.load(2).into_iter().map(|f| f.id).collect();
+        assert_eq!(
+            kept,
+            vec!["sf-1-0", "sf-1-3"],
+            "the exploitation finding survives"
+        );
     }
 }

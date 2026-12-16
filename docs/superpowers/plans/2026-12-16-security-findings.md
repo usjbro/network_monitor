@@ -125,7 +125,7 @@ No detector produces findings yet; security spec 2 adds the first.
    - A new finding is refused at three quarters of the cap (`append_soft`) and counted as dropped.
    - Updates and lifecycle changes may use the whole cap.
    - If even an update can't be written, the in-memory state still changes and the store logs it once.
-5. **Restart.** At startup, the latest line per id within retention is reloaded. Ids are never reused: they are `sf-<agentStartMs>-<n>`, skipping ids already loaded, as KAN-403 does.
+5. **Restart.** At startup, the current line per id within retention is reloaded, highest grades first. Ids are never reused: they are `sf-<agentStartMs>-<n>`, skipping ids already loaded, as KAN-403 does.
 6. **Expiry.** At the hourly prune, a finding whose `lastSeen` is older than 3 days is marked `expired` and broadcast once, then dropped from memory. The store prune drops its lines by `at`.
 
 ---
