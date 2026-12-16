@@ -7,6 +7,7 @@
 //! plan: `docs/superpowers/plans/2026-12-16-security-findings.md`.
 
 pub mod config;
+pub mod dispatch;
 pub mod findings;
 pub mod model;
 pub mod store;

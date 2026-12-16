@@ -135,7 +135,7 @@ fn state_name(state: State) -> String {
 
 /// Checks `requestedBy`: a known `via`, and a subject only with `proxy`,
 /// at most 512 bytes with no control characters.
-fn requester(requested_by: Option<RequestedByJson>) -> Result<AuditRequester, String> {
+pub(crate) fn requester(requested_by: Option<RequestedByJson>) -> Result<AuditRequester, String> {
     let Some(by) = requested_by else {
         return Err("requestedBy is required".into());
     };

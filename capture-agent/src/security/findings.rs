@@ -279,6 +279,12 @@ impl FindingSet {
         out
     }
 
+    /// Removes a finding that couldn't be kept (its store line was
+    /// refused).
+    pub fn remove(&mut self, id: &str) {
+        self.findings.retain(|f| f.id != id);
+    }
+
     pub fn get(&self, id: &str) -> Option<FindingJson> {
         self.get_ref(id).cloned()
     }

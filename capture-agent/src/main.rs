@@ -3006,8 +3006,48 @@ async fn main() -> std::io::Result<()> {
             None
         };
     if let Some(ctx) = &scanning {
-        spawn_scan_prune(ctx.scanner.clone(), SCAN_PRUNE_PERIOD, wall_clock_ms);
+        let scanner = ctx.scanner.clone();
+        spawn_prune(
+            Arc::new(move |now| scanner.prune(now)),
+            PRUNE_PERIOD,
+            wall_clock_ms,
+        );
     }
+    // KAN-414: security findings, only with `SECURITY_FINDINGS=1`. Nothing
+    // produces findings yet (security spec 2 adds detectors); the controls
+    // and the store are live. Findings go to every client through `tx`.
+    let security: Option<Arc<capture_agent::security::dispatch::SecurityFindings>> =
+        if capture_agent::security::config::findings_enabled(
+            std::env::var("SECURITY_FINDINGS").ok().as_deref(),
+        ) {
+            use capture_agent::security::{dispatch, store};
+            let store = store::default_dir()
+                .and_then(|dir| store::FindingStore::open(&dir, wall_clock_ms()));
+            match &store {
+                Ok(_) => println!("Security findings: on (SECURITY_FINDINGS=1)"),
+                Err(e) => eprintln!(
+                    "capture-agent: security findings store unavailable, findings are kept in memory only: {e}"
+                ),
+            }
+            let findings = Arc::new(dispatch::SecurityFindings::new(
+                store,
+                capture_agent::scan::config::caller_auth_enabled(
+                    std::env::var("RELAY_CALLER_AUTH").ok().as_deref(),
+                ),
+                wall_clock_ms(),
+                tx.clone(),
+                wall_clock_ms(),
+            ));
+            let prune = findings.clone();
+            spawn_prune(
+                Arc::new(move |now| prune.prune(now)),
+                PRUNE_PERIOD,
+                wall_clock_ms,
+            );
+            Some(findings)
+        } else {
+            None
+        };
     // KAN-314: each tick's framed state lines, latest value only; see
     // `TickState`.
     let state_tx: TickSlot = watch::Sender::new(None);
@@ -4401,6 +4441,7 @@ async fn main() -> std::io::Result<()> {
         let follow_store = follow_store.clone();
         let measurements = measurements.clone();
         let scanning = scanning.clone();
+        let security = security.clone();
         tokio::spawn(async move {
             let (read_half, mut write_half) = socket.into_split();
             let mut reader = BufReader::new(read_half);
@@ -4439,6 +4480,7 @@ async fn main() -> std::io::Result<()> {
                 relay_port: follow_ports.map(|ports| ports.relay),
                 measurements,
                 scanning,
+                security,
                 #[cfg(test)]
                 observe_stream_wipe: None,
             };
@@ -4485,12 +4527,12 @@ fn frame_tick(
     TickState { tick, lines }
 }
 
-/// KAN-403: the hourly prune of the scan store and audit log, with the
-/// retention of the policy in force at each run. The first tick is skipped:
-/// opening both already pruned. Each run goes to the blocking pool, since it
-/// rewrites files.
-fn spawn_scan_prune(
-    scanner: Arc<capture_agent::scan::dispatch::Scanner>,
+/// KAN-403/414: an hourly prune: the scan store and audit log (with the
+/// retention of the policy in force at each run), or the security findings
+/// store. The first tick is skipped: opening each store already pruned.
+/// Each run goes to the blocking pool, since it rewrites files.
+fn spawn_prune(
+    prune: Arc<dyn Fn(u64) + Send + Sync>,
     period: Duration,
     now_ms: impl Fn() -> u64 + Send + 'static,
 ) -> tokio::task::JoinHandle<()> {
@@ -4500,17 +4542,17 @@ fn spawn_scan_prune(
         interval.tick().await;
         loop {
             interval.tick().await;
-            let scanner = scanner.clone();
+            let prune = prune.clone();
             let now = now_ms();
-            if let Err(e) = tokio::task::spawn_blocking(move || scanner.prune(now)).await {
-                eprintln!("capture-agent: scan prune task failed: {e}");
+            if let Err(e) = tokio::task::spawn_blocking(move || prune(now)).await {
+                eprintln!("capture-agent: prune task failed: {e}");
             }
         }
     })
 }
 
-/// How often the scan store and audit log are pruned (KAN-403).
-const SCAN_PRUNE_PERIOD: Duration = Duration::from_secs(3600);
+/// How often the scan and security stores are pruned (KAN-403, KAN-414).
+const PRUNE_PERIOD: Duration = Duration::from_secs(3600);
 
 fn wall_clock_ms() -> u64 {
     std::time::SystemTime::now()
@@ -4548,6 +4590,8 @@ struct ConnectionShared {
     measurements: Option<Arc<capture_agent::measurement::dispatch::Dispatcher>>,
     /// KAN-402: `None` unless the agent started with `ACTIVE_SCAN=1`.
     scanning: Option<capture_agent::scan::ScanContext>,
+    /// KAN-414: `None` unless the agent started with `SECURITY_FINDINGS=1`.
+    security: Option<Arc<capture_agent::security::dispatch::SecurityFindings>>,
     #[cfg(test)]
     observe_stream_wipe: Option<Box<StreamWipeObserver>>,
 }
@@ -4631,6 +4675,7 @@ where
         relay_port,
         measurements,
         scanning,
+        security,
         #[cfg(test)]
         observe_stream_wipe,
     } = shared;
@@ -4647,7 +4692,16 @@ where
     let since_ms = wall_clock_ms();
     let mut ticks_skipped = 0u64;
     let mut stream_dropped = 0u64;
-    let mut reported = (0u64, 0u64);
+    // KAN-414: findings missed since this connection opened (the agent's
+    // counter minus its value now), only with SECURITY_FINDINGS=1.
+    let security_base = security.as_ref().map(|s| s.dropped());
+    let security_dropped = || {
+        security
+            .as_ref()
+            .zip(security_base)
+            .map(|(s, base)| s.dropped().saturating_sub(base))
+    };
+    let mut reported = (0u64, 0u64, security_dropped());
     let mut status_timer = tokio::time::interval(DELIVERY_STATUS_INTERVAL);
     status_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // JAM-18: tell this (re)connected relay the current IO-graph
@@ -4672,6 +4726,11 @@ where
     let mut stream_output: Option<zeroize::Zeroizing<Vec<u8>>> = None;
     // KAN-226: this connection's start budget (8 per second).
     let mut measurement_starts = capture_agent::measurement::dispatch::StartLimiter::new();
+    // KAN-414: this connection's security control budget (8 per second),
+    // shared with the blocking task that runs each control.
+    let security_limiter = Arc::new(std::sync::Mutex::new(
+        capture_agent::measurement::dispatch::StartLimiter::new(),
+    ));
     // KAN-402: with ACTIVE_SCAN=1, this connection's scan policy status, and
     // a worker that runs its scan controls off this loop (a hostname target
     // blocks on DNS). Replies come back through `scan_replies`.
@@ -5000,13 +5059,42 @@ where
                                     }
                                 }
                             }
-                            // KAN-414: routed in Task 6.
                             Some(
-                                wire::ControlMessage::AckSecurityFinding { .. }
+                                message @ (wire::ControlMessage::AckSecurityFinding { .. }
                                 | wire::ControlMessage::ResolveSecurityFinding { .. }
                                 | wire::ControlMessage::ListSecurityFindings { .. }
-                                | wire::ControlMessage::GetSecurityFinding { .. },
-                            ) => {}
+                                | wire::ControlMessage::GetSecurityFinding { .. }),
+                            ) => {
+                                // KAN-414: refused at once when
+                                // SECURITY_FINDINGS is off; otherwise run on the
+                                // blocking pool, since ack and resolve write the
+                                // store.
+                                let reply = match security {
+                                    None => capture_agent::security::dispatch::handle_disabled(&message),
+                                    Some(sec) => {
+                                        let sec = sec.clone();
+                                        let limiter = security_limiter.clone();
+                                        tokio::task::spawn_blocking(move || {
+                                            let mut limiter =
+                                                limiter.lock().unwrap_or_else(|e| e.into_inner());
+                                            sec.handle(
+                                                &mut limiter,
+                                                message,
+                                                std::time::Instant::now(),
+                                                wall_clock_ms(),
+                                            )
+                                        })
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                    }
+                                };
+                                if let Some(reply) = reply {
+                                    if write_half.write_all(wire::encode_event(&reply).as_bytes()).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
                             None => {}
                         }
                     }
@@ -5020,13 +5108,14 @@ where
                 }
             }
             _ = status_timer.tick() => {
-                if (ticks_skipped, stream_dropped) != reported {
-                    reported = (ticks_skipped, stream_dropped);
+                let now_reported = (ticks_skipped, stream_dropped, security_dropped());
+                if now_reported != reported {
+                    reported = now_reported;
                     stream_since_state += 1;
                     let status = wire::encode_event(&wire::AgentEvent::DeliveryStatus {
                         state_ticks_skipped: ticks_skipped,
                         stream_events_dropped: stream_dropped,
-                        security_findings_dropped: None,
+                        security_findings_dropped: reported.2,
                         since_ms,
                     });
                     if write_half.write_all(status.as_bytes()).await.is_err() {
@@ -7404,8 +7493,27 @@ mod tcp_samples_reply_path_tests {
             relay_port: None,
             measurements: None,
             scanning: None,
+            security: None,
             observe_stream_wipe: None,
         }
+    }
+
+    /// KAN-414: a connection whose agent has `security` (`None` is
+    /// `SECURITY_FINDINGS` off). Returns the shared state too.
+    pub(super) fn connect_with_security(
+        trace_tx: &broadcast::Sender<String>,
+        security: Option<Arc<capture_agent::security::dispatch::SecurityFindings>>,
+    ) -> (DuplexStream, Arc<ConnectionShared>) {
+        let (agent_end, peer) = tokio::io::duplex(256 * 1024);
+        let mut shared = shared(trace_tx, &flow_table_with_samples(0));
+        shared.security = security;
+        let shared = Arc::new(shared);
+        let task_shared = shared.clone();
+        tokio::spawn(async move {
+            let (read_half, write_half) = tokio::io::split(agent_end);
+            serve_connection(BufReader::new(read_half), write_half, &task_shared).await;
+        });
+        (peer, shared)
     }
 
     /// KAN-314: `connect` for `delivery_tests`, which need no flows.
@@ -9225,9 +9333,12 @@ mod scan_control_tests {
             format!("{{\"kind\":\"result\",\"at\":{now}}}\n"),
         )
         .unwrap();
-        let task = spawn_scan_prune(ctx.scanner.clone(), Duration::from_millis(50), move || {
-            now + 4 * 86_400_000
-        });
+        let scanner = ctx.scanner.clone();
+        let task = spawn_prune(
+            Arc::new(move |t| scanner.prune(t)),
+            Duration::from_millis(50),
+            move || now + 4 * 86_400_000,
+        );
         let mut emptied = false;
         for _ in 0..40 {
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -9322,5 +9433,172 @@ mod scan_control_tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod security_control_tests {
+    use super::tcp_samples_reply_path_tests::connect_with_security;
+    use super::*;
+    use capture_agent::security::dispatch::SecurityFindings;
+    use capture_agent::security::model::{
+        Confidence, ConfidenceLevel, EvidenceKind, EvidenceRef, FindingDraft, Grade, Subject,
+    };
+    use capture_agent::security::store::FindingStore;
+    use serde_json::Value;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, DuplexStream, ReadHalf};
+    use tokio::time::timeout;
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .canonicalize()
+                .unwrap()
+                .join(format!("security-main-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn security(dir: &Dir, trace_tx: &broadcast::Sender<String>) -> Arc<SecurityFindings> {
+        let store = FindingStore::open(&dir.0.join("security"), wall_clock_ms());
+        Arc::new(
+            SecurityFindings::new(store, true, 1, trace_tx.clone(), wall_clock_ms())
+                .with_registry(&["test-code"]),
+        )
+    }
+
+    fn draft(n: usize) -> FindingDraft {
+        FindingDraft {
+            code: "test-code",
+            grade: Grade::ObservedWeakness,
+            detector_id: "det-a",
+            detector_version: "1",
+            subjects: vec![Subject::Flow { id: n.to_string() }],
+            evidence: vec![EvidenceRef {
+                kind: EvidenceKind::Frame,
+                id: "pkt-1".into(),
+                source: None,
+                expired: false,
+            }],
+            confidence: Confidence {
+                level: ConfidenceLevel::High,
+                reason: "seen".into(),
+            },
+            visibility_gaps: vec![],
+            summary: "observed".into(),
+            basis: None,
+            version_only: false,
+        }
+    }
+
+    type Lines = tokio::io::Lines<BufReader<ReadHalf<DuplexStream>>>;
+
+    fn split(peer: DuplexStream) -> (Lines, tokio::io::WriteHalf<DuplexStream>) {
+        let (read, write) = tokio::io::split(peer);
+        (BufReader::new(read).lines(), write)
+    }
+
+    async fn drain(lines: &mut Lines, quiet: Duration) -> Vec<Value> {
+        let mut out = Vec::new();
+        while let Ok(Ok(Some(line))) = timeout(quiet, lines.next_line()).await {
+            out.push(serde_json::from_str(&line).unwrap());
+        }
+        out
+    }
+
+    fn types(lines: &[Value]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|v| v["type"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    const LIST: &[u8] = b"{\"type\":\"list_security_findings\"}\n";
+    const ACK: &[u8] =
+        b"{\"type\":\"ack_security_finding\",\"id\":\"sf-1-0\",\"requestedBy\":{\"via\":\"session\"}}\n";
+
+    #[tokio::test]
+    async fn flag_off_security_controls_get_findings_disabled() {
+        let (trace_tx, _) = broadcast::channel(64);
+        let (peer, _) = connect_with_security(&trace_tx, None);
+        let (mut lines, mut write) = split(peer);
+        drain(&mut lines, Duration::from_millis(200)).await;
+        for control in [LIST, ACK] {
+            write.write_all(control).await.unwrap();
+            let reply = drain(&mut lines, Duration::from_millis(300)).await;
+            assert_eq!(types(&reply), ["security_error"], "{reply:?}");
+            assert_eq!(reply[0]["reason"], "findings_disabled");
+        }
+    }
+
+    #[tokio::test]
+    async fn flag_on_connect_output_is_unchanged() {
+        let dir = Dir::new("connect");
+        let (trace_tx, _) = broadcast::channel(64);
+        let (peer, _) = connect_with_security(&trace_tx, Some(security(&dir, &trace_tx)));
+        let (mut lines, _write) = split(peer);
+        let first = drain(&mut lines, Duration::from_millis(300)).await;
+        assert_eq!(types(&first), ["io_series_status", "capture_config"]);
+    }
+
+    #[tokio::test]
+    async fn flag_on_list_reply_goes_only_to_the_asking_connection() {
+        let dir = Dir::new("list");
+        let (trace_tx, _) = broadcast::channel(64);
+        let sec = security(&dir, &trace_tx);
+        let (a, _) = connect_with_security(&trace_tx, Some(sec.clone()));
+        let (b, _) = connect_with_security(&trace_tx, Some(sec.clone()));
+        let (mut a_lines, mut a_write) = split(a);
+        let (mut b_lines, _b_write) = split(b);
+        drain(&mut a_lines, Duration::from_millis(200)).await;
+        drain(&mut b_lines, Duration::from_millis(200)).await;
+        sec.record(draft(0), wall_clock_ms()).unwrap();
+        for lines in [&mut a_lines, &mut b_lines] {
+            let got = drain(lines, Duration::from_millis(300)).await;
+            assert_eq!(types(&got), ["security_finding"], "to every client");
+        }
+        a_write.write_all(LIST).await.unwrap();
+        let a_got = drain(&mut a_lines, Duration::from_millis(300)).await;
+        assert_eq!(types(&a_got), ["security_finding_list"]);
+        assert_eq!(a_got[0]["findings"].as_array().unwrap().len(), 1);
+        assert!(drain(&mut b_lines, Duration::from_millis(200))
+            .await
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn flag_on_delivery_status_counts_dropped_findings() {
+        let dir = Dir::new("dropped");
+        let (trace_tx, _) = broadcast::channel(256);
+        let sec = security(&dir, &trace_tx);
+        let (peer, _) = connect_with_security(&trace_tx, Some(sec.clone()));
+        let (mut lines, _write) = split(peer);
+        drain(&mut lines, Duration::from_millis(200)).await;
+        let now = wall_clock_ms();
+        for n in 0..21 {
+            sec.record(draft(n), now).unwrap();
+        }
+        let got = timeout(Duration::from_secs(3), async {
+            loop {
+                let line = lines.next_line().await.unwrap().unwrap();
+                let v: Value = serde_json::from_str(&line).unwrap();
+                if v["type"] == "delivery_status" {
+                    return v;
+                }
+            }
+        })
+        .await
+        .expect("a delivery_status");
+        assert_eq!(got["securityFindingsDropped"], 1);
     }
 }
