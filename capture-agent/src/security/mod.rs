@@ -9,3 +9,4 @@
 pub mod config;
 pub mod findings;
 pub mod model;
+pub mod store;
