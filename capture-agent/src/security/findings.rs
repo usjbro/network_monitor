@@ -172,8 +172,17 @@ impl FindingSet {
             if escalated {
                 f.grade = grade;
             }
-            // A re-sent reference moves to the newest position.
-            for e in draft.evidence {
+            // A re-sent reference moves to the newest position. A frame or
+            // flow from another detector that names no source is that
+            // detector's, not the finding's reporting detector's.
+            let reporter = draft.detector_id;
+            for mut e in draft.evidence {
+                if matches!(e.kind, EvidenceKind::Frame | EvidenceKind::Flow)
+                    && e.source.is_none()
+                    && reporter != detector
+                {
+                    e.source = Some(reporter.to_string());
+                }
                 f.evidence.retain(|x| !(x.kind == e.kind && x.id == e.id));
                 f.evidence.push(e);
             }
@@ -828,5 +837,20 @@ mod tests {
             panic!()
         };
         assert!(material);
+    }
+
+    #[test]
+    fn a_repeat_from_another_detector_keeps_its_own_source() {
+        let mut set = FindingSet::new(START);
+        set.record(draft(vec![device("10.0.0.1")], "a-0"), REG, NOW)
+            .unwrap();
+        let mut other = draft(vec![device("10.0.0.1")], "b-0");
+        other.detector_id = "det-b";
+        other.grade = Grade::SuspectedExploitation;
+        let Recorded::Updated(f, _) = set.record(other, REG, NOW + 1).unwrap() else {
+            panic!()
+        };
+        let b = f.evidence.iter().find(|e| e.id == "b-0").unwrap();
+        assert_eq!(b.source.as_deref(), Some("det-b"), "not credited to det-a");
     }
 }

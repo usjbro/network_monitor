@@ -289,8 +289,10 @@ impl SecurityFindings {
                     set.due_for_store(&finding.id, true, now_ms);
                     self.write_update(store, &finding, now_ms);
                 }
-                drop(set);
+                // Broadcast under the lock, so concurrent changes go out in
+                // the order they were made.
                 self.broadcast(&finding);
+                drop(set);
                 None
             }
         }
