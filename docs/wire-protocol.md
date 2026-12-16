@@ -936,7 +936,7 @@ A traceroute summary reports observed values only, never a median or percentiles
 
 Spec: `docs/superpowers/specs/2026-12-13-active-scanning-design.md`; policy: `docs/active-scanning-policy.md`. Sent only when the agent starts with `ACTIVE_SCAN=1`; with it off nothing here is ever sent unprompted. Every example below is a fixture in `capture-agent/tests/fixtures/scan-wire/`, which the Rust (`wire.rs` `scan_wire_tests`) and TypeScript (`lib/__tests__/scan-mapping.test.ts`) tests both read.
 
-`scan_policy_status` and `scan_job` are **stream events sent to every client**. `scan_error` is a **reply written only to the agent connection that sent the control**; through the relay every tab sees it, as for `measurement_error`.
+`scan_policy_status` and `scan_job` are **stream events sent to every client**. `scan_error`, `scan_job_list` and `scan_job_detail` are **replies written only to the agent connection that sent the control**; through the relay every tab sees them, as for `measurement_error`.
 
 **No probe is sent yet.** This build has no scan methods (`methods` is empty): an authorized `start_scan` creates a job that goes `queued` then `failed` with `method_unavailable`. Discovery and port scanning arrive from KAN-404.
 
@@ -947,10 +947,10 @@ Spec: `docs/superpowers/specs/2026-12-13-active-scanning-design.md`; policy: `do
 {"type":"scan_policy_status","state":"unavailable","reason":{"rule":"policy.file","detail":"/home/op/.network-monitor/scan-policy.json not found"}}
 ```
 
-**`scan_job`**: sent on every transition. `state` uses the measurement states. `requested` is the request's targets as sent; `effectiveCount` is the address count after the policy's excludes and never-scanned ranges. `failure` is present only when `state` is `failed`; its `reason` is `method_unavailable` or `local_error`. `clientRef` echoes the `start_scan`. Ids are `sj-<agentStartMs>-<n>`; the agent keeps the last 256 jobs in memory (a restart empties them; the scan store is KAN-403). It never drops a job that is still queued or running: when all 256 are, a new start gets `rate_limited`.
+**`scan_job`**: sent on every transition. `state` uses the measurement states. `requested` is the request's targets as sent; `effectiveCount` is the address count after the policy's excludes and never-scanned ranges. `failure` is present only when `state` is `failed`; its `reason` is `method_unavailable` or `local_error`. `clientRef` echoes the `start_scan`. `queuedAtMs` (epoch ms) is always present; `endedAtMs` once the job has ended (KAN-403). Ids are `sj-<agentStartMs>-<n>`, never one a job reloaded from the store already has. The agent keeps the last 256 jobs: each ended job is written to the scan store, and at startup the newest 256 ended jobs are reloaded from it, so they survive a restart (`docs/active-scanning-policy.md` "Scan store"). It never drops a job that is still queued or running: when all 256 are, a new start gets `rate_limited`.
 
 ```json
-{"type":"scan_job","id":"sj-1765700000000-0","method":"tcp_connect","state":"failed","scope":"lab","requested":["192.0.2.0/28"],"effectiveCount":16,"portSet":"top100","profile":"normal","ticket":"CHG-1","clientRef":"ui-1","failure":{"reason":"method_unavailable","detail":"this build has no tcp_connect probes"}}
+{"type":"scan_job","id":"sj-1765700000000-0","method":"tcp_connect","state":"failed","scope":"lab","requested":["192.0.2.0/28"],"effectiveCount":16,"portSet":"top100","profile":"normal","ticket":"CHG-1","clientRef":"ui-1","failure":{"reason":"method_unavailable","detail":"this build has no tcp_connect probes"},"queuedAtMs":1765700000500,"endedAtMs":1765700000501}
 ```
 
 **`scan_error`**: one refused scan control. No job is created. `rule` is present for `rejected` (the policy rule that blocked it, from `docs/active-scanning-policy.md`) and `policy_unavailable`.
@@ -959,7 +959,23 @@ Spec: `docs/superpowers/specs/2026-12-13-active-scanning-design.md`; policy: `do
 {"type":"scan_error","request":"start_scan","reason":"rejected","rule":"allow_public","detail":"203.0.113.9 is public and allow_public is false","clientRef":"ui-1"}
 ```
 
-- `reason`: `scan_disabled` (no `ACTIVE_SCAN=1`), `caller_auth_required` (the agent has no `RELAY_CALLER_AUTH=1`), `policy_unavailable`, `rejected`, `audit_unavailable` (the audit record couldn't be written, so the job didn't start), `not_found` (`cancel_scan` of an unknown or evicted id), `rate_limited` (more than 8 starts, or 8 reloads, in one second on this agent connection, or more than 16 of either waiting on it) or `invalid` (an unknown `method`, a `clientRef` over 64 bytes, or a missing or malformed `requestedBy`).
+- `reason`: `scan_disabled` (no `ACTIVE_SCAN=1`), `caller_auth_required` (the agent has no `RELAY_CALLER_AUTH=1`), `policy_unavailable`, `rejected`, `audit_unavailable` (the audit record couldn't be written, so the job didn't start), `not_found` (`cancel_scan` or `get_scan_job` of an unknown or evicted id), `rate_limited` (more than 8 starts, or 8 reloads, in one second on this agent connection; more than 8 reloads, lists and gets together; or more than 16 of either kind waiting on it), `invalid` (an unknown `method`, a `clientRef` over 64 bytes, or a missing or malformed `requestedBy`) or `store_full` (KAN-403: the scan store can't promise room for the job's record, or couldn't be opened; `rule` is `store.full`, `store.dir`, `store.file` or `store.write`, and no audit `job_start` is written).
+
+```json
+{"type":"scan_error","request":"start_scan","reason":"store_full","rule":"store.full","detail":"the store log has reached its 67108864-byte limit","clientRef":"ui-1"}
+```
+
+**`scan_job_list`** (KAN-403): the reply to `list_scan_jobs`. Jobs queued at or after `since`, newest first, at most `limit` (default and maximum 100): the live jobs and those reloaded from the store. Each entry has the `scan_job` fields without `type`.
+
+```json
+{"type":"scan_job_list","jobs":[{"id":"sj-1765700000000-1","method":"discovery","state":"queued","scope":"lab","requested":["192.0.2.7"],"effectiveCount":1,"portSet":"top100","profile":"normal","queuedAtMs":1765700000600},{"id":"sj-1765700000000-0","method":"tcp_connect","state":"failed","scope":"lab","requested":["192.0.2.0/28"],"effectiveCount":16,"portSet":"top100","profile":"normal","ticket":"CHG-1","clientRef":"ui-1","failure":{"reason":"method_unavailable","detail":"this build has no tcp_connect probes"},"queuedAtMs":1765700000500,"endedAtMs":1765700000501}]}
+```
+
+**`scan_job_detail`** (KAN-403): the reply to `get_scan_job`. The job, and its stored results oldest first (the `scan_result` fields without `type`), at most 1,000; `resultsTruncated` is `true` when the store holds more, or when the store couldn't be read.
+
+```json
+{"type":"scan_job_detail","job":{"id":"sj-1765700000000-0","method":"tcp_connect","state":"failed","scope":"lab","requested":["192.0.2.0/28"],"effectiveCount":16,"portSet":"top100","profile":"normal","ticket":"CHG-1","clientRef":"ui-1","failure":{"reason":"method_unavailable","detail":"this build has no tcp_connect probes"},"queuedAtMs":1765700000500,"endedAtMs":1765700000501},"results":[{"jobId":"sj-1765700000000-0","host":"192.0.2.7","ports":[{"port":22,"transport":"tcp","state":"open","evidence":"connected"},{"port":53,"transport":"udp","state":"unknown","evidence":"no_reply"}],"at":1765700001000}],"resultsTruncated":false}
+```
 
 **Defined now, produced later:** `scan_result` (one host's ports, from KAN-406), `scan_change` (spec §4's change events, from KAN-410) and `scan_backoff` (capture-health backoff, from KAN-408). Nothing sends them yet.
 
@@ -1116,6 +1132,8 @@ Without `MEASUREMENTS=1` every one of these gets `measurement_error` `measuremen
 {"type":"start_scan","method":"tcp_connect","scope":"lab","targets":["192.0.2.0/28","printer.lab"],"portSet":"top100","profile":"normal","ticket":"CHG-1","clientRef":"ui-1","requestedBy":{"via":"proxy","subject":"CN=ops-laptop,O=Example"}}
 {"type":"cancel_scan","id":"sj-1765700000000-0"}
 {"type":"reload_scan_policy"}
+{"type":"list_scan_jobs","since":1765700000000,"limit":50}
+{"type":"get_scan_job","id":"sj-1765700000000-0"}
 ```
 
 Without `ACTIVE_SCAN=1` each gets `scan_error` `scan_disabled`. The agent also refuses every one with `caller_auth_required` unless its own environment has `RELAY_CALLER_AUTH=1`.
@@ -1123,9 +1141,11 @@ Without `ACTIVE_SCAN=1` each gets `scan_error` `scan_disabled`. The agent also r
 - **`start_scan`**: `method` is `discovery`, `liveness`, `tcp_connect` or `udp`. `targets` are addresses, prefixes, ranges or hostnames (empty means the whole scope); a hostname is resolved once, on the agent's scan worker, and every address it gives must be in scope. At most 16 targets may be hostnames (`request.hostnames`). `profile`, `ticket` and `clientRef` are optional. `requestedBy` is required and comes from the relay, never the browser: `via` is `session`, `relay-token` or `proxy`, and `subject` (the mTLS client certificate subject, at most 512 bytes, no control characters) only with `proxy`. A field of the wrong JSON type makes the control undecodable, and it is ignored with no reply. Every start, allowed or refused by the policy, is written to the audit log first (`docs/active-scanning-policy.md` "Audit log").
 - **`cancel_scan`**: a queued or running job ends `cancelled`. Cancelling an ended job changes nothing and replies with its current `scan_job`. An unknown id gets `not_found`.
 - **`reload_scan_policy`**: rereads the policy file and broadcasts `scan_policy_status`. The relay can't change policy. At most 8 per second per connection, since each reload writes an audit line.
+- **`list_scan_jobs`** (KAN-403): replies `scan_job_list`. `since` (epoch ms) and `limit` are optional; `limit` is clamped to 100.
+- **`get_scan_job`** (KAN-403): replies `scan_job_detail`, or `not_found`. It reads the store file, so it shares the 8-per-second budget with reloads and lists.
 - Scan controls run off the connection's own loop, on two lanes per connection: starts, and everything else. A slow hostname lookup holds up only later starts, never a `cancel_scan`, a reload or any non-scan control.
 
-The relay (`app/api/control/route.ts`) answers `403` to every scan control unless it runs with `RELAY_CALLER_AUTH=1`, bounds the fields (names 1–64 bytes, at most 256 targets of at most 255 bytes, a ticket of at most 128 printable ASCII bytes), replaces any `requestedBy` in the body with the caller it authenticated, and forwards a rebuilt message.
+The relay (`app/api/control/route.ts`) answers `403` to every scan control unless it runs with `RELAY_CALLER_AUTH=1`, bounds the fields (names 1–64 bytes, at most 256 targets of at most 255 bytes, a ticket of at most 128 printable ASCII bytes; `since` a non-negative integer and `limit` an unsigned 32-bit count, as for `list_measurements`), replaces any `requestedBy` in a `start_scan` body with the caller it authenticated, and forwards a rebuilt message. `list_scan_jobs` and `get_scan_job` carry no `requestedBy`.
 
 ## Adding a new field or event type
 
