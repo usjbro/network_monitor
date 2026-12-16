@@ -1,7 +1,7 @@
 use capture_agent::control_auth::{AgentToken, CredentialPath, PublishedCredential};
 use std::{
     fs,
-    os::unix::fs::{symlink, PermissionsExt},
+    os::unix::fs::{symlink, DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 struct Fixture(PathBuf);
@@ -36,9 +36,14 @@ fn create_fixture_dir(prefix: &Path) -> std::io::Result<PathBuf> {
             name.push(format!("-{attempt}"));
             PathBuf::from(name)
         };
-        match fs::create_dir(&candidate) {
+        // Created 0700 from the start, so the directory is never briefly
+        // readable by others; set_permissions then overrides the umask.
+        match fs::DirBuilder::new().mode(0o700).create(&candidate) {
             Ok(()) => {
-                fs::set_permissions(&candidate, fs::Permissions::from_mode(0o700))?;
+                if let Err(e) = fs::set_permissions(&candidate, fs::Permissions::from_mode(0o700)) {
+                    let _ = fs::remove_dir(&candidate);
+                    return Err(e);
+                }
                 return Ok(candidate);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -66,6 +71,19 @@ fn fixture_directories_are_unique_even_with_the_same_prefix() {
             0o700
         );
     }
+}
+#[test]
+fn concurrent_fixtures_never_share_a_directory() {
+    let fixtures: Vec<Fixture> = (0..64)
+        .map(|_| std::thread::spawn(Fixture::new))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|t| t.join().unwrap())
+        .collect();
+    let mut paths: Vec<&PathBuf> = fixtures.iter().map(|f| &f.0).collect();
+    paths.sort();
+    paths.dedup();
+    assert_eq!(paths.len(), fixtures.len());
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -128,16 +146,19 @@ fn publication_rejects_unsafe_entries() {
 }
 #[test]
 fn publication_survives_parent_path_rename() {
+    // The renamed directory is a child of this test's own fixture, so its
+    // name is never given up where another test's Fixture::new could take it.
     let f = Fixture::new();
-    let guard = PublishedCredential::publish(&f.path(), AgentToken::generate().unwrap()).unwrap();
-    let moved = f.0.with_extension("moved");
-    fs::rename(&f.0, &moved).unwrap();
-    fs::create_dir(&f.0).unwrap();
-    fs::write(f.0.join("token"), b"replacement").unwrap();
+    let dir = create_fixture_dir(&f.0.join("credential")).unwrap();
+    let path = CredentialPath::new(dir.join("token")).unwrap();
+    let guard = PublishedCredential::publish(&path, AgentToken::generate().unwrap()).unwrap();
+    let moved = f.0.join("moved");
+    fs::rename(&dir, &moved).unwrap();
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("token"), b"replacement").unwrap();
     drop(guard);
     assert!(!moved.join("token").exists());
-    assert_eq!(fs::read(f.0.join("token")).unwrap(), b"replacement");
-    fs::remove_dir(moved).unwrap();
+    assert_eq!(fs::read(dir.join("token")).unwrap(), b"replacement");
 }
 #[test]
 fn immediate_parent_symlink_is_rejected() {
