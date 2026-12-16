@@ -62,12 +62,13 @@ pub struct SecurityFindings {
     /// store, memory cap). Each connection reports its increase.
     dropped: AtomicU64,
     registry: &'static [&'static str],
-    /// Set while store writes of updates fail, so the failure is logged
-    /// once rather than on every repeat.
-    update_failing: std::sync::atomic::AtomicBool,
-    /// Makes every new finding's store write fail (tests only).
+    /// Set while store writes fail (other than a full store), so the
+    /// failure is logged once rather than on every finding.
+    write_failing: std::sync::atomic::AtomicBool,
+    /// Makes every new finding's store write fail with this rule (tests
+    /// only).
     #[cfg(test)]
-    fail_new: std::sync::atomic::AtomicBool,
+    fail_new: Mutex<Option<&'static str>>,
 }
 
 impl SecurityFindings {
@@ -97,15 +98,15 @@ impl SecurityFindings {
             events,
             dropped: AtomicU64::new(0),
             registry: CODES,
-            update_failing: std::sync::atomic::AtomicBool::new(false),
+            write_failing: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
-            fail_new: std::sync::atomic::AtomicBool::new(false),
+            fail_new: Mutex::new(None),
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn fail_new_writes_for_test(&self) {
-        self.fail_new.store(true, Ordering::SeqCst);
+    pub(crate) fn fail_new_writes_for_test(&self, rule: &'static str) {
+        *self.fail_new.lock().unwrap() = Some(rule);
     }
 
     #[cfg(test)]
@@ -162,26 +163,32 @@ impl SecurityFindings {
             Recorded::New(f) => {
                 if let Ok(store) = &self.store {
                     #[cfg(test)]
-                    let written = if self.fail_new.load(Ordering::SeqCst) {
-                        Err(Rejection::new("security.full", "injected"))
-                    } else {
-                        store.write_new(&f, now_ms)
+                    let injected = *self.fail_new.lock().unwrap();
+                    #[cfg(test)]
+                    let written = match injected {
+                        Some(rule) => Err(Rejection::new(rule, "injected")),
+                        None => store.write_new(&f, now_ms),
                     };
                     #[cfg(not(test))]
                     let written = store.write_new(&f, now_ms);
-                    if let Err(e) = written {
+                    match written {
                         // Full (James: drop new findings, never what's
-                        // held) or failing: either way it isn't kept, and
-                        // a finding evicted to make room for it goes back.
-                        set.remove(&f.id);
-                        set.restore_evicted();
-                        self.drop_one();
-                        if e.rule != "security.full" {
-                            eprintln!("capture-agent: security finding not stored: {e}");
+                        // held): it isn't kept, and a finding evicted to
+                        // make room for it goes back.
+                        Err(e) if e.rule == "security.full" => {
+                            set.remove(&f.id);
+                            set.restore_evicted();
+                            self.drop_one();
+                            return Ok(());
                         }
-                        return Ok(());
+                        // Failing (a write error): kept in memory, as with
+                        // a store unavailable at startup.
+                        Err(e) => self.write_failed(&e),
+                        Ok(()) => {
+                            self.write_failing.store(false, Ordering::SeqCst);
+                            set.due_for_store(&f.id, true, now_ms);
+                        }
                     }
-                    set.due_for_store(&f.id, true, now_ms);
                 }
                 f
             }
@@ -293,12 +300,15 @@ impl SecurityFindings {
     /// succeeds again; the finding stays as it is in memory.
     fn write_update(&self, store: &FindingStore, finding: &FindingJson, now_ms: u64) {
         match store.write_update(finding, now_ms) {
-            Ok(()) => self.update_failing.store(false, Ordering::SeqCst),
-            Err(e) => {
-                if !self.update_failing.swap(true, Ordering::SeqCst) {
-                    eprintln!("capture-agent: security finding updates not stored: {e}");
-                }
-            }
+            Ok(()) => self.write_failing.store(false, Ordering::SeqCst),
+            Err(e) => self.write_failed(&e),
+        }
+    }
+
+    /// Logs a store write failure once until a write succeeds again.
+    fn write_failed(&self, e: &Rejection) {
+        if !self.write_failing.swap(true, Ordering::SeqCst) {
+            eprintln!("capture-agent: security findings not stored: {e}");
         }
     }
 
@@ -720,7 +730,7 @@ mod tests {
             hh.sec.record(draft(&format!("f{n}")), NOW).unwrap();
         }
         hh.broadcasts();
-        hh.sec.fail_new_writes_for_test();
+        hh.sec.fail_new_writes_for_test("security.full");
         let mut high = draft("10.9.9.9");
         high.grade = Grade::SuspectedExploitation;
         high.evidence.push(EvidenceRef {
@@ -764,5 +774,22 @@ mod tests {
         );
         let last = hh.dir.lines().last().unwrap().clone();
         assert_eq!(last["finding"]["occurrences"], 102);
+    }
+
+    #[test]
+    fn a_store_write_error_keeps_new_findings_in_memory() {
+        let mut hh = h("write-error");
+        hh.sec.fail_new_writes_for_test("security.write");
+        hh.record("10.0.0.1", NOW);
+        hh.record("10.0.0.2", NOW);
+        assert_eq!(hh.sec.dropped(), 0, "a write error is not a full store");
+        assert_eq!(hh.broadcasts().len(), 2, "still sent");
+        assert_eq!(
+            hh.send(list()).unwrap()["findings"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     }
 }

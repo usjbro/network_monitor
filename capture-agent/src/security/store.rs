@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -35,7 +36,16 @@ pub fn default_dir() -> Result<PathBuf, Rejection> {
     Ok(PathBuf::from(home).join(".network-monitor/security"))
 }
 
-pub struct FindingStore(BoundedLog);
+pub struct FindingStore {
+    log: BoundedLog,
+    /// Set when a compaction freed nothing: the store holds only current
+    /// lines, so compacting again on the next refusal would reread the
+    /// whole file for nothing. Cleared by an update, which supersedes a
+    /// line.
+    nothing_to_compact: AtomicBool,
+    #[cfg(test)]
+    compactions: std::sync::atomic::AtomicU64,
+}
 
 impl FindingStore {
     /// Checks (or creates) `dir`, prunes lines older than
@@ -49,8 +59,14 @@ impl FindingStore {
         now_ms: u64,
         cap: u64,
     ) -> Result<FindingStore, Rejection> {
-        BoundedLog::open(dir, FINDINGS_FILE, "security", cap, RETENTION_DAYS, now_ms)
-            .map(FindingStore)
+        BoundedLog::open(dir, FINDINGS_FILE, "security", cap, RETENTION_DAYS, now_ms).map(|log| {
+            FindingStore {
+                log,
+                nothing_to_compact: AtomicBool::new(false),
+                #[cfg(test)]
+                compactions: std::sync::atomic::AtomicU64::new(0),
+            }
+        })
     }
 
     /// A new finding: refused past three quarters of the cap
@@ -58,13 +74,32 @@ impl FindingStore {
     /// already held keep room.
     pub fn write_new(&self, finding: &FindingJson, now_ms: u64) -> Result<(), Rejection> {
         let line = line(finding, now_ms);
-        self.when_full_compact(|| self.0.append_soft(&line, now_ms))
+        self.when_full_compact(|| self.log.append_soft(&line, now_ms))
     }
 
     /// A repeat or a state change: may use the whole cap.
     pub fn write_update(&self, finding: &FindingJson, now_ms: u64) -> Result<(), Rejection> {
         let line = line(finding, now_ms);
-        self.when_full_compact(|| self.0.append(&line, now_ms))
+        let written = self.when_full_compact(|| self.log.append(&line, now_ms));
+        if written.is_ok() {
+            self.nothing_to_compact.store(false, Ordering::SeqCst);
+        }
+        written
+    }
+
+    /// How many compactions ran (tests only).
+    #[cfg(test)]
+    pub(crate) fn compactions(&self) -> u64 {
+        self.compactions.load(Ordering::SeqCst)
+    }
+
+    /// Drops superseded lines; remembers when there were none.
+    fn compact(&self) -> Result<bool, Rejection> {
+        #[cfg(test)]
+        self.compactions.fetch_add(1, Ordering::SeqCst);
+        let freed = self.log.compact(line_key)?;
+        self.nothing_to_compact.store(!freed, Ordering::SeqCst);
+        Ok(freed)
     }
 
     /// Runs `write`; if the store is full, drops superseded lines (all but
@@ -75,8 +110,10 @@ impl FindingStore {
         write: impl Fn() -> Result<(), Rejection>,
     ) -> Result<(), Rejection> {
         match write() {
-            Err(e) if e.rule == "security.full" => {
-                if self.0.compact(line_key)? {
+            Err(e)
+                if e.rule == "security.full" && !self.nothing_to_compact.load(Ordering::SeqCst) =>
+            {
+                if self.compact()? {
                     write()
                 } else {
                     Err(e)
@@ -91,7 +128,7 @@ impl FindingStore {
     pub fn load(&self, max: usize) -> Vec<FindingJson> {
         let mut latest: HashMap<String, (u64, FindingJson)> = HashMap::new();
         let mut skipped = 0usize;
-        let read = self.0.read_lines(|bytes| {
+        let read = self.log.read_lines(|bytes| {
             match serde_json::from_slice::<StoreLine>(bytes) {
                 Ok(l) => {
                     let newer = latest.get(&l.finding.id).is_none_or(|(at, _)| l.at >= *at);
@@ -119,8 +156,8 @@ impl FindingStore {
 
     /// The hourly prune: lines past retention, then superseded lines.
     pub fn prune_now(&self, now_ms: u64) -> Result<(), Rejection> {
-        self.0.prune_now(now_ms, RETENTION_DAYS)?;
-        self.0.compact(line_key).map(|_| ())
+        self.log.prune_now(now_ms, RETENTION_DAYS)?;
+        self.compact().map(|_| ())
     }
 }
 
@@ -352,5 +389,30 @@ mod tests {
         let text = fs::read_to_string(dir.store_dir().join(FINDINGS_FILE)).unwrap();
         assert_eq!(text.lines().count(), 2, "one current line each");
         assert_eq!(store.load(10).len(), 2);
+    }
+
+    #[test]
+    fn a_full_store_of_current_lines_is_not_compacted_again_until_an_update() {
+        let dir = Dir::new("compact-gate");
+        let f = |n: u32| finding(&format!("sf-1-{n}"), NOW, FindingState::Open);
+        let len = line_len(&f(0));
+        let store = FindingStore::open_with_cap(&dir.store_dir(), NOW, len * 3).unwrap();
+        store.write_new(&f(0), NOW).unwrap();
+        store.write_new(&f(1), NOW).unwrap();
+        // Full of current lines: the first refusal compacts and frees nothing.
+        assert!(store.write_new(&f(2), NOW).is_err());
+        assert_eq!(store.compactions(), 1);
+        // Further refusals don't reread the file.
+        for n in 3..10 {
+            assert!(store.write_new(&f(n), NOW).is_err());
+        }
+        assert_eq!(store.compactions(), 1);
+        // An update supersedes a line, so compaction is worth trying again
+        // (it frees that line; the new finding still doesn't fit here).
+        store.write_update(&f(0), NOW + 1).unwrap();
+        let _ = store.write_new(&f(10), NOW + 2);
+        assert_eq!(store.compactions(), 2);
+        let text = fs::read_to_string(dir.store_dir().join(FINDINGS_FILE)).unwrap();
+        assert_eq!(text.lines().count(), 2, "the superseded line went");
     }
 }
