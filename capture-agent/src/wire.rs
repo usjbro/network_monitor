@@ -654,14 +654,14 @@ impl ScanPolicyStatusJson {
     }
 }
 
-#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanFailureReason {
     MethodUnavailable,
     LocalError,
 }
 
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ScanFailureJson {
     pub reason: ScanFailureReason,
     pub detail: String,
@@ -669,7 +669,7 @@ pub struct ScanFailureJson {
 
 /// `requested` is the request's targets as sent; `effectiveCount` the
 /// address count after authorization. `failure` only when `failed`.
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanJobJson {
     pub id: String,
@@ -716,14 +716,14 @@ pub struct ScanErrorJson {
     pub client_ref: Option<String>,
 }
 
-#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanTransport {
     Tcp,
     Udp,
 }
 
-#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanPortState {
     Open,
@@ -732,7 +732,7 @@ pub enum ScanPortState {
     Unknown,
 }
 
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ScanPortJson {
     pub port: u16,
     pub transport: ScanTransport,
@@ -741,7 +741,7 @@ pub struct ScanPortJson {
     pub evidence: String,
 }
 
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanResultJson {
     pub job_id: String,

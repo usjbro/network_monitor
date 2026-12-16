@@ -103,10 +103,6 @@ impl BoundedLog {
         }
     }
 
-    pub fn cap(&self) -> u64 {
-        self.cap
-    }
-
     /// A line that may use the whole cap.
     pub fn append(&self, line: &impl Serialize, at: u64) -> Result<(), Rejection> {
         self.append_within(line, at, self.cap, 0, 0)
@@ -138,6 +134,28 @@ impl BoundedLog {
     /// cap, so a flood of them can never leave job lines without room.
     pub fn append_soft(&self, line: &impl Serialize, at: u64) -> Result<(), Rejection> {
         self.append_within(line, at, self.cap / 4 * 3, 0, 0)
+    }
+
+    /// Promises `bytes` to a later line without writing anything: the same
+    /// room check as [`BoundedLog::append_reserving`] with an empty line.
+    /// The promise is redeemed by [`BoundedLog::append_releasing`] or given
+    /// back by [`BoundedLog::release`].
+    pub fn reserve(&self, bytes: u64, at: u64) -> Result<(), Rejection> {
+        let mut state = self.lock();
+        if self.is_broken() {
+            return Err(self.broken_error());
+        }
+        let needed = bytes + state.reserved;
+        self.room_check(&mut state, at, needed, self.cap)?;
+        state.reserved += bytes;
+        Ok(())
+    }
+
+    /// Gives back a promise made by [`BoundedLog::reserve`] or
+    /// [`BoundedLog::append_reserving`] whose line will never be written.
+    pub fn release(&self, bytes: u64) {
+        let mut state = self.lock();
+        state.reserved = state.reserved.saturating_sub(bytes);
     }
 
     /// The hourly prune: drops lines older than `retention_days` now,
@@ -218,10 +236,7 @@ impl BoundedLog {
         let mut state = self.lock();
         state.reserved = state.reserved.saturating_sub(release);
         if self.is_broken() {
-            return Err(Rejection::new(
-                &self.rule("write"),
-                format!("an earlier {} write failed; restart the agent", self.prefix),
-            ));
+            return Err(self.broken_error());
         }
         let mut bytes = serde_json::to_vec(line)
             .map_err(|e| Rejection::new(&self.rule("write"), e.to_string()))?;
@@ -289,6 +304,13 @@ impl BoundedLog {
     /// For a caller whose own write path failed (a line it must write).
     pub fn mark_broken(&self) {
         self.broken.store(true, Ordering::SeqCst);
+    }
+
+    fn broken_error(&self) -> Rejection {
+        Rejection::new(
+            &self.rule("write"),
+            format!("an earlier {} write failed; restart the agent", self.prefix),
+        )
     }
 
     fn fail(&self, e: &io::Error) -> Rejection {
