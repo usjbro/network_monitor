@@ -13,7 +13,8 @@ use crate::scan_policy::Rejection;
 
 /// A repeat this soon after a finding's `lastSeen` updates it.
 pub const DEDUP_WINDOW_MS: u64 = 600_000;
-/// Findings held (Standing Rule 7); past this a new finding is dropped.
+/// Findings held (Standing Rule 7); past this a new finding is dropped
+/// unless it outranks the lowest-grade finding held.
 pub const MAX_FINDINGS: usize = 4096;
 /// Broadcasts allowed per detector per second (spec "Rate limit").
 pub const MAX_PER_DETECTOR_PER_SECOND: u32 = 20;
@@ -112,7 +113,8 @@ impl FindingSet {
         if let Some(f) = existing {
             f.last_seen = f.last_seen.max(now_ms);
             f.occurrences += 1;
-            if grade.rank() > f.grade.rank() {
+            let escalated = grade.rank() > f.grade.rank();
+            if escalated {
                 f.grade = grade;
             }
             for e in draft.evidence {
@@ -130,7 +132,12 @@ impl FindingSet {
             f.visibility_gaps.sort();
             f.confidence = draft.confidence;
             f.summary = draft.summary;
-            if f.state == FindingState::Resolved {
+            // A repeat reopens a resolved finding; an escalation also
+            // reopens an acknowledged one, so an old acknowledgement can't
+            // hide it.
+            if f.state == FindingState::Resolved
+                || (escalated && f.state == FindingState::Acknowledged)
+            {
                 f.state = FindingState::Open;
                 f.state_changed_at = None;
                 f.state_changed_by = None;
@@ -138,7 +145,22 @@ impl FindingSet {
             return Ok(Recorded::Updated(f.clone()));
         }
         if self.findings.len() >= MAX_FINDINGS {
-            return Ok(Recorded::Dropped(DropReason::MemoryFull));
+            // Full: make room only by evicting the oldest finding of the
+            // lowest grade, and only for a finding that outranks it, so a
+            // flood of low-grade findings can't hide a higher one. The
+            // evicted finding stays in the store.
+            let victim = self
+                .findings
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, f)| (f.grade.rank(), f.last_seen))
+                .map(|(i, f)| (i, f.grade.rank()));
+            match victim {
+                Some((i, rank)) if grade.rank() > rank => {
+                    self.findings.remove(i);
+                }
+                _ => return Ok(Recorded::Dropped(DropReason::MemoryFull)),
+            }
         }
         let mut evidence = draft.evidence;
         let excess = evidence.len().saturating_sub(MAX_EVIDENCE);
@@ -563,5 +585,72 @@ mod tests {
                 .unwrap(),
             Recorded::Updated(_)
         ));
+    }
+
+    fn exploitation(subject: Subject) -> FindingDraft {
+        let mut d = draft(vec![subject], "p");
+        d.grade = Grade::SuspectedExploitation;
+        d.evidence.push(EvidenceRef {
+            kind: EvidenceKind::Frame,
+            id: "p2".into(),
+            source: Some("det-b".into()),
+            expired: false,
+        });
+        d
+    }
+
+    #[test]
+    fn a_full_set_evicts_a_lower_grade_for_a_higher_one() {
+        let mut set = FindingSet::new(START);
+        for n in 0..MAX_FINDINGS {
+            new_id(set.record(
+                draft(vec![Subject::Flow { id: n.to_string() }], "p"),
+                REG,
+                NOW + n as u64,
+            ));
+        }
+        // An equal grade is still dropped.
+        assert!(matches!(
+            set.record(draft(vec![device("10.0.0.9")], "p"), REG, NOW + 9_000)
+                .unwrap(),
+            Recorded::Dropped(DropReason::MemoryFull)
+        ));
+        // A higher grade evicts the oldest of the lowest grade.
+        let id = new_id(set.record(exploitation(device("10.0.0.9")), REG, NOW + 9_001));
+        assert_eq!(set.len(), MAX_FINDINGS);
+        assert!(set.get(&id).is_some());
+        assert_eq!(
+            set.findings
+                .iter()
+                .filter(|f| f.subjects == vec![Subject::Flow { id: "0".into() }])
+                .count(),
+            0,
+            "the oldest lowest-grade finding was evicted"
+        );
+    }
+
+    #[test]
+    fn an_escalation_reopens_an_acknowledged_finding() {
+        let mut set = FindingSet::new(START);
+        let id = new_id(set.record(draft(vec![device("10.0.0.1")], "p"), REG, NOW));
+        set.set_state(&id, FindingState::Acknowledged, by(), NOW + 1);
+        // Same grade: stays acknowledged.
+        let Recorded::Updated(f) = set
+            .record(draft(vec![device("10.0.0.1")], "q"), REG, NOW + 2)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(f.state, FindingState::Acknowledged);
+        // Higher grade: reopened.
+        let Recorded::Updated(f) = set
+            .record(exploitation(device("10.0.0.1")), REG, NOW + 3)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(f.grade, Grade::SuspectedExploitation);
+        assert_eq!(f.state, FindingState::Open);
+        assert_eq!(f.state_changed_by, None);
     }
 }

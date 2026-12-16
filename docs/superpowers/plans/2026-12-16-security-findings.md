@@ -29,7 +29,7 @@ No detector produces findings yet; security spec 2 adds the first.
 
 1. **Model only.** No detector in KAN-414. Nothing sends `security_finding` until spec 2.
 2. **Drop count.** A new additive field, `securityFindingsDropped`, in `delivery_status`. The relay carries it per tab, like `streamEventsDropped`.
-3. **Store.** 16 MiB. When full, expired findings are pruned first. If it's still full, new findings are dropped and counted. A finding inside retention is never deleted, and repeats of an existing finding still update it.
+3. **Store.** 16 MiB. When full, expired findings are pruned first. If it's still full, new findings are dropped and counted. A finding inside retention is never deleted from the store, and repeats of an existing finding still update it.
 4. **Read back.** `list_security_findings` and `get_security_finding` controls, gated like the scan read controls.
 
 ## Global Constraints
