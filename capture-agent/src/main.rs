@@ -5000,6 +5000,13 @@ where
                                     }
                                 }
                             }
+                            // KAN-414: routed in Task 6.
+                            Some(
+                                wire::ControlMessage::AckSecurityFinding { .. }
+                                | wire::ControlMessage::ResolveSecurityFinding { .. }
+                                | wire::ControlMessage::ListSecurityFindings { .. }
+                                | wire::ControlMessage::GetSecurityFinding { .. },
+                            ) => {}
                             None => {}
                         }
                     }
@@ -5019,6 +5026,7 @@ where
                     let status = wire::encode_event(&wire::AgentEvent::DeliveryStatus {
                         state_ticks_skipped: ticks_skipped,
                         stream_events_dropped: stream_dropped,
+                        security_findings_dropped: None,
                         since_ms,
                     });
                     if write_half.write_all(status.as_bytes()).await.is_err() {
