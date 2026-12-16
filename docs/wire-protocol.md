@@ -989,7 +989,7 @@ Spec: `docs/superpowers/specs/2026-12-13-active-scanning-design.md`; policy: `do
 
 ### Security findings (KAN-414, `SECURITY_FINDINGS=1`)
 
-Spec: `docs/superpowers/specs/2026-12-14-security-findings-design.md`. Sent only when the agent starts with `SECURITY_FINDINGS=1` **and** `RELAY_CALLER_AUTH=1`: findings are as sensitive as the controls that manage them. With the flag off, nothing here is sent and `delivery_status` has no new field. Expert Info `finding` events are separate and unchanged. Every example is a fixture in `capture-agent/tests/fixtures/security-wire/`, read by the Rust (`wire.rs` `security_wire_tests`) and TypeScript (`lib/__tests__/security-mapping.test.ts`) tests.
+Spec: `docs/superpowers/specs/2026-12-14-security-findings-design.md`. Sent only when the agent starts with `SECURITY_FINDINGS=1` **and** `RELAY_CALLER_AUTH=1`: findings are as sensitive as the controls that manage them. The relay also drops every `security_*` event unless it runs with `RELAY_CALLER_AUTH=1` itself (`lib/stream-response.ts`). With the flag off, nothing here is sent and `delivery_status` has no new field. Expert Info `finding` events are separate and unchanged. Every example is a fixture in `capture-agent/tests/fixtures/security-wire/`, read by the Rust (`wire.rs` `security_wire_tests`) and TypeScript (`lib/__tests__/security-mapping.test.ts`) tests.
 
 **No detector produces findings yet.** Security spec 2 adds the first; until then the code registry is empty and nothing sends `security_finding`. The controls and the store work.
 

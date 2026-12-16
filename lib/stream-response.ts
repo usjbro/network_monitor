@@ -18,6 +18,7 @@ import { EnrichmentClient, EnrichmentMode } from './enrichment';
 import { GeoIpClient } from './geoip';
 import { buildGeoHopEvent } from './geoip-mapping';
 import { isDecryptedPayloadAllowed } from './decrypted-payload-gate';
+import { isRelayCallerAuthEnabled } from './relay-auth/flag';
 import { mapTracerouteHopEvent } from './agent-mapping';
 import { DeliveryCounts, TabDelivery } from './tab-delivery';
 import { TickAssembler } from './tick-assembler';
@@ -213,6 +214,11 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
         if (type === 'stream_data' || replyTypeFor(type)) return;
         if (type === 'decrypted_payload' && !decryptedPayloadAllowed) {
           return; // refused per transport gating — spec Components §5
+        }
+        // KAN-414: security findings reach a tab only when this relay
+        // authenticates its callers, as their controls require.
+        if (typeof type === 'string' && type.startsWith('security_') && !isRelayCallerAuthEnabled()) {
+          return;
         }
         // The agent's count is the relay's connection's, not this tab's:
         // the tab reports its own, with the agent's increase since it opened.
