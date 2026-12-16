@@ -156,3 +156,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-15: KAN-401 plan approved (native) and implemented: the scan policy library, not wired in until KAN-402.
 - 2026-12-15: KAN-401 merged (#419) and Done. KAN-402 started; plan goes to James first (wire change, new flag).
 - 2026-12-15: KAN-402 merged (#421) and Done. Review findings deferred to KAN-441 (lands with or before KAN-404). KAN-403 started.
+- 2026-12-15: KAN-186 (flaky control_auth fixture, Codex's unfinished work) taken by Claude at James's request; merged (#422) and Done.
