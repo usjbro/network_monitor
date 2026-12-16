@@ -1,3 +1,31 @@
+# KAN-403 done; KAN-414 started — 2026-12-16
+
+**Shipped:** #423 (`b95816a`): the scan store and the read controls.
+- `capture-agent/src/scan/jsonl.rs` `BoundedLog` is now shared by the audit log and the new `scan/store.rs`.
+- The store is `~/.network-monitor/scan/store.jsonl`, 64 MiB. A start reserves room for the job's record; with none, it is refused with `store_full` and nothing is written to the audit log.
+- The newest 256 ended jobs are reloaded at startup.
+- New controls: `list_scan_jobs` and `get_scan_job`, replying `scan_job_list` and `scan_job_detail` (at most 1,000 results).
+- `scan_job` gains `queuedAtMs` and `endedAtMs`.
+- An hourly prune covers the store, the audit log and ended jobs held in memory. It uses the current policy's retention, or the last loaded one's while no policy is loaded. This closes KAN-441 item 4.
+- Plan: `docs/superpowers/plans/2026-12-15-scan-store.md`.
+
+**Checks:**
+- CI passed on the final head (450950d). SonarCloud: 0 issues, 0 hotspots. CodeQL passed. Codex: no major issues on `3f98566`.
+- Main CI on `b95816a` was still running when this was written.
+- Reviews:
+  - Fresh whole-branch reviewer: 1 Important (expired jobs stayed in memory), fixed.
+  - `/security-review`: none.
+  - `/code-review`: 2 fixed (a failed reload lengthened retention; an unavailable store said "no results").
+
+**Left open:**
+- KAN-442 holds the store follow-ups, items 1–12. Most matter from KAN-404/406. Two need James:
+  - Item 10: should a `store_full` refusal write an audit `job_refused` line?
+  - Item 7: job id reuse after a restart in the same millisecond.
+- KAN-441 items other than 4 are still open (before KAN-404).
+- The 5 known macOS `follow-replay-audit` failures remain.
+
+**Next:** KAN-414 (security finding model). Spec `docs/superpowers/specs/2026-12-14-security-findings-design.md`, approved 2026-12-14. Worktree `.worktrees/kan-414-security-findings`, branch `KAN-414-security-findings`. It adds a wire event, a flag (`SECURITY_FINDINGS=1`) and two controls, so the plan goes to James before any code. First command: read the spec.
+
 # KAN-402 done; KAN-403 started — 2026-12-15
 
 **Shipped:** #421 (`71075a3`): `ACTIVE_SCAN=1` (off by default), the scan wire contract on both sides, and a fail-closed audit log.
