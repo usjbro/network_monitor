@@ -3005,6 +3005,9 @@ async fn main() -> std::io::Result<()> {
         } else {
             None
         };
+    if let Some(ctx) = &scanning {
+        spawn_scan_prune(ctx.scanner.clone(), SCAN_PRUNE_PERIOD, wall_clock_ms);
+    }
     // KAN-314: each tick's framed state lines, latest value only; see
     // `TickState`.
     let state_tx: TickSlot = watch::Sender::new(None);
@@ -4481,6 +4484,33 @@ fn frame_tick(
     lines.push(wire::encode_event(&wire::AgentEvent::TickEnd { tick }));
     TickState { tick, lines }
 }
+
+/// KAN-403: the hourly prune of the scan store and audit log, with the
+/// retention of the policy in force at each run. The first tick is skipped:
+/// opening both already pruned. Each run goes to the blocking pool, since it
+/// rewrites files.
+fn spawn_scan_prune(
+    scanner: Arc<capture_agent::scan::dispatch::Scanner>,
+    period: Duration,
+    now_ms: impl Fn() -> u64 + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(period);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let scanner = scanner.clone();
+            let now = now_ms();
+            if let Err(e) = tokio::task::spawn_blocking(move || scanner.prune(now)).await {
+                eprintln!("capture-agent: scan prune task failed: {e}");
+            }
+        }
+    })
+}
+
+/// How often the scan store and audit log are pruned (KAN-403).
+const SCAN_PRUNE_PERIOD: Duration = Duration::from_secs(3600);
 
 fn wall_clock_ms() -> u64 {
     std::time::SystemTime::now()
@@ -9129,6 +9159,77 @@ mod scan_control_tests {
         assert_eq!(reply[0]["type"], "scan_error");
         assert_eq!(reply[0]["reason"], "scan_disabled");
         assert_eq!(reply[0]["clientRef"], "a-1");
+    }
+
+    const LIST: &[u8] = b"{\"type\":\"list_scan_jobs\"}\n";
+    const GET: &[u8] = b"{\"type\":\"get_scan_job\",\"id\":\"sj-1-0\"}\n";
+
+    #[tokio::test]
+    async fn flag_off_read_controls_get_scan_disabled() {
+        let (trace_tx, _) = broadcast::channel(64);
+        let (peer, _) = connect_with_scanning(&trace_tx, None);
+        let (mut lines, mut write) = split(peer);
+        drain(&mut lines, Duration::from_millis(200)).await;
+        for (control, request) in [(LIST, "list_scan_jobs"), (GET, "get_scan_job")] {
+            write.write_all(control).await.unwrap();
+            let reply = drain(&mut lines, Duration::from_millis(300)).await;
+            assert_eq!(reply.len(), 1, "{reply:?}");
+            assert_eq!(reply[0]["reason"], "scan_disabled");
+            assert_eq!(reply[0]["request"], request);
+        }
+    }
+
+    #[tokio::test]
+    async fn list_scan_jobs_reply_goes_only_to_the_asking_connection() {
+        let dir = Dir::new("list-routing");
+        let (trace_tx, _) = broadcast::channel(64);
+        let ctx = scanning(&dir, &trace_tx, Duration::ZERO);
+        let (a, _) = connect_with_scanning(&trace_tx, Some(ctx.clone()));
+        let (b, _) = connect_with_scanning(&trace_tx, Some(ctx));
+        let (mut a_lines, mut a_write) = split(a);
+        let (mut b_lines, _b_write) = split(b);
+        drain(&mut a_lines, Duration::from_millis(200)).await;
+        drain(&mut b_lines, Duration::from_millis(200)).await;
+        a_write.write_all(START).await.unwrap();
+        drain(&mut a_lines, Duration::from_millis(300)).await;
+        drain(&mut b_lines, Duration::from_millis(200)).await;
+
+        a_write.write_all(LIST).await.unwrap();
+        let a_got = drain(&mut a_lines, Duration::from_millis(300)).await;
+        assert_eq!(types(&a_got), ["scan_job_list"]);
+        assert_eq!(a_got[0]["jobs"].as_array().unwrap().len(), 1);
+        assert!(drain(&mut b_lines, Duration::from_millis(200))
+            .await
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn scan_prune_loop_prunes_each_period_with_the_current_clock() {
+        let dir = Dir::new("prune-loop");
+        let (trace_tx, _) = broadcast::channel(64);
+        let now = wall_clock_ms();
+        let store_path = dir.0.join("scan").join("store.jsonl");
+        let ctx = scanning(&dir, &trace_tx, Duration::ZERO);
+        // A line from now: kept by the startup prune, past retention four
+        // days on.
+        std::fs::write(
+            &store_path,
+            format!("{{\"kind\":\"result\",\"at\":{now}}}\n"),
+        )
+        .unwrap();
+        let task = spawn_scan_prune(ctx.scanner.clone(), Duration::from_millis(50), move || {
+            now + 4 * 86_400_000
+        });
+        let mut emptied = false;
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            if std::fs::read_to_string(&store_path).unwrap().is_empty() {
+                emptied = true;
+                break;
+            }
+        }
+        task.abort();
+        assert!(emptied, "the loop pruned the expired line");
     }
 
     #[tokio::test]
