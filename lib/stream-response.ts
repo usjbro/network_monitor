@@ -105,10 +105,12 @@ export interface StreamRouteDeps {
 
 // The agent's cumulative counts from a delivery_status, or undefined.
 function deliveryCounts(event: unknown): DeliveryCounts | undefined {
-  const { stateTicksSkipped, streamEventsDropped } = (event ?? {}) as Record<string, unknown>;
+  const { stateTicksSkipped, streamEventsDropped, securityFindingsDropped } = (event ?? {}) as Record<string, unknown>;
   const count = (n: unknown) => Number.isSafeInteger(n) && (n as number) >= 0;
   if (!count(stateTicksSkipped) || !count(streamEventsDropped)) return undefined;
-  return { stateTicksSkipped: stateTicksSkipped as number, streamEventsDropped: streamEventsDropped as number };
+  // KAN-414: present only with the agent's SECURITY_FINDINGS=1.
+  const security = count(securityFindingsDropped) ? { securityFindingsDropped: securityFindingsDropped as number } : {};
+  return { stateTicksSkipped: stateTicksSkipped as number, streamEventsDropped: streamEventsDropped as number, ...security };
 }
 
 /**
