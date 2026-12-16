@@ -62,6 +62,9 @@ pub struct SecurityFindings {
     /// store, memory cap). Each connection reports its increase.
     dropped: AtomicU64,
     registry: &'static [&'static str],
+    /// Makes every new finding's store write fail (tests only).
+    #[cfg(test)]
+    fail_new: std::sync::atomic::AtomicBool,
 }
 
 impl SecurityFindings {
@@ -91,7 +94,14 @@ impl SecurityFindings {
             events,
             dropped: AtomicU64::new(0),
             registry: CODES,
+            #[cfg(test)]
+            fail_new: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_new_writes_for_test(&self) {
+        self.fail_new.store(true, Ordering::SeqCst);
     }
 
     #[cfg(test)]
@@ -119,7 +129,13 @@ impl SecurityFindings {
         self.dropped.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// To every client, but only when the agent itself requires relay
+    /// caller authentication: findings are as sensitive as the controls,
+    /// which need it.
     fn broadcast(&self, finding: &FindingJson) {
+        if !self.caller_auth {
+            return;
+        }
         let _ = self.events.send(encode_event(&AgentEvent::SecurityFinding {
             finding: finding.clone(),
         }));
@@ -141,10 +157,20 @@ impl SecurityFindings {
             }
             Recorded::New(f) => {
                 if let Ok(store) = &self.store {
-                    if let Err(e) = store.write_new(&f, now_ms) {
+                    #[cfg(test)]
+                    let written = if self.fail_new.load(Ordering::SeqCst) {
+                        Err(Rejection::new("security.full", "injected"))
+                    } else {
+                        store.write_new(&f, now_ms)
+                    };
+                    #[cfg(not(test))]
+                    let written = store.write_new(&f, now_ms);
+                    if let Err(e) = written {
                         // Full (James: drop new findings, never what's
-                        // held) or failing: either way it isn't kept.
+                        // held) or failing: either way it isn't kept, and
+                        // a finding evicted to make room for it goes back.
                         set.remove(&f.id);
+                        set.restore_evicted();
                         self.drop_one();
                         if e.rule != "security.full" {
                             eprintln!("capture-agent: security finding not stored: {e}");
@@ -163,6 +189,11 @@ impl SecurityFindings {
                 f
             }
         };
+        // Without caller auth nothing is sent (see `broadcast`), so nothing
+        // is dropped either.
+        if !self.caller_auth {
+            return Ok(());
+        }
         if set.admit(detector, now_ms) {
             self.broadcast(&finding);
         } else {
@@ -652,5 +683,48 @@ mod tests {
             assert_eq!(reply.unwrap()["request"], request);
         }
         assert!(handle_disabled(&ControlMessage::Pause).is_none());
+    }
+
+    #[test]
+    fn without_caller_auth_findings_are_kept_but_not_sent() {
+        let mut hh = open(Dir::new("no-auth-push"), false, None, NOW);
+        hh.record("10.0.0.1", NOW);
+        assert!(hh.broadcasts().is_empty(), "only to authenticated callers");
+        assert_eq!(hh.dir.lines().len(), 1, "still stored");
+        assert_eq!(hh.sec.dropped(), 0, "not a drop");
+    }
+
+    #[test]
+    fn a_refused_store_write_puts_back_the_evicted_finding() {
+        let mut hh = h("evict-restore");
+        // Fill memory with low-grade findings, then stop the store taking
+        // new ones.
+        for n in 0..crate::security::findings::MAX_FINDINGS {
+            hh.sec.record(draft(&format!("f{n}")), NOW).unwrap();
+        }
+        hh.broadcasts();
+        hh.sec.fail_new_writes_for_test();
+        let mut high = draft("10.9.9.9");
+        high.grade = Grade::SuspectedExploitation;
+        high.evidence.push(EvidenceRef {
+            kind: EvidenceKind::Frame,
+            id: "pkt-2".into(),
+            source: Some("det-b".into()),
+            expired: false,
+        });
+        hh.sec.record(high, NOW + 1).unwrap();
+        let all = hh.sec.lock().list(None, Some(100), None).len();
+        assert_eq!(all, 100);
+        assert_eq!(
+            hh.sec.lock().len(),
+            crate::security::findings::MAX_FINDINGS,
+            "the evicted finding is back"
+        );
+        assert!(hh
+            .sec
+            .lock()
+            .list(None, Some(100), None)
+            .iter()
+            .all(|f| f.grade == Grade::ObservedWeakness));
     }
 }

@@ -65,6 +65,9 @@ pub struct FindingSet {
     next: u64,
     agent_start_ms: u64,
     limiters: HashMap<String, Window>,
+    /// The finding the last `record` evicted to make room, so a caller
+    /// whose store refused the new finding can put it back.
+    evicted: Option<FindingJson>,
 }
 
 impl FindingSet {
@@ -74,6 +77,7 @@ impl FindingSet {
             next: 0,
             agent_start_ms,
             limiters: HashMap::new(),
+            evicted: None,
         }
     }
 
@@ -101,6 +105,7 @@ impl FindingSet {
         registry: &[&str],
         now_ms: u64,
     ) -> Result<Recorded, Rejection> {
+        self.evicted = None;
         let grade = check_draft(&draft, registry)?;
         let wanted = key(draft.code, &draft.subjects);
         // Stored subjects are already sorted and de-duplicated (new
@@ -157,7 +162,7 @@ impl FindingSet {
                 .map(|(i, f)| (i, f.grade.rank()));
             match victim {
                 Some((i, rank)) if grade.rank() > rank => {
-                    self.findings.remove(i);
+                    self.evicted = Some(self.findings.remove(i));
                 }
                 _ => return Ok(Recorded::Dropped(DropReason::MemoryFull)),
             }
@@ -283,6 +288,15 @@ impl FindingSet {
     /// refused).
     pub fn remove(&mut self, id: &str) {
         self.findings.retain(|f| f.id != id);
+    }
+
+    /// Puts back the finding the last `record` evicted, if any.
+    pub fn restore_evicted(&mut self) {
+        if let Some(f) = self.evicted.take() {
+            if self.findings.len() < MAX_FINDINGS {
+                self.findings.insert(0, f);
+            }
+        }
     }
 
     pub fn get(&self, id: &str) -> Option<FindingJson> {

@@ -3029,11 +3029,17 @@ async fn main() -> std::io::Result<()> {
                     "capture-agent: security findings store unavailable, findings are kept in memory only: {e}"
                 ),
             }
+            let caller_auth = capture_agent::scan::config::caller_auth_enabled(
+                std::env::var("RELAY_CALLER_AUTH").ok().as_deref(),
+            );
+            if !caller_auth {
+                eprintln!(
+                    "capture-agent: security findings are recorded but not sent, and their controls are refused, without RELAY_CALLER_AUTH=1"
+                );
+            }
             let findings = Arc::new(dispatch::SecurityFindings::new(
                 store,
-                capture_agent::scan::config::caller_auth_enabled(
-                    std::env::var("RELAY_CALLER_AUTH").ok().as_deref(),
-                ),
+                caller_auth,
                 wall_clock_ms(),
                 tx.clone(),
                 wall_clock_ms(),
