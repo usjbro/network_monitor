@@ -51,6 +51,9 @@ pub struct BoundedLog {
     /// Writes left before every write fails (tests only).
     #[cfg(test)]
     fail_after: Mutex<Option<usize>>,
+    /// Makes the next reopen after a prune fail (tests only).
+    #[cfg(test)]
+    fail_reopen: AtomicBool,
 }
 
 impl BoundedLog {
@@ -100,6 +103,8 @@ impl BoundedLog {
             broken: AtomicBool::new(false),
             #[cfg(test)]
             fail_after: Mutex::new(None),
+            #[cfg(test)]
+            fail_reopen: AtomicBool::new(false),
         }
     }
 
@@ -164,6 +169,10 @@ impl BoundedLog {
     pub fn prune_now(&self, now_ms: u64, retention_days: u32) -> Result<(), Rejection> {
         let mut state = self.lock();
         self.retention_days.store(retention_days, Ordering::SeqCst);
+        // A failing log isn't rewritten: its lines may be all that's left.
+        if self.is_broken() {
+            return Err(self.broken_error());
+        }
         if let Some(dir) = &self.dir {
             let path = dir.join(self.file_name);
             if prune(
@@ -173,7 +182,7 @@ impl BoundedLog {
                 self.prefix,
                 cutoff(now_ms, retention_days),
             )? {
-                state.file = open_append(&path, self.prefix)?;
+                state.file = self.reopen(&path)?;
             }
         }
         Ok(())
@@ -283,7 +292,7 @@ impl BoundedLog {
                     self.prefix,
                     cutoff(at, retention),
                 )? {
-                    state.file = open_append(&path, self.prefix)?;
+                    state.file = self.reopen(&path)?;
                     size = state.file.metadata().map_err(|e| self.fail(&e))?.len();
                 }
             }
@@ -304,6 +313,24 @@ impl BoundedLog {
     /// For a caller whose own write path failed (a line it must write).
     pub fn mark_broken(&self) {
         self.broken.store(true, Ordering::SeqCst);
+    }
+
+    /// Reopens the file a prune just replaced. On failure the handle still
+    /// points at the unlinked old file, where writes would be lost, so the
+    /// log is marked broken.
+    fn reopen(&self, path: &Path) -> Result<File, Rejection> {
+        #[cfg(test)]
+        if self.fail_reopen.swap(false, Ordering::SeqCst) {
+            self.mark_broken();
+            return Err(file_error(self.prefix, "injected reopen failure"));
+        }
+        open_append(path, self.prefix).inspect_err(|_| self.mark_broken())
+    }
+
+    /// Makes the next reopen after a prune fail.
+    #[cfg(test)]
+    pub(crate) fn fail_next_reopen(&self) {
+        self.fail_reopen.store(true, Ordering::SeqCst);
     }
 
     fn broken_error(&self) -> Rejection {
@@ -592,6 +619,43 @@ mod tests {
         // Full now; at NOW only a one-day retention frees the first line.
         log.append(&Line { at: NOW }, NOW).unwrap();
         assert_eq!(ats(&log), vec![NOW - DAY_MS, NOW]);
+    }
+
+    #[test]
+    fn a_failed_reopen_after_prune_breaks_the_log() {
+        let dir = Dir::new("reopen");
+        let log = open(&dir, 3);
+        log.append(
+            &Line {
+                at: NOW - 2 * DAY_MS,
+            },
+            NOW - 2 * DAY_MS,
+        )
+        .unwrap();
+        log.fail_next_reopen();
+        assert_eq!(log.prune_now(NOW, 1).unwrap_err().rule, "t.file");
+        assert!(log.is_broken(), "writes must not go to the unlinked file");
+        assert_eq!(
+            log.append(&Line { at: NOW }, NOW).unwrap_err().rule,
+            "t.write"
+        );
+    }
+
+    #[test]
+    fn prune_now_on_a_broken_log_leaves_the_file_alone() {
+        let dir = Dir::new("broken-prune");
+        let log = open(&dir, 3);
+        log.append(
+            &Line {
+                at: NOW - 2 * DAY_MS,
+            },
+            NOW - 2 * DAY_MS,
+        )
+        .unwrap();
+        log.mark_broken();
+        assert_eq!(log.prune_now(NOW, 1).unwrap_err().rule, "t.write");
+        let text = fs::read_to_string(dir.log_dir().join("t.jsonl")).unwrap();
+        assert_eq!(text.lines().count(), 1);
     }
 
     #[test]
