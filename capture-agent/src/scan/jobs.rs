@@ -69,6 +69,14 @@ impl JobRegistry {
         self.jobs.iter_mut().find(|j| j.json.id == id)
     }
 
+    /// Drops ended jobs that ended before `cutoff_ms` (retention); a live
+    /// job is never dropped.
+    pub fn drop_ended_before(&mut self, cutoff_ms: u64) {
+        self.jobs.retain(|j| {
+            !j.json.state.is_terminal() || j.json.ended_at_ms.is_none_or(|at| at >= cutoff_ms)
+        });
+    }
+
     /// Oldest first.
     pub fn iter(&self) -> impl Iterator<Item = &Job> {
         self.jobs.iter()

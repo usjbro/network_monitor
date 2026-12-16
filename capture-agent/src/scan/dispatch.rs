@@ -375,15 +375,17 @@ impl Scanner {
         })
     }
 
-    /// The hourly prune (and the one after a reload would shorten
-    /// retention): drops store and audit lines past the retention of the
-    /// policy in force now, or [`DEFAULT_RETENTION_DAYS`] without one.
-    /// Blocks on file I/O: call it off the async runtime.
+    /// The hourly prune: drops store and audit lines, and ended jobs held in
+    /// memory, past the retention of the policy in force now, or
+    /// [`DEFAULT_RETENTION_DAYS`] without one. Blocks on file I/O: call it
+    /// off the async runtime.
     pub fn prune(&self, now_ms: u64) {
         let retention_days = match self.policy.current() {
             PolicyStatusView::Available { policy, .. } => policy.retention_days(),
             PolicyStatusView::Unavailable(_) => DEFAULT_RETENTION_DAYS,
         };
+        let cutoff = now_ms.saturating_sub(u64::from(retention_days) * 86_400_000);
+        self.lock_jobs().drop_ended_before(cutoff);
         if let Ok(store) = &self.store {
             if let Err(e) = store.prune_now(now_ms, retention_days) {
                 eprintln!("capture-agent: scan store not pruned: {e}");
@@ -1824,5 +1826,33 @@ mod tests {
             let reply = h.once(message);
             assert_eq!(reason(&reply), "caller_auth_required");
         }
+    }
+
+    #[test]
+    fn prune_drops_ended_jobs_past_retention_from_memory() {
+        let h = harness("prune-jobs");
+        let two_days_ago = NOW_MS - 2 * 86_400_000;
+        h.scanner.handle(
+            &mut StartLimiter::new(),
+            start("tcp_connect", &["192.168.1.20"]),
+            &resolver(),
+            Instant::now(),
+            two_days_ago,
+        );
+        let live = h
+            .scanner
+            .register_queued_for_test(&start("tcp_connect", &["192.168.1.20"]));
+        h.scanner.prune(NOW_MS);
+        assert_eq!(ids(&h.once(list(None))).len(), 2, "inside three days");
+        let mut policy: Value = serde_json::from_slice(EXAMPLE).unwrap();
+        policy["retention_days"] = 1.into();
+        h.dir.policy(&serde_json::to_vec(&policy).unwrap());
+        assert!(h.once(ControlMessage::ReloadScanPolicy).is_none());
+        h.scanner.prune(NOW_MS);
+        assert_eq!(
+            ids(&h.once(list(None))),
+            vec![live],
+            "the ended job is gone; a live one is never dropped"
+        );
     }
 }
