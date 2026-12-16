@@ -153,9 +153,9 @@ The "reserve without writing" operation extends `BoundedLog` with `reserve(&self
 
 **Changes:**
 - `Scanner::new` gains `store: Result<ScanStore, Rejection>`. On construction it loads the newest `MAX_JOBS` jobs into the registry.
-- `start` calls `reserve_job` after the audit `job_start`.
-  - If the store reservation fails, it releases the audit reservation (writing nothing), writes a `job_refused`-style `job_end`... **no**: it refuses before the audit `job_start`. The order is: authorize → store `reserve_job` → audit `append_reserving` → register. On an audit failure after a successful store reservation, it releases the store reservation.
-  - A refusal gets `scan_error` `store_full`. An unavailable store also refuses with `store_full`, whose detail names the reason.
+- `start` reserves store room before anything is written. The order is: authorize → store `reserve_job` → audit `append_reserving` → register.
+  - If the store can't promise room, or is unavailable, the start is refused with `scan_error` `store_full` (the detail names the reason). No audit `job_start` is written.
+  - If the audit `job_start` then fails, the store reservation is released before replying `audit_unavailable`.
 - `end` writes the job's store record with `write_job_end`, then the audit `job_end`.
 - New handlers:
   - `list_scan_jobs`: from the registry, which holds the reloaded and live jobs, filtered by `since`, newest first, clamped.
