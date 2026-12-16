@@ -327,6 +327,11 @@ impl BoundedLog {
         open_append(path, self.prefix).inspect_err(|_| self.mark_broken())
     }
 
+    #[cfg(test)]
+    pub(crate) fn reserved_for_test(&self) -> u64 {
+        self.lock().reserved
+    }
+
     /// Makes the next reopen after a prune fail.
     #[cfg(test)]
     pub(crate) fn fail_next_reopen(&self) {

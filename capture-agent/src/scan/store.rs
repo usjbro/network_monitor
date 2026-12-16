@@ -148,6 +148,11 @@ impl ScanStore {
         Ok((results, truncated))
     }
 
+    #[cfg(test)]
+    pub(crate) fn reserved_for_test(&self) -> u64 {
+        self.0.reserved_for_test()
+    }
+
     /// The hourly prune, with the retention of the policy now in force.
     pub fn prune_now(&self, now_ms: u64, retention_days: u32) -> Result<(), Rejection> {
         self.0.prune_now(now_ms, retention_days)

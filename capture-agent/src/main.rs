@@ -2959,7 +2959,7 @@ async fn main() -> std::io::Result<()> {
         if capture_agent::scan::config::active_scan_enabled(
             std::env::var("ACTIVE_SCAN").ok().as_deref(),
         ) {
-            use capture_agent::scan::{audit, dispatch, policy_state};
+            use capture_agent::scan::{audit, dispatch, policy_state, store};
             let policy = policy_state::PolicyState::load(
                 capture_agent::scan_policy::load::policy_path(),
                 capture_agent::scan::config::caller_auth_enabled(
@@ -2985,10 +2985,18 @@ async fn main() -> std::io::Result<()> {
             if let Err(e) = &audit {
                 eprintln!("capture-agent: scan audit log unavailable, no scan will start: {e}");
             }
+            // KAN-403: the scan store, next to the audit log and under the
+            // same checks. Without it no scan starts either.
+            let store = audit::default_dir()
+                .and_then(|dir| store::ScanStore::open(&dir, retention_days, wall_clock_ms()));
+            if let Err(e) = &store {
+                eprintln!("capture-agent: scan store unavailable, no scan will start: {e}");
+            }
             Some(capture_agent::scan::ScanContext {
                 scanner: Arc::new(dispatch::Scanner::new(
                     policy,
                     audit,
+                    store,
                     wall_clock_ms(),
                     tx.clone(),
                 )),
@@ -9022,6 +9030,7 @@ mod scan_control_tests {
     use capture_agent::scan::audit::AuditLog;
     use capture_agent::scan::dispatch::{Resolver, Scanner};
     use capture_agent::scan::policy_state::PolicyState;
+    use capture_agent::scan::store::ScanStore;
     use capture_agent::scan::ScanContext;
     use serde_json::Value;
     use std::net::IpAddr;
@@ -9065,8 +9074,9 @@ mod scan_control_tests {
     fn scanning(dir: &Dir, trace_tx: &broadcast::Sender<String>, delay: Duration) -> ScanContext {
         let policy = PolicyState::load(Ok(dir.0.join("scan-policy.json")), true);
         let audit = AuditLog::open(&dir.0.join("scan"), 3, wall_clock_ms());
+        let store = ScanStore::open(&dir.0.join("scan"), 3, wall_clock_ms());
         ScanContext {
-            scanner: Arc::new(Scanner::new(policy, audit, 1, trace_tx.clone())),
+            scanner: Arc::new(Scanner::new(policy, audit, store, 1, trace_tx.clone())),
             resolver: Arc::new(Slow(delay)),
         }
     }

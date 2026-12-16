@@ -1,5 +1,5 @@
-//! KAN-402: turns the three scan controls into replies, broadcasts and
-//! audit records. Kept out of `main.rs` so it can be tested without a
+//! KAN-402/403: turns the scan controls into replies, broadcasts, audit
+//! records and store records. Kept out of `main.rs` so it can be tested without a
 //! capture, as `measurement/dispatch.rs`.
 //!
 //! Replies (`scan_error`) go only to the connection that asked; `scan_job`
@@ -14,10 +14,9 @@ use super::audit::{
     AuditFailure, AuditLog, AuditRates, AuditRecord, AuditRequester, AuditSource, RecordKind,
     END_RECORD_SLACK, MAX_REFUSED_DETAIL_BYTES, MAX_REFUSED_TARGETS,
 };
-#[cfg(test)]
-use super::jobs::MAX_JOBS;
-use super::jobs::{Job, JobRegistry};
+use super::jobs::{Job, JobRegistry, MAX_JOBS};
 use super::policy_state::{PolicyState, PolicyStatusView};
+use super::store::ScanStore;
 pub use crate::measurement::dispatch::StartLimiter;
 use crate::measurement::State;
 pub use crate::scan_policy::authorize::Resolver;
@@ -26,8 +25,8 @@ use crate::scan_policy::schema::Policy;
 use crate::scan_policy::Rejection;
 use crate::wire::{
     encode_event, AgentEvent, ControlMessage, RequestedByJson, ScanAvailability, ScanErrorJson,
-    ScanErrorReason, ScanFailureJson, ScanFailureReason, ScanJobJson, ScanPolicyStatusJson,
-    ScanRatesJson, ScanRuleJson, StartScanJson,
+    ScanErrorReason, ScanFailureJson, ScanFailureReason, ScanJobDetailJson, ScanJobJson,
+    ScanJobListJson, ScanPolicyStatusJson, ScanRatesJson, ScanRuleJson, StartScanJson,
 };
 
 /// Every method a `start_scan` may name (spec phases 2 and 3).
@@ -41,6 +40,12 @@ pub const MAX_SUBJECT_BYTES: usize = 512;
 /// request's fields haven't been checked against anything.
 pub const MAX_AUDIT_FIELD_BYTES: usize = 255;
 const VIAS: [&str; 3] = ["session", "relay-token", "proxy"];
+/// `list_scan_jobs` returns at most this many jobs.
+pub const MAX_LIST: usize = 100;
+/// `get_scan_job` returns at most this many results.
+pub const MAX_DETAIL_RESULTS: usize = 1000;
+/// Retention when no policy is loaded (the policy's own ceiling).
+const DEFAULT_RETENTION_DAYS: u32 = 3;
 
 fn error(
     request: &str,
@@ -169,27 +174,50 @@ struct StartFields {
     requester: AuditRequester,
 }
 
-/// The policy, audit log and jobs behind `ACTIVE_SCAN=1`.
+/// The policy, audit log, store and jobs behind `ACTIVE_SCAN=1`.
 pub struct Scanner {
     policy: PolicyState,
     audit: Result<AuditLog, Rejection>,
+    store: Result<ScanStore, Rejection>,
     agent_start_ms: u64,
     jobs: Mutex<JobRegistry>,
     events: broadcast::Sender<String>,
 }
 
 impl Scanner {
+    /// Loads the newest [`MAX_JOBS`] ended jobs from the store, so jobs
+    /// survive a restart.
     pub fn new(
         policy: PolicyState,
         audit: Result<AuditLog, Rejection>,
+        store: Result<ScanStore, Rejection>,
         agent_start_ms: u64,
         events: broadcast::Sender<String>,
     ) -> Scanner {
+        let mut jobs = JobRegistry::default();
+        if let Ok(store) = &store {
+            // The store holds only ended jobs; anything else (a hand-edited
+            // line) would look cancellable and is left out.
+            for json in store.load_jobs(MAX_JOBS) {
+                if json.state.is_terminal() && jobs.get(&json.id).is_none() {
+                    jobs.insert(Job {
+                        audit: AuditRecord {
+                            job_id: Some(json.id.clone()),
+                            ..AuditRecord::default()
+                        },
+                        json,
+                        reserve: 0,
+                        store_reserve: 0,
+                    });
+                }
+            }
+        }
         Scanner {
             policy,
             audit,
+            store,
             agent_start_ms,
-            jobs: Mutex::new(JobRegistry::default()),
+            jobs: Mutex::new(jobs),
             events,
         }
     }
@@ -275,7 +303,96 @@ impl Scanner {
                 self.reload(now_ms);
                 None
             }
+            ControlMessage::ListScanJobs { since, limit } => {
+                if let Some(refused) = self.refuse_without_caller_auth(request, None) {
+                    return Some(refused);
+                }
+                if !limiter.admit(now) {
+                    return Some(rate_limited(request, None));
+                }
+                Some(self.list(since, limit))
+            }
+            ControlMessage::GetScanJob { id } => {
+                if let Some(refused) = self.refuse_without_caller_auth(request, None) {
+                    return Some(refused);
+                }
+                // It reads the store file: share the budget.
+                if !limiter.admit(now) {
+                    return Some(rate_limited(request, None));
+                }
+                Some(self.get(&id))
+            }
             _ => None,
+        }
+    }
+
+    /// Jobs queued at or after `since`, newest first, at most
+    /// [`MAX_LIST`]: the reloaded and live jobs in the registry.
+    fn list(&self, since: Option<u64>, limit: Option<u32>) -> AgentEvent {
+        let limit = limit.map_or(MAX_LIST, |l| (l as usize).min(MAX_LIST));
+        let since = since.unwrap_or(0);
+        let mut jobs: Vec<ScanJobJson> = self
+            .lock_jobs()
+            .iter()
+            .filter(|j| j.json.queued_at_ms >= since)
+            .map(|j| j.json.clone())
+            .collect();
+        // Registry order is insertion order; sort so a reloaded job and a
+        // new one compare by when they were queued. Stable, so equal times
+        // keep insertion order, newest last before the reverse.
+        jobs.sort_by_key(|j| j.queued_at_ms);
+        jobs.reverse();
+        jobs.truncate(limit);
+        AgentEvent::ScanJobList(ScanJobListJson { jobs })
+    }
+
+    /// One job and at most [`MAX_DETAIL_RESULTS`] of its stored results.
+    fn get(&self, id: &str) -> AgentEvent {
+        let Some(job) = self.lock_jobs().get(id).map(|j| j.json.clone()) else {
+            return error(
+                "get_scan_job",
+                ScanErrorReason::NotFound,
+                None,
+                format!("no scan job {id}"),
+                None,
+            );
+        };
+        // A job in the registry means the store opened (starts need it, and
+        // reloaded jobs come from it).
+        let (results, results_truncated) = match &self.store {
+            Ok(store) => store
+                .results_for(id, MAX_DETAIL_RESULTS)
+                .unwrap_or_else(|e| {
+                    eprintln!("capture-agent: scan store not read for {id}: {e}");
+                    (Vec::new(), true)
+                }),
+            Err(_) => (Vec::new(), false),
+        };
+        AgentEvent::ScanJobDetail(ScanJobDetailJson {
+            job,
+            results,
+            results_truncated,
+        })
+    }
+
+    /// The hourly prune (and the one after a reload would shorten
+    /// retention): drops store and audit lines past the retention of the
+    /// policy in force now, or [`DEFAULT_RETENTION_DAYS`] without one.
+    /// Blocks on file I/O: call it off the async runtime.
+    pub fn prune(&self, now_ms: u64) {
+        let retention_days = match self.policy.current() {
+            PolicyStatusView::Available { policy, .. } => policy.retention_days(),
+            PolicyStatusView::Unavailable(_) => DEFAULT_RETENTION_DAYS,
+        };
+        if let Ok(store) = &self.store {
+            if let Err(e) = store.prune_now(now_ms, retention_days) {
+                eprintln!("capture-agent: scan store not pruned: {e}");
+            }
+        }
+        if let Ok(audit) = &self.audit {
+            if let Err(e) = audit.prune_now(now_ms, retention_days) {
+                eprintln!("capture-agent: scan audit log not pruned: {e}");
+            }
         }
     }
 
@@ -422,11 +539,6 @@ impl Scanner {
             }),
             ..base
         };
-        let start_len = serde_json::to_vec(&start_record).map_or(0, |v| v.len() as u64);
-        let reserve = start_len + END_RECORD_SLACK;
-        if let Err(e) = audit.append_reserving(&start_record, reserve) {
-            return Some(audit_unavailable(REQUEST, e.to_string(), client_ref));
-        }
         let json = ScanJobJson {
             id: id.clone(),
             method: fields.method.clone(),
@@ -437,17 +549,42 @@ impl Scanner {
             port_set: job.port_set().to_string(),
             profile: job.profile().to_string(),
             ticket: job.ticket().map(str::to_string),
-            client_ref,
+            client_ref: client_ref.clone(),
             failure: None,
             queued_at_ms: now_ms,
             ended_at_ms: None,
         };
+        // Room for the job's store record first: a job that can't be kept
+        // isn't started, and nothing is audited for it.
+        let reserved = match &self.store {
+            Ok(store) => store.reserve_job(&json, now_ms).map(|r| (store, r)),
+            Err(r) => Err(r.clone()),
+        };
+        let (store, store_reserve) = match reserved {
+            Ok(pair) => pair,
+            Err(r) => {
+                return Some(error(
+                    REQUEST,
+                    ScanErrorReason::StoreFull,
+                    Some(r.rule),
+                    r.detail,
+                    client_ref,
+                ))
+            }
+        };
+        let start_len = serde_json::to_vec(&start_record).map_or(0, |v| v.len() as u64);
+        let reserve = start_len + END_RECORD_SLACK;
+        if let Err(e) = audit.append_reserving(&start_record, reserve) {
+            store.release(store_reserve);
+            return Some(audit_unavailable(REQUEST, e.to_string(), client_ref));
+        }
         // Registered before anyone hears of it, so a cancel that follows the
         // broadcast at once finds the job.
         self.lock_jobs().insert(Job {
             json: json.clone(),
             audit: start_record,
             reserve,
+            store_reserve,
         });
         self.broadcast(&json);
         if !RUNNABLE.contains(&fields.method.as_str()) {
@@ -465,10 +602,10 @@ impl Scanner {
     }
 
     /// Moves a queued or running job to `state`, broadcasts it and writes
-    /// its `job_end` line. A failed write breaks the log: later starts are
+    /// its store record, then its `job_end` line. A failed write breaks the log: later starts are
     /// refused until restart.
     fn end(&self, id: &str, state: State, failure: Option<ScanFailureJson>, now_ms: u64) {
-        let (json, record, reserve) = {
+        let (json, record, reserve, store_reserve) = {
             let mut jobs = self.lock_jobs();
             let Some(job) = jobs.get_mut(id) else {
                 return;
@@ -479,6 +616,7 @@ impl Scanner {
                 return;
             }
             let reserve = std::mem::take(&mut job.reserve);
+            let store_reserve = std::mem::take(&mut job.store_reserve);
             job.json.state = state;
             job.json.failure = failure.clone();
             job.json.ended_at_ms = Some(now_ms);
@@ -495,9 +633,14 @@ impl Scanner {
                 }),
                 ..job.audit.clone()
             };
-            (job.json.clone(), record, reserve)
+            (job.json.clone(), record, reserve, store_reserve)
         };
         self.broadcast(&json);
+        if let Ok(store) = &self.store {
+            if let Err(e) = store.write_job_end(&json, now_ms, store_reserve) {
+                eprintln!("capture-agent: scan store record not written for {id}: {e}");
+            }
+        }
         if let Ok(audit) = &self.audit {
             if let Err(e) = audit.append_releasing(&record, reserve) {
                 eprintln!("capture-agent: scan audit job_end not written for {id}: {e}");
@@ -567,6 +710,11 @@ impl Scanner {
     }
 
     #[cfg(test)]
+    pub(crate) fn store_for_test(&self) -> &ScanStore {
+        self.store.as_ref().expect("an open store")
+    }
+
+    #[cfg(test)]
     pub(crate) fn job_count(&self) -> usize {
         self.lock_jobs().len()
     }
@@ -608,6 +756,7 @@ impl Scanner {
                 ..AuditRecord::default()
             },
             reserve: 0,
+            store_reserve: 0,
         });
         self.broadcast(&json);
         id
@@ -668,8 +817,11 @@ fn status_json(view: &PolicyStatusView) -> ScanPolicyStatusJson {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scan::store::MAX_STORE_BYTES;
     use crate::scan_policy::Rejection;
-    use crate::wire::{ControlMessage, RequestedByJson};
+    use crate::wire::{
+        ControlMessage, RequestedByJson, ScanPortJson, ScanPortState, ScanResultJson, ScanTransport,
+    };
     use serde_json::Value;
     use std::fs;
     use std::net::IpAddr;
@@ -738,15 +890,43 @@ mod tests {
     }
 
     fn harness_with(name: &str, caller_auth: bool, cap: Option<u64>) -> Harness {
+        harness_caps(name, caller_auth, cap, None)
+    }
+
+    fn harness_caps(
+        name: &str,
+        caller_auth: bool,
+        cap: Option<u64>,
+        store_cap: Option<u64>,
+    ) -> Harness {
         let dir = Dir::new(name);
-        let policy = PolicyState::load(Ok(dir.policy(EXAMPLE)), caller_auth);
+        dir.policy(EXAMPLE);
+        let (scanner, rx) = scanner_over(&dir, caller_auth, cap, store_cap, START_MS);
+        Harness { dir, scanner, rx }
+    }
+
+    /// A scanner over `dir`'s policy, audit log and store, as an agent
+    /// started at `start_ms` would build it.
+    fn scanner_over(
+        dir: &Dir,
+        caller_auth: bool,
+        cap: Option<u64>,
+        store_cap: Option<u64>,
+        start_ms: u64,
+    ) -> (Scanner, broadcast::Receiver<String>) {
+        let policy = PolicyState::load(Ok(dir.0.join("scan-policy.json")), caller_auth);
         let audit = match cap {
             Some(cap) => AuditLog::open_with_cap(&dir.audit_dir(), 3, NOW_MS, cap),
             None => AuditLog::open(&dir.audit_dir(), 3, NOW_MS),
         };
-        let (tx, rx) = broadcast::channel(64);
-        let scanner = Scanner::new(policy, audit, START_MS, tx);
-        Harness { dir, scanner, rx }
+        let store = ScanStore::open_with_cap(
+            &dir.audit_dir(),
+            3,
+            NOW_MS,
+            store_cap.unwrap_or(MAX_STORE_BYTES),
+        );
+        let (tx, rx) = broadcast::channel(512);
+        (Scanner::new(policy, audit, store, start_ms, tx), rx)
     }
 
     fn harness(name: &str) -> Harness {
@@ -958,8 +1138,9 @@ mod tests {
         let dir = Dir::new("no-policy");
         let policy = PolicyState::load(Ok(dir.0.join("nope.json")), true);
         let audit = AuditLog::open(&dir.audit_dir(), 3, NOW_MS);
+        let store = ScanStore::open(&dir.audit_dir(), 3, NOW_MS);
         let (tx, _rx) = broadcast::channel(8);
-        let scanner = Scanner::new(policy, audit, START_MS, tx);
+        let scanner = Scanner::new(policy, audit, store, START_MS, tx);
         let reply = scanner
             .handle(
                 &mut StartLimiter::new(),
@@ -1071,6 +1252,7 @@ mod tests {
         let scanner = Scanner::new(
             policy,
             Err(Rejection::new("audit.dir", "HOME is not set")),
+            ScanStore::open(&dir.audit_dir(), 3, NOW_MS),
             START_MS,
             tx,
         );
@@ -1366,5 +1548,281 @@ mod tests {
             reason(&h.once(ControlMessage::CancelScan { id: first })),
             "not_found"
         );
+    }
+
+    fn ids(reply: &Option<Value>) -> Vec<String> {
+        reply.as_ref().expect("a reply")["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|j| j["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn list(limit: Option<u32>) -> ControlMessage {
+        ControlMessage::ListScanJobs { since: None, limit }
+    }
+
+    #[test]
+    fn ended_jobs_survive_a_restart() {
+        let h = harness("restart");
+        assert!(h.once(start("tcp_connect", &["192.168.1.20"])).is_none());
+        let before = ids(&h.once(list(None)));
+        assert_eq!(before.len(), 1);
+        let (restarted, _rx) = scanner_over(&h.dir, true, None, None, START_MS + 1);
+        let after = restarted
+            .handle(
+                &mut StartLimiter::new(),
+                list(None),
+                &resolver(),
+                Instant::now(),
+                NOW_MS,
+            )
+            .map(|e| serde_json::to_value(&e).unwrap());
+        assert_eq!(ids(&after), before);
+        let job = &after.unwrap()["jobs"][0];
+        assert_eq!(job["state"], "failed");
+        assert_eq!(job["queuedAtMs"], NOW_MS);
+        assert_eq!(job["endedAtMs"], NOW_MS);
+        // A cancel on it says it ended, and writes nothing.
+        let audit_before = h.dir.audit_lines().len();
+        let reply = restarted
+            .handle(
+                &mut StartLimiter::new(),
+                ControlMessage::CancelScan {
+                    id: before[0].clone(),
+                },
+                &resolver(),
+                Instant::now(),
+                NOW_MS,
+            )
+            .map(|e| serde_json::to_value(&e).unwrap())
+            .unwrap();
+        assert_eq!(reply["type"], "scan_job");
+        assert_eq!(reply["state"], "failed");
+        assert_eq!(h.dir.audit_lines().len(), audit_before);
+    }
+
+    #[test]
+    fn restarted_agent_issues_distinct_job_ids() {
+        let h = harness("restart-ids");
+        h.once(start("tcp_connect", &["192.168.1.20"]));
+        let first = ids(&h.once(list(None)));
+        // Even an agent restarted within the same millisecond.
+        let (restarted, _rx) = scanner_over(&h.dir, true, None, None, START_MS);
+        restarted.handle(
+            &mut StartLimiter::new(),
+            start("tcp_connect", &["192.168.1.20"]),
+            &resolver(),
+            Instant::now(),
+            NOW_MS,
+        );
+        let both = restarted
+            .handle(
+                &mut StartLimiter::new(),
+                list(None),
+                &resolver(),
+                Instant::now(),
+                NOW_MS,
+            )
+            .map(|e| serde_json::to_value(&e).unwrap());
+        let both = ids(&both);
+        assert_eq!(both.len(), 2);
+        assert_ne!(both[0], both[1]);
+        assert_eq!(both[1], first[0]);
+    }
+
+    #[test]
+    fn a_full_store_refuses_starts_with_store_full_and_writes_no_audit_start() {
+        let mut h = harness_caps("store-full", true, None, Some(16));
+        let reply = h.once(start("tcp_connect", &["192.168.1.20"]));
+        assert_eq!(reason(&reply), "store_full");
+        assert_eq!(reply.as_ref().unwrap()["rule"], "store.full");
+        assert_eq!(reply.as_ref().unwrap()["clientRef"], "ui-1");
+        assert!(
+            h.dir
+                .audit_lines()
+                .iter()
+                .all(|l| l["record"] != "job_start"),
+            "{:?}",
+            h.dir.audit_lines()
+        );
+        assert_eq!(h.scanner.job_count(), 0);
+        assert!(h.broadcasts().is_empty());
+    }
+
+    #[test]
+    fn a_store_that_failed_to_open_refuses_starts_and_lists_nothing() {
+        let dir = Dir::new("store-open");
+        let policy = PolicyState::load(Ok(dir.policy(EXAMPLE)), true);
+        let (tx, _rx) = broadcast::channel(8);
+        let scanner = Scanner::new(
+            policy,
+            AuditLog::open(&dir.audit_dir(), 3, NOW_MS),
+            Err(Rejection::new("store.file", "store.jsonl is a symlink")),
+            START_MS,
+            tx,
+        );
+        let send = |m| {
+            scanner
+                .handle(
+                    &mut StartLimiter::new(),
+                    m,
+                    &resolver(),
+                    Instant::now(),
+                    NOW_MS,
+                )
+                .map(|e| serde_json::to_value(&e).unwrap())
+        };
+        let reply = send(start("tcp_connect", &["192.168.1.20"]));
+        assert_eq!(reason(&reply), "store_full");
+        assert_eq!(reply.unwrap()["rule"], "store.file");
+        assert!(ids(&send(list(None))).is_empty());
+    }
+
+    #[test]
+    fn a_failed_audit_start_gives_back_the_store_reservation() {
+        let h = harness_with("store-release", true, None);
+        h.scanner.audit_for_test().fail_writes_after(0);
+        assert_eq!(
+            reason(&h.once(start("tcp_connect", &["192.168.1.20"]))),
+            "audit_unavailable"
+        );
+        assert_eq!(h.scanner.store_for_test().reserved_for_test(), 0);
+    }
+
+    #[test]
+    fn list_scan_jobs_is_newest_first_and_clamped_to_100() {
+        let h = harness("list");
+        for _ in 0..101 {
+            assert!(h.once(start("tcp_connect", &["192.168.1.20"])).is_none());
+        }
+        let all = ids(&h.once(list(Some(500))));
+        assert_eq!(all.len(), 100);
+        assert_eq!(all[0], format!("sj-{START_MS}-100"), "newest first");
+        assert_eq!(all[99], format!("sj-{START_MS}-1"));
+        assert_eq!(ids(&h.once(list(Some(3)))).len(), 3);
+        assert_eq!(ids(&h.once(list(None))).len(), 100);
+        let future = h.once(ControlMessage::ListScanJobs {
+            since: Some(NOW_MS + 1),
+            limit: None,
+        });
+        assert!(ids(&future).is_empty());
+    }
+
+    fn result(job_id: &str, n: usize) -> ScanResultJson {
+        ScanResultJson {
+            job_id: job_id.into(),
+            host: format!("192.168.1.{}", n % 250),
+            ports: vec![ScanPortJson {
+                port: 22,
+                transport: ScanTransport::Tcp,
+                state: ScanPortState::Open,
+                evidence: "connected".into(),
+            }],
+            at: NOW_MS,
+        }
+    }
+
+    #[test]
+    fn get_scan_job_returns_results_and_truncation() {
+        let h = harness("get");
+        h.once(start("tcp_connect", &["192.168.1.20"]));
+        let id = ids(&h.once(list(None)))[0].clone();
+        let store = h.scanner.store_for_test();
+        store
+            .append_result(&result("sj-other-0", 0), NOW_MS)
+            .unwrap();
+        for n in 0..2 {
+            store.append_result(&result(&id, n), NOW_MS).unwrap();
+        }
+        let reply = h
+            .once(ControlMessage::GetScanJob { id: id.clone() })
+            .unwrap();
+        assert_eq!(reply["type"], "scan_job_detail");
+        assert_eq!(reply["job"]["id"], id);
+        assert_eq!(reply["results"].as_array().unwrap().len(), 2);
+        assert_eq!(reply["resultsTruncated"], false);
+        for n in 2..1001 {
+            store.append_result(&result(&id, n), NOW_MS).unwrap();
+        }
+        let reply = h.once(ControlMessage::GetScanJob { id }).unwrap();
+        assert_eq!(reply["results"].as_array().unwrap().len(), 1000);
+        assert_eq!(reply["resultsTruncated"], true);
+    }
+
+    #[test]
+    fn get_scan_job_unknown_is_not_found() {
+        let h = harness("get-unknown");
+        let reply = h.once(ControlMessage::GetScanJob {
+            id: "sj-1-99".into(),
+        });
+        assert_eq!(reason(&reply), "not_found");
+        assert_eq!(reply.unwrap()["request"], "get_scan_job");
+    }
+
+    #[test]
+    fn prune_uses_the_current_policy_retention() {
+        let h = harness("prune");
+        let two_days_ago = NOW_MS - 2 * 86_400_000;
+        h.scanner
+            .store_for_test()
+            .append_result(&result("sj-old-0", 0), two_days_ago)
+            .unwrap();
+        h.scanner
+            .audit_for_test()
+            .append(&AuditRecord {
+                at: two_days_ago,
+                record: RecordKind::JobRefused,
+                ..AuditRecord::default()
+            })
+            .unwrap();
+        h.scanner.prune(NOW_MS);
+        assert!(
+            h.scanner
+                .store_for_test()
+                .results_for("sj-old-0", 10)
+                .unwrap()
+                .0
+                .len()
+                == 1
+        );
+        let mut policy: Value = serde_json::from_slice(EXAMPLE).unwrap();
+        policy["retention_days"] = 1.into();
+        h.dir.policy(&serde_json::to_vec(&policy).unwrap());
+        assert!(h.once(ControlMessage::ReloadScanPolicy).is_none());
+        h.scanner.prune(NOW_MS);
+        assert!(h
+            .scanner
+            .store_for_test()
+            .results_for("sj-old-0", 10)
+            .unwrap()
+            .0
+            .is_empty());
+        assert!(h
+            .dir
+            .audit_lines()
+            .iter()
+            .all(|l| l["at"].as_u64().unwrap() >= NOW_MS - 86_400_000));
+    }
+
+    #[test]
+    fn read_controls_need_caller_auth_and_the_flag() {
+        for (message, request) in [
+            (list(None), "list_scan_jobs"),
+            (
+                ControlMessage::GetScanJob {
+                    id: "sj-1-0".into(),
+                },
+                "get_scan_job",
+            ),
+        ] {
+            let off = handle_disabled(&message).map(|e| serde_json::to_value(&e).unwrap());
+            assert_eq!(reason(&off), "scan_disabled");
+            assert_eq!(off.unwrap()["request"], request);
+            let h = harness_with(&format!("read-auth-{request}"), false, None);
+            let reply = h.once(message);
+            assert_eq!(reason(&reply), "caller_auth_required");
+        }
     }
 }
