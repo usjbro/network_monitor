@@ -68,13 +68,20 @@ fn classes(evidence: &[EvidenceRef], detector: &str) -> BTreeSet<(EvidenceKind, 
 
 /// Cuts `evidence` (oldest first) to [`MAX_EVIDENCE`], dropping the oldest
 /// reference whose source is still represented by another, so the
-/// references that earned the grade stay. Only past 16 distinct sources is
-/// a source's last reference dropped.
+/// references that earned the grade stay. Past 16 distinct sources, the
+/// oldest frame or flow goes: there are at most four other kinds, so at
+/// least a dozen detectors remain and every grade's minimum still holds.
 fn trim_evidence(evidence: &mut Vec<EvidenceRef>, detector: &str) {
     while evidence.len() > MAX_EVIDENCE {
         let keys: Vec<_> = evidence.iter().map(|e| class(e, detector)).collect();
         let spare = (0..keys.len()).find(|&i| keys.iter().filter(|k| **k == keys[i]).count() > 1);
-        evidence.remove(spare.unwrap_or(0));
+        let passive = || {
+            evidence
+                .iter()
+                .position(|e| matches!(e.kind, EvidenceKind::Frame | EvidenceKind::Flow))
+        };
+        let i = spare.or_else(passive).unwrap_or(0);
+        evidence.remove(i);
     }
 }
 
@@ -150,6 +157,13 @@ impl FindingSet {
         // Graded on what is kept.
         trim_evidence(&mut draft.evidence, draft.detector_id);
         let grade = check_draft(&draft, registry)?;
+        // The rule or baseline a `suspicious_activity` rests on is kept in
+        // the confidence reason, where the operator can see it.
+        if let Some(basis) = draft.basis.as_deref().filter(|b| !b.trim().is_empty()) {
+            if !draft.confidence.reason.contains(basis) {
+                draft.confidence.reason = format!("{} (basis: {basis})", draft.confidence.reason);
+            }
+        }
         let wanted = key(draft.code, &draft.subjects);
         // Stored subjects are already sorted and de-duplicated (new
         // findings store the key's subjects), so compare them directly.
@@ -876,5 +890,46 @@ mod tests {
         };
         assert_eq!(f.grade, Grade::SuspectedExploitation);
         assert_eq!(f.evidence.len(), 2, "{:?}", f.evidence);
+    }
+
+    #[test]
+    fn past_sixteen_sources_the_grade_evidence_still_stays() {
+        let mut set = FindingSet::new(START);
+        let mut first = draft(vec![device("10.0.0.1")], "f0");
+        first.grade = Grade::PotentialVulnerability;
+        first
+            .evidence
+            .push(ev(EvidenceKind::Advisory, "adv-1", None));
+        set.record(first, REG, NOW).unwrap();
+        // Twenty more detectors, each its own source.
+        for n in 1..=20u64 {
+            let mut again = draft(vec![device("10.0.0.1")], &format!("g{n}"));
+            again.evidence = vec![ev(
+                EvidenceKind::Frame,
+                &format!("g{n}"),
+                Some(&format!("det-{n}")),
+            )];
+            set.record(again, REG, NOW + n).unwrap();
+        }
+        let f = &set.list(None, None, None)[0];
+        assert_eq!(f.evidence.len(), MAX_EVIDENCE);
+        assert!(f.evidence.iter().any(|e| e.kind == EvidenceKind::Advisory));
+    }
+
+    #[test]
+    fn the_basis_reaches_the_confidence_reason() {
+        let mut set = FindingSet::new(START);
+        let mut d = draft(vec![device("10.0.0.1")], "p");
+        d.grade = Grade::SuspiciousActivity;
+        d.basis = Some("baseline: 3 peers/day".into());
+        let Recorded::New(f) = set.record(d, REG, NOW).unwrap() else {
+            panic!()
+        };
+        assert_eq!(f.grade, Grade::SuspiciousActivity);
+        assert!(
+            f.confidence.reason.contains("baseline: 3 peers/day"),
+            "{}",
+            f.confidence.reason
+        );
     }
 }

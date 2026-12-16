@@ -82,7 +82,7 @@ impl SecurityFindings {
     ) -> SecurityFindings {
         let mut set = FindingSet::new(agent_start_ms);
         if let Ok(store) = &store {
-            let mut loaded = store.load(MAX_FINDINGS);
+            let mut loaded = store.load(MAX_FINDINGS, cutoff(now_ms));
             // Oldest first, as the set keeps them.
             loaded.reverse();
             for finding in loaded {
@@ -792,6 +792,29 @@ mod tests {
                 .unwrap()
                 .len(),
             2
+        );
+    }
+
+    #[test]
+    fn expired_findings_do_not_use_up_the_reload_limit() {
+        let hh = h("reload-limit");
+        hh.record("10.0.0.1", NOW - 4 * DAY_MS);
+        let old = hh.only_id();
+        // Acknowledged now: its line is recent though it is long expired.
+        hh.send(ControlMessage::AckSecurityFinding {
+            id: old,
+            requested_by: by(),
+        });
+        hh.record("10.0.0.2", NOW);
+        let store = FindingStore::open(&hh.dir.store_dir(), NOW + 10).unwrap();
+        let loaded = store.load(1, NOW + 10 - 3 * DAY_MS);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(
+            loaded[0].subjects,
+            vec![Subject::Device {
+                ip: Some("10.0.0.2".into()),
+                mac: None
+            }]
         );
     }
 }

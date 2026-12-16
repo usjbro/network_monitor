@@ -123,9 +123,12 @@ impl FindingStore {
         }
     }
 
-    /// The current line for each id (greatest `at`), at most `max`: the
-    /// highest grades first, then the most recently seen. Lines that don't parse are skipped and counted in one log line.
-    pub fn load(&self, max: usize) -> Vec<FindingJson> {
+    /// The current line for each id (greatest `at`) seen at or after
+    /// `min_last_seen`, at most `max`: the highest grades first, then the
+    /// most recently seen. Findings past retention are left out before the
+    /// limit applies (an acknowledged finding's line can be recent while
+    /// the finding itself has expired). Lines that don't parse are skipped and counted in one log line.
+    pub fn load(&self, max: usize, min_last_seen: u64) -> Vec<FindingJson> {
         let mut latest: HashMap<String, (u64, FindingJson)> = HashMap::new();
         let mut skipped = 0usize;
         let read = self.log.read_lines(|bytes| {
@@ -148,7 +151,11 @@ impl FindingStore {
                 "capture-agent: security findings store: skipped {skipped} unreadable line(s)"
             );
         }
-        let mut out: Vec<FindingJson> = latest.into_values().map(|(_, f)| f).collect();
+        let mut out: Vec<FindingJson> = latest
+            .into_values()
+            .map(|(_, f)| f)
+            .filter(|f| f.last_seen >= min_last_seen)
+            .collect();
         // Higher grades first, then the most recently seen, as the memory
         // cap keeps them: a restart never trades a higher-grade finding
         // for a newer, lower one.
@@ -268,13 +275,13 @@ mod tests {
                 .unwrap();
         }
         let store = FindingStore::open(&dir.store_dir(), NOW).unwrap();
-        let loaded = store.load(10);
+        let loaded = store.load(10, 0);
         assert_eq!(loaded.len(), 2);
         let first = loaded.iter().find(|f| f.id == "sf-1-0").unwrap();
         assert_eq!(first.state, FindingState::Resolved);
         assert_eq!(first.last_seen, NOW + 2);
         // At most `max`, the most recently seen.
-        let one = store.load(1);
+        let one = store.load(1, 0);
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].id, "sf-1-0");
         let mode = fs::metadata(dir.store_dir().join(FINDINGS_FILE))
@@ -322,7 +329,7 @@ mod tests {
             )
             .unwrap();
         store.prune_now(NOW).unwrap();
-        let ids: Vec<String> = store.load(10).into_iter().map(|f| f.id).collect();
+        let ids: Vec<String> = store.load(10, 0).into_iter().map(|f| f.id).collect();
         assert_eq!(ids, vec!["sf-1-1"]);
         assert_eq!(RETENTION_DAYS, 3);
     }
@@ -357,7 +364,7 @@ mod tests {
         text.push_str("not json\n{\"at\":1765700000000,\"finding\":{}}\n{\"at\":17");
         fs::write(&path, text).unwrap();
         let store = FindingStore::open(&dir.store_dir(), NOW).unwrap();
-        let ids: Vec<String> = store.load(10).into_iter().map(|f| f.id).collect();
+        let ids: Vec<String> = store.load(10, 0).into_iter().map(|f| f.id).collect();
         assert_eq!(ids, vec!["sf-1-0"]);
     }
 
@@ -371,7 +378,7 @@ mod tests {
         // A later write whose finding times are older still wins.
         let resolved = finding("sf-1-0", NOW - 2 * DAY_MS, FindingState::Resolved);
         store.write_update(&resolved, NOW + 1).unwrap();
-        assert_eq!(store.load(10)[0].state, FindingState::Resolved);
+        assert_eq!(store.load(10, 0)[0].state, FindingState::Resolved);
         // Lines are dated by when they were written.
         let text = fs::read_to_string(dir.store_dir().join(FINDINGS_FILE)).unwrap();
         let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
@@ -396,7 +403,7 @@ mod tests {
             .unwrap();
         let text = fs::read_to_string(dir.store_dir().join(FINDINGS_FILE)).unwrap();
         assert_eq!(text.lines().count(), 2, "one current line each");
-        assert_eq!(store.load(10).len(), 2);
+        assert_eq!(store.load(10, 0).len(), 2);
     }
 
     #[test]
@@ -439,7 +446,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let kept: Vec<String> = store.load(2).into_iter().map(|f| f.id).collect();
+        let kept: Vec<String> = store.load(2, 0).into_iter().map(|f| f.id).collect();
         assert_eq!(
             kept,
             vec!["sf-1-0", "sf-1-3"],
