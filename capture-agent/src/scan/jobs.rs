@@ -1,5 +1,6 @@
-//! KAN-402: the scan jobs this agent process knows about, newest last.
-//! Bounded and in memory only; the scan store (KAN-403) persists them.
+//! KAN-402: the scan jobs this agent knows about, newest last: those it
+//! started and, since KAN-403, ended jobs reloaded from the scan store.
+//! Bounded.
 
 use std::collections::VecDeque;
 
@@ -16,6 +17,8 @@ pub struct Job {
     pub audit: AuditRecord,
     /// Audit bytes reserved for this job's `job_end`.
     pub reserve: u64,
+    /// Store bytes reserved for this job's store record (KAN-403).
+    pub store_reserve: u64,
 }
 
 #[derive(Default)]
@@ -25,11 +28,17 @@ pub struct JobRegistry {
 }
 
 impl JobRegistry {
-    /// `sj-<agentStartMs>-<n>`, unique for this agent process.
+    /// `sj-<agentStartMs>-<n>`, unique for this agent process, and never
+    /// one a reloaded job already has (an agent restarted within the same
+    /// millisecond).
     pub fn next_id(&mut self, agent_start_ms: u64) -> String {
-        let id = format!("sj-{agent_start_ms}-{}", self.next);
-        self.next += 1;
-        id
+        loop {
+            let id = format!("sj-{agent_start_ms}-{}", self.next);
+            self.next += 1;
+            if self.get(&id).is_none() {
+                return id;
+            }
+        }
     }
 
     /// Whether a new job fits: under [`MAX_JOBS`], or some job has ended
@@ -58,6 +67,19 @@ impl JobRegistry {
 
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Job> {
         self.jobs.iter_mut().find(|j| j.json.id == id)
+    }
+
+    /// Drops ended jobs that ended before `cutoff_ms` (retention); a live
+    /// job is never dropped.
+    pub fn drop_ended_before(&mut self, cutoff_ms: u64) {
+        self.jobs.retain(|j| {
+            !j.json.state.is_terminal() || j.json.ended_at_ms.is_none_or(|at| at >= cutoff_ms)
+        });
+    }
+
+    /// Oldest first.
+    pub fn iter(&self) -> impl Iterator<Item = &Job> {
+        self.jobs.iter()
     }
 
     pub fn len(&self) -> usize {

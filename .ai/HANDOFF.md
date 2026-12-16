@@ -1,3 +1,30 @@
+# KAN-402 done; KAN-403 started — 2026-12-15
+
+**Shipped:** #421 (`71075a3`): `ACTIVE_SCAN=1` (off by default), the scan wire contract on both sides, and a fail-closed audit log.
+- The agent module is `capture-agent/src/scan/` (config, policy_state, audit, jobs, dispatch, worker).
+- Events are `scan_policy_status`, `scan_job` and `scan_error`. `scan_result`, `scan_change` and `scan_backoff` have a contract but no producer yet. The controls are `start_scan`, `cancel_scan` and `reload_scan_policy`.
+- Shared fixtures are in `capture-agent/tests/fixtures/scan-wire/`.
+- The relay requires `RELAY_CALLER_AUTH=1` and attaches `requestedBy`. Caddy forwards `X-Mtls-Subject`, and check 7 in `deploy/test-mtls-rejection.sh` covers it.
+- No probe is sent: an authorized job fails `method_unavailable` until KAN-404.
+- Plan: `docs/superpowers/plans/2026-12-15-scan-wire.md`.
+
+**Checks:**
+- CI 10/10 on the final head; SonarCloud 0 open; CodeQL 0; Codex had no findings on `e15b5c3`.
+- `deploy/test-mtls-rejection.sh` 7/7 against a temporary local Caddy and relay.
+- Reviews:
+  - Fresh whole-branch reviewer: 2 Important findings plus 1 re-graded, all fixed.
+  - `/code-review`: 2 Important, fixed.
+  - Automated security checks: reservations, ending a job twice and evicting a live job, all fixed.
+  - Codex: torn audit line, fixed.
+
+**Left open:**
+- KAN-441 holds the review findings deferred to before KAN-404: disconnect handling, a stopped lane's reply, who cancelled, a timer prune, a global limiter, paths in error details, `openat`, and a long certificate subject.
+- The 5 known macOS `follow-replay-audit` failures remain.
+
+**Watch out:** `next dev` (and Playwright's dev server) rewrites `AGENTS.md` and `next-env.d.ts`. Revert both and don't commit them.
+
+**Next:** KAN-403 (S3, scan result store with 3-day retention). Spec §4 "Storage". Worktree `.worktrees/kan-403-scan-store`, branch `KAN-403-scan-store`. It writes under `~/.network-monitor/scan/` next to `audit.jsonl`, so reuse `scan/audit.rs`'s directory checks.
+
 # KAN-401 done; KAN-402 started — 2026-12-15
 
 **Shipped:** #419 (`0ce4b32`): `capture-agent/src/scan_policy/` (address syntax and interval sets, policy schema with hard ceilings, 0600/0700 file loading via `openat`, `authorize` producing an `AuthorizedJob` that only it can build). Schema in `docs/active-scanning-policy.md`, example in `docs/examples/scan-policy.json`, fuzz target `scan_targets` with a CI step. Library only: nothing loads the policy, and the agent's behaviour is unchanged.

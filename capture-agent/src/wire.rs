@@ -560,6 +560,10 @@ pub enum AgentEvent {
     ScanChange(ScanChangeJson),
     /// KAN-402 contract; produced from KAN-408.
     ScanBackoff(ScanBackoffJson),
+    /// KAN-403: the reply to `list_scan_jobs`, to the requester only.
+    ScanJobList(ScanJobListJson),
+    /// KAN-403: the reply to `get_scan_job`, to the requester only.
+    ScanJobDetail(ScanJobDetailJson),
 }
 
 /// KAN-402: the fields of a `start_scan` control.
@@ -654,14 +658,14 @@ impl ScanPolicyStatusJson {
     }
 }
 
-#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanFailureReason {
     MethodUnavailable,
     LocalError,
 }
 
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ScanFailureJson {
     pub reason: ScanFailureReason,
     pub detail: String,
@@ -669,7 +673,7 @@ pub struct ScanFailureJson {
 
 /// `requested` is the request's targets as sent; `effectiveCount` the
 /// address count after authorization. `failure` only when `failed`.
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanJobJson {
     pub id: String,
@@ -686,6 +690,27 @@ pub struct ScanJobJson {
     pub client_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<ScanFailureJson>,
+    /// KAN-403: epoch ms when the job was queued.
+    pub queued_at_ms: u64,
+    /// KAN-403: epoch ms when it ended; absent while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<u64>,
+}
+
+/// KAN-403: `list_scan_jobs`'s reply.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct ScanJobListJson {
+    pub jobs: Vec<ScanJobJson>,
+}
+
+/// KAN-403: `get_scan_job`'s reply. At most 1,000 results;
+/// `resultsTruncated` when the store held more.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanJobDetailJson {
+    pub job: ScanJobJson,
+    pub results: Vec<ScanResultJson>,
+    pub results_truncated: bool,
 }
 
 /// Why a scan control was refused (KAN-402). A closed set.
@@ -700,6 +725,8 @@ pub enum ScanErrorReason {
     NotFound,
     RateLimited,
     Invalid,
+    /// KAN-403: the store can't promise room for the job's record.
+    StoreFull,
 }
 
 /// `rule` for `rejected` and `policy_unavailable`; `clientRef` echoes a
@@ -716,14 +743,14 @@ pub struct ScanErrorJson {
     pub client_ref: Option<String>,
 }
 
-#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanTransport {
     Tcp,
     Udp,
 }
 
-#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanPortState {
     Open,
@@ -732,7 +759,7 @@ pub enum ScanPortState {
     Unknown,
 }
 
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ScanPortJson {
     pub port: u16,
     pub transport: ScanTransport,
@@ -741,7 +768,7 @@ pub struct ScanPortJson {
     pub evidence: String,
 }
 
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanResultJson {
     pub job_id: String,
@@ -1211,6 +1238,18 @@ pub enum ControlMessage {
     },
     /// KAN-402: rereads the policy file. The relay can't change policy.
     ReloadScanPolicy,
+    /// KAN-403: scan jobs queued at or after `since`, newest first.
+    /// `limit` defaults to and is clamped to 100.
+    ListScanJobs {
+        #[serde(default)]
+        since: Option<u64>,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+    /// KAN-403: one scan job and its stored results.
+    GetScanJob {
+        id: String,
+    },
 }
 
 #[derive(Deserialize, Debug, Clone, PartialEq)]
@@ -4135,6 +4174,24 @@ mod scan_wire_tests {
             control(fixture!("reload_scan_policy.json")),
             ControlMessage::ReloadScanPolicy
         ));
+        assert!(matches!(
+            control(fixture!("list_scan_jobs.json")),
+            ControlMessage::ListScanJobs {
+                since: Some(1_765_700_000_000),
+                limit: Some(50)
+            }
+        ));
+        assert!(matches!(
+            control(r#"{"type":"list_scan_jobs"}"#),
+            ControlMessage::ListScanJobs {
+                since: None,
+                limit: None
+            }
+        ));
+        assert!(matches!(
+            control(fixture!("get_scan_job.json")),
+            ControlMessage::GetScanJob { id } if id == "sj-1765700000000-0"
+        ));
     }
 
     #[test]
@@ -4217,23 +4274,47 @@ mod scan_wire_tests {
                 reason: ScanFailureReason::MethodUnavailable,
                 detail: "this build has no tcp_connect probes".into(),
             }),
+            queued_at_ms: 1_765_700_000_500,
+            ended_at_ms: Some(1_765_700_000_501),
         };
-        assert_encodes(AgentEvent::ScanJob(job), fixture!("scan_job.failed.json"));
         assert_encodes(
-            AgentEvent::ScanJob(ScanJobJson {
-                id: "sj-1765700000000-1".into(),
-                method: "discovery".into(),
-                state: State::Queued,
-                scope: "lab".into(),
-                requested: vec!["192.0.2.7".into()],
-                effective_count: 1,
-                port_set: "top100".into(),
-                profile: "normal".into(),
-                ticket: None,
-                client_ref: None,
-                failure: None,
-            }),
+            AgentEvent::ScanJob(job.clone()),
+            fixture!("scan_job.failed.json"),
+        );
+        let queued = ScanJobJson {
+            id: "sj-1765700000000-1".into(),
+            method: "discovery".into(),
+            state: State::Queued,
+            scope: "lab".into(),
+            requested: vec!["192.0.2.7".into()],
+            effective_count: 1,
+            port_set: "top100".into(),
+            profile: "normal".into(),
+            ticket: None,
+            client_ref: None,
+            failure: None,
+            queued_at_ms: 1_765_700_000_600,
+            ended_at_ms: None,
+        };
+        assert_encodes(
+            AgentEvent::ScanJob(queued.clone()),
             fixture!("scan_job.queued.json"),
+        );
+        assert_encodes(
+            AgentEvent::ScanJobList(ScanJobListJson {
+                jobs: vec![queued, job.clone()],
+            }),
+            fixture!("scan_job_list.json"),
+        );
+        assert_encodes(
+            AgentEvent::ScanError(ScanErrorJson {
+                request: "start_scan".into(),
+                reason: ScanErrorReason::StoreFull,
+                rule: Some("store.full".into()),
+                detail: "the store log has reached its 67108864-byte limit".into(),
+                client_ref: Some("ui-1".into()),
+            }),
+            fixture!("scan_error.store_full.json"),
         );
         assert_encodes(
             AgentEvent::ScanError(ScanErrorJson {
@@ -4255,27 +4336,36 @@ mod scan_wire_tests {
             }),
             fixture!("scan_error.not_found.json"),
         );
+        let result = ScanResultJson {
+            job_id: "sj-1765700000000-0".into(),
+            host: "192.0.2.7".into(),
+            ports: vec![
+                ScanPortJson {
+                    port: 22,
+                    transport: ScanTransport::Tcp,
+                    state: ScanPortState::Open,
+                    evidence: "connected".into(),
+                },
+                ScanPortJson {
+                    port: 53,
+                    transport: ScanTransport::Udp,
+                    state: ScanPortState::Unknown,
+                    evidence: "no_reply".into(),
+                },
+            ],
+            at: 1_765_700_001_000,
+        };
         assert_encodes(
-            AgentEvent::ScanResult(ScanResultJson {
-                job_id: "sj-1765700000000-0".into(),
-                host: "192.0.2.7".into(),
-                ports: vec![
-                    ScanPortJson {
-                        port: 22,
-                        transport: ScanTransport::Tcp,
-                        state: ScanPortState::Open,
-                        evidence: "connected".into(),
-                    },
-                    ScanPortJson {
-                        port: 53,
-                        transport: ScanTransport::Udp,
-                        state: ScanPortState::Unknown,
-                        evidence: "no_reply".into(),
-                    },
-                ],
-                at: 1_765_700_001_000,
-            }),
+            AgentEvent::ScanResult(result.clone()),
             fixture!("scan_result.json"),
+        );
+        assert_encodes(
+            AgentEvent::ScanJobDetail(ScanJobDetailJson {
+                job,
+                results: vec![result],
+                results_truncated: false,
+            }),
+            fixture!("scan_job_detail.json"),
         );
         assert_encodes(
             AgentEvent::ScanChange(ScanChangeJson {

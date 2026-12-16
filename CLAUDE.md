@@ -48,7 +48,7 @@ Component map and data flow: `docs/architecture.md` (its "Connection flow and tr
 | Hardening decisions and TODOs | `docs/ADR-hardening.md` | stub, with TODO list |
 | Security posture, mTLS | `docs/security.md`, `deploy/README.md` | exists |
 | Resource budgets file | proposed in `docs/ADR-hardening.md` | planned, not created yet |
-| Policy files | scan policy: `docs/active-scanning-policy.md` (KAN-401); others proposed in `docs/ADR-hardening.md` | scan policy: read by the agent behind `ACTIVE_SCAN=1` (KAN-402), audit log in `~/.network-monitor/scan/`; others planned |
+| Policy files | scan policy: `docs/active-scanning-policy.md` (KAN-401); others proposed in `docs/ADR-hardening.md` | scan policy: read by the agent behind `ACTIVE_SCAN=1` (KAN-402), audit log and (KAN-403) scan store in `~/.network-monitor/scan/`; others planned |
 | Settings manifest | proposed in `docs/ADR-hardening.md` | planned, not created yet |
 | Environment variable names | `.env.example` (names only, no values) | exists |
 | PR checklist | `.github/pull_request_template.md` | exists |

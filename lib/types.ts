@@ -795,6 +795,10 @@ export interface ScanJob {
   ticket?: string;
   clientRef?: string;
   failure?: ScanFailure;
+  /** KAN-403: epoch ms when queued. */
+  queuedAtMs: number;
+  /** KAN-403: epoch ms when it ended; absent while it runs. */
+  endedAtMs?: number;
 }
 
 export const SCAN_ERROR_REASONS = [
@@ -806,6 +810,7 @@ export const SCAN_ERROR_REASONS = [
   'not_found',
   'rate_limited',
   'invalid',
+  'store_full',
 ] as const;
 export interface ScanError {
   request: string;
@@ -828,6 +833,18 @@ export interface ScanResult {
   host: string;
   ports: ScanPort[];
   at: number;
+}
+
+/** KAN-403: `list_scan_jobs`'s reply, newest first. */
+export interface ScanJobList {
+  jobs: ScanJob[];
+}
+
+/** KAN-403: `get_scan_job`'s reply; at most 1,000 results. */
+export interface ScanJobDetail {
+  job: ScanJob;
+  results: ScanResult[];
+  resultsTruncated: boolean;
 }
 
 export const SCAN_CHANGE_KINDS = [
@@ -877,7 +894,9 @@ export type ScanControl =
       requestedBy: ScanRequestedBy;
     }
   | { type: 'cancel_scan'; id: string }
-  | { type: 'reload_scan_policy' };
+  | { type: 'reload_scan_policy' }
+  | { type: 'list_scan_jobs'; since?: number; limit?: number }
+  | { type: 'get_scan_job'; id: string };
 
 /** KAN-226: measurement controls the relay forwards to the agent. */
 export type MeasurementControl =
