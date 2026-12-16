@@ -1,7 +1,7 @@
-//! KAN-403: a bounded, append-only JSON-lines file under the scan directory,
-//! shared by the audit log (`audit.jsonl`) and the scan store
-//! (`store.jsonl`). Directory 0700, file 0600, owned by the agent's user,
-//! never a symlink. Each line is a JSON object with an `at` (epoch ms) that
+//! KAN-403: a bounded, append-only JSON-lines file, shared by the scan audit
+//! log (`audit.jsonl`), the scan store (`store.jsonl`) and, since KAN-414
+//! moved it to crate level, the security findings store (`findings.jsonl`).
+//! Directory 0700, file 0600, owned by the agent's user, never a symlink. Each line is a JSON object with an `at` (epoch ms) that
 //! pruning dates it by.
 //!
 //! Rejection rules are `<prefix>.dir`, `<prefix>.file`, `<prefix>.write` and

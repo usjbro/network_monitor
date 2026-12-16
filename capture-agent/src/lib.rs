@@ -1,3 +1,4 @@
+pub mod bounded_log;
 pub mod control_auth;
 pub mod control_line;
 pub mod core_limits;

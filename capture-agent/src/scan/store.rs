@@ -13,7 +13,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::audit::END_RECORD_SLACK;
-use super::jsonl::BoundedLog;
+use crate::bounded_log::BoundedLog;
 use crate::scan_policy::Rejection;
 use crate::wire::{ScanJobJson, ScanResultJson};
 
