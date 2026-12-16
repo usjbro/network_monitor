@@ -157,7 +157,7 @@ function validateMeasurementControl(body: Record<string, unknown>): MeasurementC
 // checks everything against its policy file; these bounds only keep
 // malformed or oversized input off its control channel. Names are any
 // policy-defined string, so they are bounded, not pattern-matched.
-const SCAN_TYPES = ['start_scan', 'cancel_scan', 'reload_scan_policy'];
+const SCAN_TYPES = ['start_scan', 'cancel_scan', 'reload_scan_policy', 'list_scan_jobs', 'get_scan_job'];
 const SCAN_JOB_ID = /^sj-\d{1,20}-\d{1,20}$/;
 const MAX_SCAN_NAME_BYTES = 64;
 const MAX_SCAN_TARGETS = 256;
@@ -206,10 +206,24 @@ function validateScanControl(body: Record<string, unknown>, requestedBy: ScanReq
       return message;
     }
     case 'cancel_scan':
+    case 'get_scan_job':
       if (typeof body.id !== 'string' || !SCAN_JOB_ID.test(body.id)) return null;
-      return { type: 'cancel_scan', id: body.id };
+      return { type: body.type, id: body.id };
     case 'reload_scan_policy':
       return { type: 'reload_scan_policy' };
+    case 'list_scan_jobs': {
+      // KAN-403: bounded as list_measurements; the agent clamps limit to 100.
+      const message: Extract<ScanControl, { type: 'list_scan_jobs' }> = { type: 'list_scan_jobs' };
+      if (body.since !== undefined) {
+        if (!isCount(body.since, 0, Number.MAX_SAFE_INTEGER)) return null;
+        message.since = body.since;
+      }
+      if (body.limit !== undefined) {
+        if (!isCount(body.limit, 0, MAX_U32)) return null;
+        message.limit = body.limit;
+      }
+      return message;
+    }
     default:
       return null;
   }

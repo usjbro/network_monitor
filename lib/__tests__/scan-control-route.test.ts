@@ -66,7 +66,13 @@ describe('scan controls through /api/control', () => {
   it('refuses scan controls with 403 when RELAY_CALLER_AUTH is off', async () => {
     vi.stubEnv('RELAY_CALLER_AUTH', '');
     resetRelayAuthForTests();
-    for (const body of [START, { type: 'cancel_scan', id: 'sj-1-0' }, { type: 'reload_scan_policy' }]) {
+    for (const body of [
+      START,
+      { type: 'cancel_scan', id: 'sj-1-0' },
+      { type: 'reload_scan_policy' },
+      { type: 'list_scan_jobs' },
+      { type: 'get_scan_job', id: 'sj-1-0' },
+    ]) {
       const res = await POST(request(body, {}));
       expect(res.status).toBe(403);
       expect(await res.json()).toEqual({ error: 'scanning requires RELAY_CALLER_AUTH=1' });
@@ -156,11 +162,33 @@ describe('scan controls through /api/control', () => {
     ['a clientRef over 64 bytes', { ...START, clientRef: 'x'.repeat(65) }],
     ['a clientRef with a control character', { ...START, clientRef: 'ui\u001b[2J' }],
     ['a malformed job id', { type: 'cancel_scan', id: 'ms-1-0' }],
+    ['a malformed get_scan_job id', { type: 'get_scan_job', id: 'sj-1' }],
+    ['a get_scan_job without an id', { type: 'get_scan_job' }],
+    ['a negative list since', { type: 'list_scan_jobs', since: -1 }],
+    ['a fractional list limit', { type: 'list_scan_jobs', limit: 1.5 }],
+    ['a list limit past u32', { type: 'list_scan_jobs', limit: 2 ** 32 }],
   ])('refuses %s with 400 and forwards nothing', async (_label, body) => {
     const res = await POST(request(body, session));
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: 'invalid scan control' });
     expect(agent.sendControl).not.toHaveBeenCalled();
+  });
+
+  it('forwards list_scan_jobs rebuilt, without requestedBy or extra fields', async () => {
+    const res = await POST(
+      request({ type: 'list_scan_jobs', since: 1765700000000, limit: 50, extra: 'x' }, session),
+    );
+    expect(res.status).toBe(200);
+    expect(agent.sendControl).toHaveBeenCalledWith({ type: 'list_scan_jobs', since: 1765700000000, limit: 50 });
+    agent.sendControl.mockClear();
+    await POST(request({ type: 'list_scan_jobs' }, session));
+    expect(agent.sendControl).toHaveBeenCalledWith({ type: 'list_scan_jobs' });
+  });
+
+  it('forwards get_scan_job rebuilt, without requestedBy', async () => {
+    const res = await POST(request({ type: 'get_scan_job', id: 'sj-1765700000000-0', extra: 1 }, proxied('CN=x')));
+    expect(res.status).toBe(200);
+    expect(agent.sendControl).toHaveBeenCalledWith({ type: 'get_scan_job', id: 'sj-1765700000000-0' });
   });
 
   it('answers 503 when the agent is not connected', async () => {

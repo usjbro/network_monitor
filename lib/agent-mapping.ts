@@ -1,4 +1,4 @@
-import { AgentStatus, SCAN_BACKOFF_ACTIONS, SCAN_CHANGE_KINDS, SCAN_ERROR_REASONS, SCAN_FAILURE_REASONS, SCAN_PORT_STATES, ScanBackoff, ScanChange, ScanError, ScanJob, ScanPolicyStatus, ScanPort, ScanResult, ScanRule, MEASUREMENT_ERROR_REASONS, MEASUREMENT_FAILURE_REASONS, MEASUREMENT_STATES, MeasurementError, MeasurementFailure, MeasurementListEntry, MeasurementSample, MeasurementSession, MeasurementState, MeasurementStateUpdate, MeasurementStoreStats, CaptureConfig, CaptureFileStatus, CaptureStats, Conversation, DecryptionDirection, DecryptionStatus, Endpoint, Finding, FOLLOW_LIMITS, FollowDirectionPage, FollowGap, FollowMask, FollowResponse, FollowTurn, IoAggregateBucket, IoAggregateFn, IoBucket, IoBuckets, IoPlainBucket, IoNotObserved, IoNotObservedReason, IoSeriesStatus, NetworkConnection, NetworkInterface, OSILayerInfo, OSILayerNumber, PacketFrame, ProtocolNode, RollupBounds, RollupTraffic, RollupUpdate, ServiceTimeSummary, SystemStats, TCP_LABEL_TEXT_MAX, TCP_SAMPLE_MARK, TcpSample, TcpSampleLabel, TcpSamplesPage, TcpSamplesRelativeTo, TracerouteHop } from './types';
+import { AgentStatus, SCAN_BACKOFF_ACTIONS, SCAN_CHANGE_KINDS, SCAN_ERROR_REASONS, SCAN_FAILURE_REASONS, SCAN_PORT_STATES, ScanBackoff, ScanChange, ScanError, ScanJob, ScanJobDetail, ScanJobList, ScanPolicyStatus, ScanPort, ScanResult, ScanRule, MEASUREMENT_ERROR_REASONS, MEASUREMENT_FAILURE_REASONS, MEASUREMENT_STATES, MeasurementError, MeasurementFailure, MeasurementListEntry, MeasurementSample, MeasurementSession, MeasurementState, MeasurementStateUpdate, MeasurementStoreStats, CaptureConfig, CaptureFileStatus, CaptureStats, Conversation, DecryptionDirection, DecryptionStatus, Endpoint, Finding, FOLLOW_LIMITS, FollowDirectionPage, FollowGap, FollowMask, FollowResponse, FollowTurn, IoAggregateBucket, IoAggregateFn, IoBucket, IoBuckets, IoPlainBucket, IoNotObserved, IoNotObservedReason, IoSeriesStatus, NetworkConnection, NetworkInterface, OSILayerInfo, OSILayerNumber, PacketFrame, ProtocolNode, RollupBounds, RollupTraffic, RollupUpdate, ServiceTimeSummary, SystemStats, TCP_LABEL_TEXT_MAX, TCP_SAMPLE_MARK, TcpSample, TcpSampleLabel, TcpSamplesPage, TcpSamplesRelativeTo, TracerouteHop } from './types';
 import { STATIC_LAYER_INFO } from './osi-engine';
 
 function requireField<T>(obj: Record<string, unknown>, key: string): T {
@@ -1245,6 +1245,8 @@ export function mapScanJobEvent(json: unknown): ScanJob {
     effectiveCount: scanCount(w, 'effectiveCount'),
     portSet: scanString(w, 'portSet'),
     profile: scanString(w, 'profile'),
+    queuedAtMs: scanCount(w, 'queuedAtMs'),
+    ...(w.endedAtMs !== undefined && { endedAtMs: scanCount(w, 'endedAtMs') }),
   };
   job = scanOptionalString(job, w, 'ticket');
   job = scanOptionalString(job, w, 'clientRef');
@@ -1292,6 +1294,23 @@ export function mapScanResultEvent(json: unknown): ScanResult {
     host: scanString(w, 'host'),
     ports: w.ports.map(scanPort),
     at: scanCount(w, 'at'),
+  };
+}
+
+export function mapScanJobListEvent(json: unknown): ScanJobList {
+  const w = scanObject(json, 'event');
+  if (!Array.isArray(w.jobs)) scanFail('"jobs"');
+  return { jobs: w.jobs.map(mapScanJobEvent) };
+}
+
+export function mapScanJobDetailEvent(json: unknown): ScanJobDetail {
+  const w = scanObject(json, 'event');
+  if (!Array.isArray(w.results)) scanFail('"results"');
+  if (typeof w.resultsTruncated !== 'boolean') scanFail('"resultsTruncated"');
+  return {
+    job: mapScanJobEvent(w.job),
+    results: w.results.map(mapScanResultEvent),
+    resultsTruncated: w.resultsTruncated,
   };
 }
 

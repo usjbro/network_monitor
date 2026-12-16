@@ -8,7 +8,9 @@ import {
   mapScanBackoffEvent,
   mapScanChangeEvent,
   mapScanErrorEvent,
+  mapScanJobDetailEvent,
   mapScanJobEvent,
+  mapScanJobListEvent,
   mapScanPolicyStatusEvent,
   mapScanResultEvent,
 } from '../agent-mapping';
@@ -22,6 +24,8 @@ function fixture(name: string): Record<string, unknown> {
 const MAPPERS: Record<string, (json: unknown) => unknown> = {
   scan_policy_status: mapScanPolicyStatusEvent,
   scan_job: mapScanJobEvent,
+  scan_job_list: mapScanJobListEvent,
+  scan_job_detail: mapScanJobDetailEvent,
   scan_error: mapScanErrorEvent,
   scan_result: mapScanResultEvent,
   scan_change: mapScanChangeEvent,
@@ -83,5 +87,25 @@ describe('scan wire mappers', () => {
     const result = fixture('scan_result.json');
     const ports = [{ port: 70000, transport: 'tcp', state: 'open', evidence: 'connected' }];
     expect(() => mapScanResultEvent({ ...result, ports })).toThrow('malformed scan event: "port"');
+  });
+
+  it('rejects a scan_job without queuedAtMs or with a negative endedAtMs', () => {
+    const { queuedAtMs: _q, ...noQueued } = fixture('scan_job.queued.json');
+    expect(() => mapScanJobEvent(noQueued)).toThrow('malformed scan event: "queuedAtMs"');
+    expect(() => mapScanJobEvent({ ...fixture('scan_job.failed.json'), endedAtMs: -1 })).toThrow(
+      'malformed scan event: "endedAtMs"',
+    );
+  });
+
+  it('rejects a scan_job_list whose jobs is not an array', () => {
+    expect(() => mapScanJobListEvent({ ...fixture('scan_job_list.json'), jobs: {} })).toThrow(
+      'malformed scan event: "jobs"',
+    );
+  });
+
+  it('rejects a scan_job_detail without a boolean resultsTruncated', () => {
+    expect(() => mapScanJobDetailEvent({ ...fixture('scan_job_detail.json'), resultsTruncated: 'no' })).toThrow(
+      'malformed scan event: "resultsTruncated"',
+    );
   });
 });
