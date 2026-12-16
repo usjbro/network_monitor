@@ -3,11 +3,11 @@
 //! per-detector rate limit, and the lifecycle (acknowledge, resolve,
 //! expire). Used under the caller's lock; nothing here does I/O.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use super::model::{
-    check_draft, ChangedBy, DetectorJson, FindingDraft, FindingJson, FindingState, Subject,
-    MAX_EVIDENCE, SCHEMA_VERSION,
+    check_draft, ChangedBy, DetectorJson, EvidenceKind, EvidenceRef, FindingDraft, FindingJson,
+    FindingState, Subject, MAX_EVIDENCE, SCHEMA_VERSION,
 };
 use crate::scan_policy::Rejection;
 
@@ -18,6 +18,10 @@ pub const DEDUP_WINDOW_MS: u64 = 600_000;
 pub const MAX_FINDINGS: usize = 4096;
 /// Broadcasts allowed per detector per second (spec "Rate limit").
 pub const MAX_PER_DETECTOR_PER_SECOND: u32 = 20;
+/// A repeat that changes nothing material is stored at most this often
+/// per finding, so `lastSeen`, `occurrences` and the line's age (what
+/// retention goes by) stay current without a line per repeat.
+pub const STORE_REFRESH_MS: u64 = DEDUP_WINDOW_MS;
 /// `list_security_findings` returns at most this many.
 pub const MAX_LIST: usize = 100;
 
@@ -29,7 +33,11 @@ pub enum DropReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Recorded {
     New(FindingJson),
-    Updated(FindingJson),
+    /// A repeat. The flag says whether anything that matters changed
+    /// (grade, state, visibility gaps or an independent evidence source),
+    /// as opposed to only `lastSeen`, `occurrences` and more of the same
+    /// evidence.
+    Updated(FindingJson, bool),
     Dropped(DropReason),
 }
 
@@ -39,6 +47,35 @@ pub enum StateChange {
     /// Already in that state, or past it: nothing changed.
     Unchanged(FindingJson),
     NotFound,
+}
+
+/// What makes an evidence reference an independent source (as
+/// `model::independent_sources` counts them): its detector for a frame or
+/// flow (the reporting detector when it names none), its kind otherwise.
+fn class(e: &EvidenceRef, detector: &str) -> (EvidenceKind, String) {
+    match e.kind {
+        EvidenceKind::Frame | EvidenceKind::Flow => (
+            EvidenceKind::Frame,
+            e.source.clone().unwrap_or_else(|| detector.to_string()),
+        ),
+        kind => (kind, String::new()),
+    }
+}
+
+fn classes(evidence: &[EvidenceRef], detector: &str) -> BTreeSet<(EvidenceKind, String)> {
+    evidence.iter().map(|e| class(e, detector)).collect()
+}
+
+/// Cuts `evidence` (oldest first) to [`MAX_EVIDENCE`], dropping the oldest
+/// reference whose source is still represented by another, so the
+/// references that earned the grade stay. Only past 16 distinct sources is
+/// a source's last reference dropped.
+fn trim_evidence(evidence: &mut Vec<EvidenceRef>, detector: &str) {
+    while evidence.len() > MAX_EVIDENCE {
+        let keys: Vec<_> = evidence.iter().map(|e| class(e, detector)).collect();
+        let spare = (0..keys.len()).find(|&i| keys.iter().filter(|k| **k == keys[i]).count() > 1);
+        evidence.remove(spare.unwrap_or(0));
+    }
 }
 
 /// `code` plus the subjects as a sorted set, so their order doesn't matter.
@@ -68,6 +105,8 @@ pub struct FindingSet {
     /// The finding the last `record` evicted to make room, so a caller
     /// whose store refused the new finding can put it back.
     evicted: Option<FindingJson>,
+    /// When each finding was last written to the store.
+    stored_at: HashMap<String, u64>,
 }
 
 impl FindingSet {
@@ -78,6 +117,7 @@ impl FindingSet {
             agent_start_ms,
             limiters: HashMap::new(),
             evicted: None,
+            stored_at: HashMap::new(),
         }
     }
 
@@ -106,6 +146,9 @@ impl FindingSet {
         now_ms: u64,
     ) -> Result<Recorded, Rejection> {
         self.evicted = None;
+        let mut draft = draft;
+        // Graded on what is kept.
+        trim_evidence(&mut draft.evidence, draft.detector_id);
         let grade = check_draft(&draft, registry)?;
         let wanted = key(draft.code, &draft.subjects);
         // Stored subjects are already sorted and de-duplicated (new
@@ -116,19 +159,25 @@ impl FindingSet {
                 && f.subjects == wanted.1
         });
         if let Some(f) = existing {
+            let detector = f.detector.id.clone();
+            let before = (
+                f.grade,
+                f.state,
+                f.visibility_gaps.clone(),
+                classes(&f.evidence, &detector),
+            );
             f.last_seen = f.last_seen.max(now_ms);
             f.occurrences += 1;
             let escalated = grade.rank() > f.grade.rank();
             if escalated {
                 f.grade = grade;
             }
+            // A re-sent reference moves to the newest position.
             for e in draft.evidence {
-                if !f.evidence.iter().any(|x| x.kind == e.kind && x.id == e.id) {
-                    f.evidence.push(e);
-                }
+                f.evidence.retain(|x| !(x.kind == e.kind && x.id == e.id));
+                f.evidence.push(e);
             }
-            let excess = f.evidence.len().saturating_sub(MAX_EVIDENCE);
-            f.evidence.drain(..excess);
+            trim_evidence(&mut f.evidence, &detector);
             for g in draft.visibility_gaps {
                 if !f.visibility_gaps.contains(&g) {
                     f.visibility_gaps.push(g);
@@ -147,7 +196,14 @@ impl FindingSet {
                 f.state_changed_at = None;
                 f.state_changed_by = None;
             }
-            return Ok(Recorded::Updated(f.clone()));
+            let material = before
+                != (
+                    f.grade,
+                    f.state,
+                    f.visibility_gaps.clone(),
+                    classes(&f.evidence, &detector),
+                );
+            return Ok(Recorded::Updated(f.clone(), material));
         }
         if self.findings.len() >= MAX_FINDINGS {
             // Full: make room only by evicting the oldest finding of the
@@ -162,14 +218,14 @@ impl FindingSet {
                 .map(|(i, f)| (i, f.grade.rank()));
             match victim {
                 Some((i, rank)) if grade.rank() > rank => {
-                    self.evicted = Some(self.findings.remove(i));
+                    let victim = self.findings.remove(i);
+                    self.stored_at.remove(&victim.id);
+                    self.evicted = Some(victim);
                 }
                 _ => return Ok(Recorded::Dropped(DropReason::MemoryFull)),
             }
         }
-        let mut evidence = draft.evidence;
-        let excess = evidence.len().saturating_sub(MAX_EVIDENCE);
-        evidence.drain(..excess);
+        let evidence = draft.evidence;
         let mut visibility_gaps = draft.visibility_gaps;
         visibility_gaps.sort();
         visibility_gaps.dedup();
@@ -250,8 +306,10 @@ impl FindingSet {
     /// and returns them for one last broadcast.
     pub fn expire_before(&mut self, cutoff_ms: u64) -> Vec<FindingJson> {
         let mut gone = Vec::new();
+        let stored_at = &mut self.stored_at;
         self.findings.retain(|f| {
             if f.last_seen < cutoff_ms {
+                stored_at.remove(&f.id);
                 let mut f = f.clone();
                 f.state = FindingState::Expired;
                 gone.push(f);
@@ -288,6 +346,22 @@ impl FindingSet {
     /// refused).
     pub fn remove(&mut self, id: &str) {
         self.findings.retain(|f| f.id != id);
+        self.stored_at.remove(id);
+    }
+
+    /// Whether a change to `id` should be written to the store now: a
+    /// material change always, otherwise at most every
+    /// [`STORE_REFRESH_MS`]. Records the write when it says yes.
+    pub fn due_for_store(&mut self, id: &str, material: bool, now_ms: u64) -> bool {
+        let due = material
+            || self
+                .stored_at
+                .get(id)
+                .is_none_or(|&at| now_ms.saturating_sub(at) >= STORE_REFRESH_MS);
+        if due {
+            self.stored_at.insert(id.to_string(), now_ms);
+        }
+        due
     }
 
     /// Puts back the finding the last `record` evicted, if any.
@@ -387,7 +461,7 @@ mod tests {
         let mut again = draft(vec![device("10.0.0.1")], "pkt-2");
         again.visibility_gaps = vec![VisibilityGap::CaptureDrops];
         match set.record(again, REG, NOW + DEDUP_WINDOW_MS).unwrap() {
-            Recorded::Updated(f) => {
+            Recorded::Updated(f, _) => {
                 assert_eq!(f.id, id);
                 assert_eq!(f.occurrences, 2);
                 assert_eq!(f.first_seen, NOW);
@@ -448,7 +522,7 @@ mod tests {
                 NOW + 1
             )
             .unwrap(),
-            Recorded::Updated(_)
+            Recorded::Updated(..)
         ));
     }
 
@@ -459,7 +533,7 @@ mod tests {
         let b = new_id(set.record(draft(vec![device("10.0.0.2")], "p"), REG, NOW));
         set.set_state(&a, FindingState::Resolved, by(), NOW + 1);
         set.set_state(&b, FindingState::Acknowledged, by(), NOW + 1);
-        let Recorded::Updated(fa) = set
+        let Recorded::Updated(fa, _) = set
             .record(draft(vec![device("10.0.0.1")], "q"), REG, NOW + 2)
             .unwrap()
         else {
@@ -467,7 +541,7 @@ mod tests {
         };
         assert_eq!(fa.state, FindingState::Open);
         assert_eq!(fa.state_changed_by, None);
-        let Recorded::Updated(fb) = set
+        let Recorded::Updated(fb, _) = set
             .record(draft(vec![device("10.0.0.2")], "q"), REG, NOW + 2)
             .unwrap()
         else {
@@ -541,7 +615,7 @@ mod tests {
                 NOW + 1
             )
             .unwrap(),
-            Recorded::Updated(_)
+            Recorded::Updated(..)
         ));
     }
 
@@ -603,7 +677,7 @@ mod tests {
             restarted
                 .record(draft(vec![device("10.0.0.1")], "q"), REG, NOW + 1)
                 .unwrap(),
-            Recorded::Updated(_)
+            Recorded::Updated(..)
         ));
     }
 
@@ -655,7 +729,7 @@ mod tests {
         let id = new_id(set.record(draft(vec![device("10.0.0.1")], "p"), REG, NOW));
         set.set_state(&id, FindingState::Acknowledged, by(), NOW + 1);
         // Same grade: stays acknowledged.
-        let Recorded::Updated(f) = set
+        let Recorded::Updated(f, _) = set
             .record(draft(vec![device("10.0.0.1")], "q"), REG, NOW + 2)
             .unwrap()
         else {
@@ -663,7 +737,7 @@ mod tests {
         };
         assert_eq!(f.state, FindingState::Acknowledged);
         // Higher grade: reopened.
-        let Recorded::Updated(f) = set
+        let Recorded::Updated(f, _) = set
             .record(exploitation(device("10.0.0.1")), REG, NOW + 3)
             .unwrap()
         else {
@@ -672,5 +746,87 @@ mod tests {
         assert_eq!(f.grade, Grade::SuspectedExploitation);
         assert_eq!(f.state, FindingState::Open);
         assert_eq!(f.state_changed_by, None);
+    }
+
+    fn ev(kind: EvidenceKind, id: &str, source: Option<&str>) -> EvidenceRef {
+        EvidenceRef {
+            kind,
+            id: id.into(),
+            source: source.map(str::to_string),
+            expired: false,
+        }
+    }
+
+    #[test]
+    fn repeats_never_trim_the_evidence_that_earned_the_grade() {
+        let mut set = FindingSet::new(START);
+        let mut first = draft(vec![device("10.0.0.1")], "f0");
+        first.grade = Grade::PotentialVulnerability;
+        first
+            .evidence
+            .push(ev(EvidenceKind::Advisory, "adv-1", None));
+        set.record(first, REG, NOW).unwrap();
+        for n in 1..30u64 {
+            let mut again = draft(vec![device("10.0.0.1")], &format!("f{n}"));
+            again.grade = Grade::PotentialVulnerability;
+            again
+                .evidence
+                .push(ev(EvidenceKind::Advisory, "adv-1", None));
+            set.record(again, REG, NOW + n).unwrap();
+        }
+        let f = &set.list(None, None, None)[0];
+        assert_eq!(f.grade, Grade::PotentialVulnerability);
+        assert_eq!(f.evidence.len(), MAX_EVIDENCE);
+        assert!(f.evidence.iter().any(|e| e.kind == EvidenceKind::Advisory));
+        assert_eq!(
+            f.evidence.last().unwrap().id,
+            "adv-1",
+            "a re-sent reference moves to newest"
+        );
+    }
+
+    #[test]
+    fn trimming_keeps_one_reference_per_independent_source() {
+        let mut set = FindingSet::new(START);
+        let mut d = draft(vec![device("10.0.0.1")], "a-0");
+        d.grade = Grade::SuspectedExploitation;
+        // The other detector's frame is the oldest; twenty of our own follow.
+        d.evidence = vec![ev(EvidenceKind::Frame, "b-0", Some("det-b"))];
+        for n in 0..20 {
+            d.evidence
+                .push(ev(EvidenceKind::Frame, &format!("a-{n}"), None));
+        }
+        let Recorded::New(f) = set.record(d, REG, NOW).unwrap() else {
+            panic!()
+        };
+        assert_eq!(f.grade, Grade::SuspectedExploitation);
+        assert_eq!(f.evidence.len(), MAX_EVIDENCE);
+        assert!(f
+            .evidence
+            .iter()
+            .any(|e| e.source.as_deref() == Some("det-b")));
+        assert_eq!(f.evidence.last().unwrap().id, "a-19", "newest kept");
+    }
+
+    #[test]
+    fn an_update_says_whether_it_changed_anything_that_matters() {
+        let mut set = FindingSet::new(START);
+        set.record(draft(vec![device("10.0.0.1")], "p0"), REG, NOW)
+            .unwrap();
+        // Another frame from the same detector: not material.
+        let Recorded::Updated(_, material) = set
+            .record(draft(vec![device("10.0.0.1")], "p1"), REG, NOW + 1)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(!material);
+        // A new visibility gap is.
+        let mut gap = draft(vec![device("10.0.0.1")], "p2");
+        gap.visibility_gaps = vec![VisibilityGap::CaptureDrops];
+        let Recorded::Updated(_, material) = set.record(gap, REG, NOW + 2).unwrap() else {
+            panic!()
+        };
+        assert!(material);
     }
 }

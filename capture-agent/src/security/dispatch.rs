@@ -62,6 +62,9 @@ pub struct SecurityFindings {
     /// store, memory cap). Each connection reports its increase.
     dropped: AtomicU64,
     registry: &'static [&'static str],
+    /// Set while store writes of updates fail, so the failure is logged
+    /// once rather than on every repeat.
+    update_failing: std::sync::atomic::AtomicBool,
     /// Makes every new finding's store write fail (tests only).
     #[cfg(test)]
     fail_new: std::sync::atomic::AtomicBool,
@@ -94,6 +97,7 @@ impl SecurityFindings {
             events,
             dropped: AtomicU64::new(0),
             registry: CODES,
+            update_failing: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             fail_new: std::sync::atomic::AtomicBool::new(false),
         }
@@ -177,13 +181,14 @@ impl SecurityFindings {
                         }
                         return Ok(());
                     }
+                    set.due_for_store(&f.id, true, now_ms);
                 }
                 f
             }
-            Recorded::Updated(f) => {
+            Recorded::Updated(f, material) => {
                 if let Ok(store) = &self.store {
-                    if let Err(e) = store.write_update(&f, now_ms) {
-                        eprintln!("capture-agent: security finding update not stored: {e}");
+                    if set.due_for_store(&f.id, material, now_ms) {
+                        self.write_update(store, &f, now_ms);
                     }
                 }
                 f
@@ -274,13 +279,25 @@ impl SecurityFindings {
             StateChange::Unchanged(finding) => Some(AgentEvent::SecurityFindingDetail { finding }),
             StateChange::Changed(finding) => {
                 if let Ok(store) = &self.store {
-                    if let Err(e) = store.write_update(&finding, now_ms) {
-                        eprintln!("capture-agent: security finding change not stored: {e}");
-                    }
+                    set.due_for_store(&finding.id, true, now_ms);
+                    self.write_update(store, &finding, now_ms);
                 }
                 drop(set);
                 self.broadcast(&finding);
                 None
+            }
+        }
+    }
+
+    /// Writes a repeat or a change. A failure is logged once until a write
+    /// succeeds again; the finding stays as it is in memory.
+    fn write_update(&self, store: &FindingStore, finding: &FindingJson, now_ms: u64) {
+        match store.write_update(finding, now_ms) {
+            Ok(()) => self.update_failing.store(false, Ordering::SeqCst),
+            Err(e) => {
+                if !self.update_failing.swap(true, Ordering::SeqCst) {
+                    eprintln!("capture-agent: security finding updates not stored: {e}");
+                }
             }
         }
     }
@@ -726,5 +743,26 @@ mod tests {
             .list(None, Some(100), None)
             .iter()
             .all(|f| f.grade == Grade::ObservedWeakness));
+    }
+
+    #[test]
+    fn repeats_are_stored_at_most_every_ten_minutes_unless_something_changed() {
+        let hh = h("coalesce");
+        for n in 0..100 {
+            hh.record("10.0.0.1", NOW + n * 100);
+        }
+        assert_eq!(hh.dir.lines().len(), 1, "only the new finding");
+        hh.record("10.0.0.1", NOW + 600_000);
+        assert_eq!(hh.dir.lines().len(), 2, "refreshed after ten minutes");
+        let mut gap = draft("10.0.0.1");
+        gap.visibility_gaps = vec![crate::security::model::VisibilityGap::CaptureDrops];
+        hh.sec.record(gap, NOW + 600_001).unwrap();
+        assert_eq!(
+            hh.dir.lines().len(),
+            3,
+            "a material change is written at once"
+        );
+        let last = hh.dir.lines().last().unwrap().clone();
+        assert_eq!(last["finding"]["occurrences"], 102);
     }
 }

@@ -57,12 +57,33 @@ impl FindingStore {
     /// (`security.full`), so updates and lifecycle changes to findings
     /// already held keep room.
     pub fn write_new(&self, finding: &FindingJson, now_ms: u64) -> Result<(), Rejection> {
-        self.0.append_soft(&line(finding, now_ms), now_ms)
+        let line = line(finding, now_ms);
+        self.when_full_compact(|| self.0.append_soft(&line, now_ms))
     }
 
     /// A repeat or a state change: may use the whole cap.
     pub fn write_update(&self, finding: &FindingJson, now_ms: u64) -> Result<(), Rejection> {
-        self.0.append(&line(finding, now_ms), now_ms)
+        let line = line(finding, now_ms);
+        self.when_full_compact(|| self.0.append(&line, now_ms))
+    }
+
+    /// Runs `write`; if the store is full, drops superseded lines (all but
+    /// the current one per finding) and tries once more, so repeats of one
+    /// finding never crowd out new ones.
+    fn when_full_compact(
+        &self,
+        write: impl Fn() -> Result<(), Rejection>,
+    ) -> Result<(), Rejection> {
+        match write() {
+            Err(e) if e.rule == "security.full" => {
+                if self.0.compact(line_key)? {
+                    write()
+                } else {
+                    Err(e)
+                }
+            }
+            other => other,
+        }
     }
 
     /// The current line for each id (greatest `at`), at most `max` of the
@@ -96,10 +117,17 @@ impl FindingStore {
         out
     }
 
-    /// The hourly prune.
+    /// The hourly prune: lines past retention, then superseded lines.
     pub fn prune_now(&self, now_ms: u64) -> Result<(), Rejection> {
-        self.0.prune_now(now_ms, RETENTION_DAYS)
+        self.0.prune_now(now_ms, RETENTION_DAYS)?;
+        self.0.compact(line_key).map(|_| ())
     }
+}
+
+/// A line's finding id and `at`, for compaction.
+fn line_key(bytes: &[u8]) -> Option<(String, u64)> {
+    let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    Some((v["finding"]["id"].as_str()?.to_string(), v["at"].as_u64()?))
 }
 
 fn line(finding: &FindingJson, now_ms: u64) -> StoreLine {
@@ -215,15 +243,19 @@ mod tests {
     #[test]
     fn new_findings_stop_at_three_quarters_updates_use_the_cap() {
         let dir = Dir::new("soft");
-        let f = finding("sf-1-0", NOW, FindingState::Open);
-        let len = line_len(&f);
+        // Distinct findings, so compaction has nothing to drop.
+        let f = |n: u32| finding(&format!("sf-1-{n}"), NOW, FindingState::Open);
+        let len = line_len(&f(0));
         let store = FindingStore::open_with_cap(&dir.store_dir(), NOW, len * 3).unwrap();
-        store.write_new(&f, NOW).unwrap();
-        store.write_new(&f, NOW).unwrap();
-        assert_eq!(store.write_new(&f, NOW).unwrap_err().rule, "security.full");
-        store.write_update(&f, NOW).unwrap();
+        store.write_new(&f(0), NOW).unwrap();
+        store.write_new(&f(1), NOW).unwrap();
         assert_eq!(
-            store.write_update(&f, NOW).unwrap_err().rule,
+            store.write_new(&f(2), NOW).unwrap_err().rule,
+            "security.full"
+        );
+        store.write_update(&f(2), NOW).unwrap();
+        assert_eq!(
+            store.write_update(&f(3), NOW).unwrap_err().rule,
             "security.full"
         );
     }
@@ -299,5 +331,26 @@ mod tests {
         let text = fs::read_to_string(dir.store_dir().join(FINDINGS_FILE)).unwrap();
         let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
         assert_eq!(last["at"], NOW + 1);
+    }
+
+    #[test]
+    fn a_full_store_compacts_repeats_before_refusing_a_new_finding() {
+        let dir = Dir::new("compact-on-full");
+        let f = finding("sf-1-0", NOW, FindingState::Open);
+        let len = line_len(&f);
+        // Room for a little over five lines; three quarters holds four.
+        let store = FindingStore::open_with_cap(&dir.store_dir(), NOW, len * 5 + len / 2).unwrap();
+        store.write_new(&f, NOW).unwrap();
+        for n in 1..5 {
+            store.write_update(&f, NOW + n).unwrap();
+        }
+        // Five lines for one finding: a new one doesn't fit until the
+        // superseded lines go.
+        store
+            .write_new(&finding("sf-1-1", NOW, FindingState::Open), NOW + 9)
+            .unwrap();
+        let text = fs::read_to_string(dir.store_dir().join(FINDINGS_FILE)).unwrap();
+        assert_eq!(text.lines().count(), 2, "one current line each");
+        assert_eq!(store.load(10).len(), 2);
     }
 }
