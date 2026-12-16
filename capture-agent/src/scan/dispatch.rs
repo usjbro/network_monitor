@@ -63,6 +63,8 @@ fn request_name(message: &ControlMessage) -> Option<&'static str> {
         ControlMessage::StartScan(_) => Some("start_scan"),
         ControlMessage::CancelScan { .. } => Some("cancel_scan"),
         ControlMessage::ReloadScanPolicy => Some("reload_scan_policy"),
+        ControlMessage::ListScanJobs { .. } => Some("list_scan_jobs"),
+        ControlMessage::GetScanJob { .. } => Some("get_scan_job"),
         _ => None,
     }
 }
@@ -437,6 +439,8 @@ impl Scanner {
             ticket: job.ticket().map(str::to_string),
             client_ref,
             failure: None,
+            queued_at_ms: now_ms,
+            ended_at_ms: None,
         };
         // Registered before anyone hears of it, so a cancel that follows the
         // broadcast at once finds the job.
@@ -477,6 +481,7 @@ impl Scanner {
             let reserve = std::mem::take(&mut job.reserve);
             job.json.state = state;
             job.json.failure = failure.clone();
+            job.json.ended_at_ms = Some(now_ms);
             let record = AuditRecord {
                 at: now_ms,
                 record: RecordKind::JobEnd,
@@ -593,6 +598,8 @@ impl Scanner {
             ticket: None,
             client_ref: None,
             failure: None,
+            queued_at_ms: self.agent_start_ms,
+            ended_at_ms: None,
         };
         self.lock_jobs().insert(Job {
             json: json.clone(),

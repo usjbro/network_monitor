@@ -1,0 +1,1 @@
+{"type":"scan_error","request":"start_scan","reason":"store_full","rule":"store.full","detail":"the store log has reached its 67108864-byte limit","clientRef":"ui-1"}

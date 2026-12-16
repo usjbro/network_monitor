@@ -4945,9 +4945,11 @@ where
                             Some(
                                 message @ (wire::ControlMessage::StartScan(_)
                                 | wire::ControlMessage::CancelScan { .. }
-                                | wire::ControlMessage::ReloadScanPolicy),
+                                | wire::ControlMessage::ReloadScanPolicy
+                                | wire::ControlMessage::ListScanJobs { .. }
+                                | wire::ControlMessage::GetScanJob { .. }),
                             ) => {
-                                // KAN-402: queued for this connection's scan
+                                // KAN-402/403: queued for this connection's scan
                                 // worker; refused at once when ACTIVE_SCAN is
                                 // off or the queue is full.
                                 let refusal = match &scan_queue {

@@ -187,8 +187,6 @@ mod tests {
     }
 
     pub(crate) fn job(id: &str, queued_at_ms: u64) -> ScanJobJson {
-        // Task 3 adds the timestamps; until then the id tells jobs apart.
-        let _ = queued_at_ms;
         ScanJobJson {
             id: id.into(),
             method: "tcp_connect".into(),
@@ -201,6 +199,8 @@ mod tests {
             ticket: None,
             client_ref: None,
             failure: None,
+            queued_at_ms,
+            ended_at_ms: Some(queued_at_ms + 1),
         }
     }
 
