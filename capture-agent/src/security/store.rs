@@ -19,16 +19,13 @@ pub const FINDINGS_FILE: &str = "findings.jsonl";
 pub const MAX_FINDINGS_BYTES: u64 = 16 * 1024 * 1024;
 pub const RETENTION_DAYS: u32 = 3;
 
-/// One store line. `at` is what retention goes by: the later of the
-/// finding's `lastSeen` and its last state change.
+/// One store line. `at` is when the line was written: what retention goes
+/// by, and which line for an id is current (the greatest `at`; ties go to
+/// the later line), never the file order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreLine {
     pub at: u64,
     pub finding: FindingJson,
-}
-
-fn at(f: &FindingJson) -> u64 {
-    f.last_seen.max(f.state_changed_at.unwrap_or(0))
 }
 
 /// `$HOME/.network-monitor/security`. Creates nothing.
@@ -59,24 +56,27 @@ impl FindingStore {
     /// A new finding: refused past three quarters of the cap
     /// (`security.full`), so updates and lifecycle changes to findings
     /// already held keep room.
-    pub fn write_new(&self, finding: &FindingJson) -> Result<(), Rejection> {
-        self.0.append_soft(&line(finding), at(finding))
+    pub fn write_new(&self, finding: &FindingJson, now_ms: u64) -> Result<(), Rejection> {
+        self.0.append_soft(&line(finding, now_ms), now_ms)
     }
 
     /// A repeat or a state change: may use the whole cap.
-    pub fn write_update(&self, finding: &FindingJson) -> Result<(), Rejection> {
-        self.0.append(&line(finding), at(finding))
+    pub fn write_update(&self, finding: &FindingJson, now_ms: u64) -> Result<(), Rejection> {
+        self.0.append(&line(finding, now_ms), now_ms)
     }
 
-    /// The latest line for each id, at most `max` of the most recently
-    /// seen. Lines that don't parse are skipped and counted in one log line.
+    /// The current line for each id (greatest `at`), at most `max` of the
+    /// most recently seen. Lines that don't parse are skipped and counted in one log line.
     pub fn load(&self, max: usize) -> Vec<FindingJson> {
-        let mut latest: HashMap<String, FindingJson> = HashMap::new();
+        let mut latest: HashMap<String, (u64, FindingJson)> = HashMap::new();
         let mut skipped = 0usize;
         let read = self.0.read_lines(|bytes| {
             match serde_json::from_slice::<StoreLine>(bytes) {
                 Ok(l) => {
-                    latest.insert(l.finding.id.clone(), l.finding);
+                    let newer = latest.get(&l.finding.id).is_none_or(|(at, _)| l.at >= *at);
+                    if newer {
+                        latest.insert(l.finding.id.clone(), (l.at, l.finding));
+                    }
                 }
                 Err(_) => skipped += 1,
             }
@@ -90,7 +90,7 @@ impl FindingStore {
                 "capture-agent: security findings store: skipped {skipped} unreadable line(s)"
             );
         }
-        let mut out: Vec<FindingJson> = latest.into_values().collect();
+        let mut out: Vec<FindingJson> = latest.into_values().map(|(_, f)| f).collect();
         out.sort_by_key(|f| std::cmp::Reverse(f.last_seen));
         out.truncate(max);
         out
@@ -102,9 +102,9 @@ impl FindingStore {
     }
 }
 
-fn line(finding: &FindingJson) -> StoreLine {
+fn line(finding: &FindingJson, now_ms: u64) -> StoreLine {
     StoreLine {
-        at: at(finding),
+        at: now_ms,
         finding: finding.clone(),
     }
 }
@@ -171,7 +171,7 @@ mod tests {
 
     fn line_len(f: &FindingJson) -> u64 {
         serde_json::to_vec(&StoreLine {
-            at: f.last_seen,
+            at: NOW,
             finding: f.clone(),
         })
         .unwrap()
@@ -185,13 +185,13 @@ mod tests {
         {
             let store = FindingStore::open(&dir.store_dir(), NOW).unwrap();
             store
-                .write_new(&finding("sf-1-0", NOW, FindingState::Open))
+                .write_new(&finding("sf-1-0", NOW, FindingState::Open), NOW)
                 .unwrap();
             store
-                .write_new(&finding("sf-1-1", NOW + 1, FindingState::Open))
+                .write_new(&finding("sf-1-1", NOW + 1, FindingState::Open), NOW + 1)
                 .unwrap();
             store
-                .write_update(&finding("sf-1-0", NOW + 2, FindingState::Resolved))
+                .write_update(&finding("sf-1-0", NOW + 2, FindingState::Resolved), NOW + 2)
                 .unwrap();
         }
         let store = FindingStore::open(&dir.store_dir(), NOW).unwrap();
@@ -218,11 +218,14 @@ mod tests {
         let f = finding("sf-1-0", NOW, FindingState::Open);
         let len = line_len(&f);
         let store = FindingStore::open_with_cap(&dir.store_dir(), NOW, len * 3).unwrap();
-        store.write_new(&f).unwrap();
-        store.write_new(&f).unwrap();
-        assert_eq!(store.write_new(&f).unwrap_err().rule, "security.full");
-        store.write_update(&f).unwrap();
-        assert_eq!(store.write_update(&f).unwrap_err().rule, "security.full");
+        store.write_new(&f, NOW).unwrap();
+        store.write_new(&f, NOW).unwrap();
+        assert_eq!(store.write_new(&f, NOW).unwrap_err().rule, "security.full");
+        store.write_update(&f, NOW).unwrap();
+        assert_eq!(
+            store.write_update(&f, NOW).unwrap_err().rule,
+            "security.full"
+        );
     }
 
     #[test]
@@ -230,10 +233,16 @@ mod tests {
         let dir = Dir::new("prune");
         let store = FindingStore::open(&dir.store_dir(), NOW).unwrap();
         store
-            .write_new(&finding("sf-1-0", NOW - 4 * DAY_MS, FindingState::Open))
+            .write_new(
+                &finding("sf-1-0", NOW - 4 * DAY_MS, FindingState::Open),
+                NOW - 4 * DAY_MS,
+            )
             .unwrap();
         store
-            .write_new(&finding("sf-1-1", NOW - 2 * DAY_MS, FindingState::Open))
+            .write_new(
+                &finding("sf-1-1", NOW - 2 * DAY_MS, FindingState::Open),
+                NOW - 2 * DAY_MS,
+            )
             .unwrap();
         store.prune_now(NOW).unwrap();
         let ids: Vec<String> = store.load(10).into_iter().map(|f| f.id).collect();
@@ -263,7 +272,7 @@ mod tests {
         {
             let store = FindingStore::open(&dir.store_dir(), NOW).unwrap();
             store
-                .write_new(&finding("sf-1-0", NOW, FindingState::Open))
+                .write_new(&finding("sf-1-0", NOW, FindingState::Open), NOW)
                 .unwrap();
         }
         let path = dir.store_dir().join(FINDINGS_FILE);
@@ -273,5 +282,22 @@ mod tests {
         let store = FindingStore::open(&dir.store_dir(), NOW).unwrap();
         let ids: Vec<String> = store.load(10).into_iter().map(|f| f.id).collect();
         assert_eq!(ids, vec!["sf-1-0"]);
+    }
+
+    #[test]
+    fn the_line_written_last_wins_whatever_its_finding_times() {
+        let dir = Dir::new("written-at");
+        let store = FindingStore::open(&dir.store_dir(), NOW).unwrap();
+        let mut acked = finding("sf-1-0", NOW - 2 * DAY_MS, FindingState::Acknowledged);
+        acked.state_changed_at = Some(NOW);
+        store.write_update(&acked, NOW).unwrap();
+        // A later write whose finding times are older still wins.
+        let resolved = finding("sf-1-0", NOW - 2 * DAY_MS, FindingState::Resolved);
+        store.write_update(&resolved, NOW + 1).unwrap();
+        assert_eq!(store.load(10)[0].state, FindingState::Resolved);
+        // Lines are dated by when they were written.
+        let text = fs::read_to_string(dir.store_dir().join(FINDINGS_FILE)).unwrap();
+        let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(last["at"], NOW + 1);
     }
 }
