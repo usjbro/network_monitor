@@ -71,6 +71,8 @@ A tick is complete only when its `tick_end` arrives. A client should discard a t
 {"type": "delivery_status", "stateTicksSkipped": 3, "streamEventsDropped": 1840, "sinceMs": 1790400000000}
 ```
 
+With the agent's `SECURITY_FINDINGS=1` it also carries `securityFindingsDropped` (KAN-414): security findings this connection missed since `sinceMs`, from the per-detector rate limit, a full store or the memory cap. The relay carries it into each tab's status the same way, once the agent has sent it.
+
 This client's own losses, written only to it. Counts are cumulative since `sinceMs`, the wall-clock start of its connection (ms since the Unix epoch). Sent at most once a second, and only when a count changed. `streamEventsDropped` for this client is also added to the all-clients `relayLaggedEvents` in `capture_stats`.
 
 The agent's client is the relay, so the relay never forwards the agent's `delivery_status` as is. Each browser tab gets its own, with the same fields: the tab's own skips and drops in the relay, plus the agent's increase since the tab opened (the relay keeps the agent's latest one as the starting point for a new tab). When the relay reconnects to the agent, whose counts restart at 0, the tab carries the old connection's increase forward, so its counts never go down. `sinceMs` is when the tab opened. The relay sends one when either count has changed and the tab has room, at most once a second. The starting point is only as fresh as the agent's last `delivery_status`, which it sends at most once a second, so a new tab can count agent losses from up to a second before it opened.
@@ -985,6 +987,53 @@ Spec: `docs/superpowers/specs/2026-12-13-active-scanning-design.md`; policy: `do
 {"type":"scan_backoff","jobId":"sj-1765700000000-0","action":"halved","reason":"capture drops rose during the job","at":1765700001000}
 ```
 
+### Security findings (KAN-414, `SECURITY_FINDINGS=1`)
+
+Spec: `docs/superpowers/specs/2026-12-14-security-findings-design.md`. Sent only when the agent starts with `SECURITY_FINDINGS=1` **and** `RELAY_CALLER_AUTH=1`: findings are as sensitive as the controls that manage them. With the flag off, nothing here is sent and `delivery_status` has no new field. Expert Info `finding` events are separate and unchanged. Every example is a fixture in `capture-agent/tests/fixtures/security-wire/`, read by the Rust (`wire.rs` `security_wire_tests`) and TypeScript (`lib/__tests__/security-mapping.test.ts`) tests.
+
+**No detector produces findings yet.** Security spec 2 adds the first; until then the code registry is empty and nothing sends `security_finding`. The controls and the store work.
+
+**`security_finding`**: a new or changed finding, to every client.
+
+```json
+{"type":"security_finding","finding":{"id":"sf-1765700000000-0","schemaVersion":1,"grade":"observed_weakness","code":"tls-deprecated-version","detector":{"id":"tls-version","version":"1"},"subjects":[{"kind":"device","ip":"192.168.1.20","mac":"aa:bb:cc:dd:ee:ff"},{"kind":"service","ip":"192.168.1.20","port":443,"transport":"tcp"}],"evidence":[{"kind":"frame","id":"pkt-1765700000000-7","source":"tls-version"},{"kind":"flow","id":"192.168.1.20:443-192.168.1.5:51000-tcp","expired":true}],"confidence":{"level":"high","reason":"ServerHello negotiated TLS 1.0"},"visibilityGaps":["capture_drops"],"summary":"TLS 1.0 negotiated by 192.168.1.20:443","firstSeen":1765700000000,"lastSeen":1765700030000,"occurrences":3,"state":"open"}}
+```
+
+- `id` is `sf-<agentStartMs>-<n>`, never reused across a restart. `firstSeen`, `lastSeen` and `stateChangedAt` are epoch ms.
+- `grade` is one of the six grades below. `code` comes from a closed, additive-only registry (`capture-agent/src/security/model.rs` `CODES`); each detector spec registers its codes in this section. **Registered codes: none yet.** The fixtures' `tls-deprecated-version` is a sample only.
+- `subjects` (1–8): `{kind:"device", ip?, mac?}`, `{kind:"flow", id}`, `{kind:"service", ip, port, transport}` or `{kind:"external", address?, name?}`.
+- `evidence` (at most the newest 16): `{kind, id, source?, expired?}`, with `kind` one of `frame`, `flow`, `scan_result`, `log`, `advisory` or `indicator`. `source` is the detector that produced a frame or flow reference. `expired: true` marks data that has aged out; the reference is never removed.
+- `confidence` is `{level: "low"|"medium"|"high", reason}`; a reason is always present. `visibilityGaps` draws from `encrypted_payload`, `capture_drops`, `partial_scan`, `no_baseline`, `single_source` and `log_source_missing`.
+- `summary` is at most 240 bytes. `state` is `open`, `acknowledged`, `resolved` or `expired`. `stateChangedBy` (`{via, subject?}`, as the relay authenticated the caller) and `stateChangedAt` are present once an operator acknowledged or resolved it.
+
+**Grades and their minimum evidence** (enforced by the agent; a detector's draft is stepped down its ladder until its evidence meets the grade). The ladders are `evidence_of_compromise` → `suspected_exploitation` → `suspicious_activity` → `unknown`, and `potential_vulnerability` → `observed_weakness` → `unknown`. *Independent sources* are the distinct detectors among frame and flow references plus one per distinct `scan_result`, `log` or `indicator` reference; `advisory` doesn't count.
+
+| Grade | Minimum evidence |
+|---|---|
+| `evidence_of_compromise` | at least 2 independent sources, at least one of them a `scan_result`, `log` or `indicator` |
+| `suspected_exploitation` | at least 2 independent sources |
+| `suspicious_activity` | a reference other than `advisory`, plus the rule or baseline it departs from (in `confidence.reason`) |
+| `potential_vulnerability` | an `advisory` plus another reference showing the version; never "confirmed" |
+| `observed_weakness` | a `frame`, `flow` or `scan_result` reference that is more than a version string |
+| `unknown` | always |
+
+No grade comes from a version string alone. The words "malicious", "compromise", "attack" and "exploit" appear in a summary only for the top two grades.
+
+**De-duplication and rate limit.** The same `code` and subjects (in any order) within 10 minutes of the finding's `lastSeen` update it: `lastSeen` and `occurrences` rise, the higher grade is kept and evidence is merged. A repeat reopens a `resolved` finding, and one that raises the grade reopens an `acknowledged` finding. Each detector may broadcast 20 findings per second; past that a finding is still held and stored, and the broadcast is counted in `securityFindingsDropped`.
+
+**Bounds and storage.** The agent holds at most 4,096 findings; when full, a new finding is dropped unless it outranks the oldest lowest-grade finding, which it then replaces in memory (the store keeps it). Findings are stored in `~/.network-monitor/security/findings.jsonl` (16 MiB, 3-day retention; `docs/security.md`). At three quarters of the store's cap new findings are dropped and counted; updates and lifecycle changes keep the whole cap. Findings not seen for 3 days are broadcast once as `expired` at the hourly prune and dropped.
+
+**Replies** (to the requester only):
+
+```json
+{"type":"security_finding_list","findings":[{...finding...}]}
+{"type":"security_finding_detail","finding":{...finding...}}
+{"type":"security_error","request":"ack_security_finding","reason":"not_found","detail":"no security finding sf-1765700000000-9"}
+```
+
+- `security_finding_list` answers `list_security_findings`; `security_finding_detail` answers `get_security_finding`, and an ack or resolve that changed nothing (with the finding as it is).
+- `security_error` `reason`: `findings_disabled` (no `SECURITY_FINDINGS=1`), `caller_auth_required` (the agent has no `RELAY_CALLER_AUTH=1`), `not_found`, `invalid` (a missing or malformed `requestedBy`), `rate_limited` (more than 8 security controls in one second on this connection) or `store_unavailable` (reserved).
+
 ## Relay → browser (SSE, not the raw agent protocol)
 
 `app/api/stream/route.ts` re-wraps agent events as Server-Sent Events (`data: <json>\n\n`) and adds one synthetic event type the agent itself never sends:
@@ -1144,6 +1193,25 @@ Without `ACTIVE_SCAN=1` each gets `scan_error` `scan_disabled`. The agent also r
 - **`list_scan_jobs`** (KAN-403): replies `scan_job_list`. `since` (epoch ms) and `limit` are optional; `limit` is clamped to 100.
 - **`get_scan_job`** (KAN-403): replies `scan_job_detail`, or `not_found`. It reads the store file, so it shares the 8-per-second budget with reloads and lists.
 - Scan controls run off the connection's own loop, on two lanes per connection: starts, and everything else. A slow hostname lookup holds up only later starts, never a `cancel_scan`, a reload or any non-scan control.
+
+### Security finding controls (KAN-414, `SECURITY_FINDINGS=1`)
+
+```json
+{"type":"ack_security_finding","id":"sf-1765700000000-0","requestedBy":{"via":"session"}}
+{"type":"resolve_security_finding","id":"sf-1765700000000-1","requestedBy":{"via":"proxy","subject":"CN=ops"}}
+{"type":"list_security_findings","since":1765700000000,"limit":50,"state":"open"}
+{"type":"get_security_finding","id":"sf-1765700000000-0"}
+```
+
+Without `SECURITY_FINDINGS=1` each gets `security_error` `findings_disabled`; without the agent's own `RELAY_CALLER_AUTH=1`, `caller_auth_required`. All four share 8 per second per connection.
+
+- **`ack_security_finding`**: an `open` finding becomes `acknowledged`, broadcast as `security_finding` with `stateChangedBy`. `requestedBy` is required and comes from the relay, as for `start_scan`.
+- **`resolve_security_finding`**: an `open` or `acknowledged` finding becomes `resolved`. The record is kept.
+- An ack or resolve that changes nothing replies `security_finding_detail` to the asker only.
+- **`list_security_findings`**: findings seen at or after `since`, newest `lastSeen` first, at most `limit` (default and maximum 100), optionally in one `state`.
+- **`get_security_finding`**: one finding, or `not_found`.
+
+The relay answers `403` to every security control unless it runs with `RELAY_CALLER_AUTH=1`, accepts ids matching `sf-<digits>-<digits>`, `since` and `limit` as for `list_measurements` and `state` from the closed set, attaches `requestedBy` (the caller it authenticated) to ack and resolve, and forwards a rebuilt message.
 
 The relay (`app/api/control/route.ts`) answers `403` to every scan control unless it runs with `RELAY_CALLER_AUTH=1`, bounds the fields (names 1–64 bytes, at most 256 targets of at most 255 bytes, a ticket of at most 128 printable ASCII bytes; `since` a non-negative integer and `limit` an unsigned 32-bit count, as for `list_measurements`), replaces any `requestedBy` in a `start_scan` body with the caller it authenticated, and forwards a rebuilt message. `list_scan_jobs` and `get_scan_job` carry no `requestedBy`.
 

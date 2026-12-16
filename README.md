@@ -6,6 +6,14 @@ Traffic is captured by a small Rust agent (`capture-agent/`) using `pcap`, strea
 
 Built with Next.js 16 (App Router), React 19, and Tailwind v4 on the frontend, and Rust (tokio + pcap) for the capture agent. Originally scaffolded via [Google AI Studio](https://ai.studio/apps/9315112a-9298-4e9c-82e9-59ed03d07fcc) as a client-side simulation, then converted to a real live-capture pipeline, and since extended with capture files and offline analysis (pcapng writing, pcap/pcapng replay, ring-buffer rotation), a display-filter language over decoded fields, stream reassembly, request/response timing for DNS and HTTP, and three opt-in sub-projects: ownership enrichment (WHOIS/RDAP), network path visualization (traceroute + geoIP), and TLS visibility (JA3 fingerprinting + per-process decrypted-content inspection).
 
+## What it is, and what it never does
+
+Network Monitor continuously monitors networks — a home LAN, a datacenter or a corporate network — actively and passively. It finds devices and services and surfaces operational and security problems, each backed by evidence, a stated confidence and its visibility limits.
+
+**Active** means device discovery and port/service checks within an operator-approved policy (active scanning), plus connectivity and performance measurements.
+
+**Network Monitor never** exploits a weakness, attempts credentials, sends vulnerability probes, manipulates application input, or blocks traffic or devices on its own.
+
 ## Features
 
 - **Dashboard** — per-layer throughput and active-connection counts, sourced from the capture agent's flow table
