@@ -5,6 +5,7 @@
 //! Replies (`scan_error`) go only to the connection that asked; `scan_job`
 //! and `scan_policy_status` go to every client through `events`.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -179,6 +180,9 @@ pub struct Scanner {
     policy: PolicyState,
     audit: Result<AuditLog, Rejection>,
     store: Result<ScanStore, Rejection>,
+    /// The retention of the last policy that loaded, for prunes while no
+    /// policy is loaded: a broken reload must not lengthen it.
+    retention_days: AtomicU32,
     agent_start_ms: u64,
     jobs: Mutex<JobRegistry>,
     events: broadcast::Sender<String>,
@@ -212,10 +216,15 @@ impl Scanner {
                 }
             }
         }
+        let retention_days = AtomicU32::new(match policy.current() {
+            PolicyStatusView::Available { policy, .. } => policy.retention_days(),
+            PolicyStatusView::Unavailable(_) => DEFAULT_RETENTION_DAYS,
+        });
         Scanner {
             policy,
             audit,
             store,
+            retention_days,
             agent_start_ms,
             jobs: Mutex::new(jobs),
             events,
@@ -366,7 +375,9 @@ impl Scanner {
                     eprintln!("capture-agent: scan store not read for {id}: {e}");
                     (Vec::new(), true)
                 }),
-            Err(_) => (Vec::new(), false),
+            // Not expected (starts need the store), but say results may be
+            // missing rather than that there are none.
+            Err(_) => (Vec::new(), true),
         };
         AgentEvent::ScanJobDetail(ScanJobDetailJson {
             job,
@@ -376,13 +387,18 @@ impl Scanner {
     }
 
     /// The hourly prune: drops store and audit lines, and ended jobs held in
-    /// memory, past the retention of the policy in force now, or
-    /// [`DEFAULT_RETENTION_DAYS`] without one. Blocks on file I/O: call it
-    /// off the async runtime.
+    /// memory, past the retention of the policy in force now. With no policy
+    /// loaded it keeps the last loaded policy's retention, or
+    /// [`DEFAULT_RETENTION_DAYS`] if none ever loaded. Blocks on file I/O:
+    /// call it off the async runtime.
     pub fn prune(&self, now_ms: u64) {
         let retention_days = match self.policy.current() {
-            PolicyStatusView::Available { policy, .. } => policy.retention_days(),
-            PolicyStatusView::Unavailable(_) => DEFAULT_RETENTION_DAYS,
+            PolicyStatusView::Available { policy, .. } => {
+                self.retention_days
+                    .store(policy.retention_days(), Ordering::SeqCst);
+                policy.retention_days()
+            }
+            PolicyStatusView::Unavailable(_) => self.retention_days.load(Ordering::SeqCst),
         };
         let cutoff = now_ms.saturating_sub(u64::from(retention_days) * 86_400_000);
         self.lock_jobs().drop_ended_before(cutoff);
@@ -1853,6 +1869,33 @@ mod tests {
             ids(&h.once(list(None))),
             vec![live],
             "the ended job is gone; a live one is never dropped"
+        );
+    }
+
+    #[test]
+    fn a_failed_reload_keeps_the_last_good_retention() {
+        let h = harness("prune-broken-reload");
+        let mut policy: Value = serde_json::from_slice(EXAMPLE).unwrap();
+        policy["retention_days"] = 1.into();
+        h.dir.policy(&serde_json::to_vec(&policy).unwrap());
+        assert!(h.once(ControlMessage::ReloadScanPolicy).is_none());
+        h.scanner.prune(NOW_MS);
+        h.dir.policy(b"not json");
+        assert!(h.once(ControlMessage::ReloadScanPolicy).is_none());
+        let two_days_ago = NOW_MS - 2 * 86_400_000;
+        h.scanner
+            .store_for_test()
+            .append_result(&result("sj-old-0", 0), two_days_ago)
+            .unwrap();
+        h.scanner.prune(NOW_MS);
+        assert!(
+            h.scanner
+                .store_for_test()
+                .results_for("sj-old-0", 10)
+                .unwrap()
+                .0
+                .is_empty(),
+            "a broken policy must not lengthen retention back to 3 days"
         );
     }
 }
