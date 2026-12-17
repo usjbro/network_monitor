@@ -128,7 +128,40 @@ KAN-226's fields, plus what KAN-326 requires per stored row:
 - `kind`/`kindVersion` for measurements, or `detector` (`{id, version}`) for events;
 - `completeness`: `complete`, `partial` or `insufficient_samples`.
 
-KAN-215 may add confidence and visibility fields. It must not rename these.
+KAN-215 adds per-field provenance beside these (below). It doesn't rename them.
+
+### Field provenance (`fieldProvenance`, KAN-215)
+
+Behind `PROVENANCE=1` (agent and relay), off by default. With it off, every event is byte-identical to before. Spec: `docs/superpowers/specs/2026-12-17-provenance-confidence-design.md`. Code: `capture-agent/src/model/provenance.rs`, `lib/model.ts`.
+
+Each object with evidence fields gains a `fieldProvenance` map, keyed by field name exactly as on the wire. An object nested in a field (or a list of objects) carries its own map. A field is either labelled or structural; nothing else.
+
+**Labels:** `observed` (seen in capture or the agent's own state), `measured` (an active test the agent ran), `calculated` (derived by a named method), `inferred` (a lookup or heuristic), `geolocated` (a location database), `estimated` (an approximation), `unknown`.
+
+**Entry:** `{label, confidence, source?, method?, atMs?, from?, reasons?, alternatives?}`. `source` names the producer (`capture`, `agent`, `trace_route`, `process_lookup`, `reverse_dns`, `rdap`, `whois`, `geoip:<host>`); a `calculated` entry has a `method` (`name/version`) and `from` (its inputs) instead.
+
+**Compact form:** a high-confidence entry from `capture` with nothing else is written as the bare label, `"rxBytesTotal":"observed"`. Readers expand a bare label to `{label, confidence:"high", source:"capture"}`. Every other entry is an object, so no source is lost.
+
+**Confidence:** `high`, `medium`, `low`, `unknown`. The ceiling is `high` for `observed`, `measured` and `calculated`; `medium` for `inferred`, `geolocated` and `estimated`; `unknown` for `unknown`. Each distinct reason lowers it one step, never below `low`. `conflicting_sources` caps it at `low`. A `calculated` value is as strong as its weakest input and inherits the inputs' `capture_drops`, `partial_flow` and `stale` reasons.
+
+**Reasons:** `stale`, `conflicting_sources`, `lookup_failed`, `capture_drops`, `partial_flow`, `insufficient_samples`, `single_source`, `heuristic`.
+
+**Staleness:** the producer adds `stale` when `now − atMs` exceeds the registered age: ownership (RDAP/WHOIS) 14 days, GeoIP 30 days (each cache's TTL), process lookup 5 s.
+
+**A failed lookup** labels the absent field `{label:"unknown", confidence:"unknown", source, reasons:["lookup_failed"]}`. That is the only entry allowed for a field the object doesn't carry.
+
+**Structural fields** (no entry): `type`, `id`, `tick`, `part`, `parts`, `kind`, `kindVersion`, `clientRef`, `seq`, `hop`, `attempt`, `requested`, `params`, the session's record-level `provenance`, `connectionId`, `targetIp`, `hopNumber`, `sessionId`, and an enrichment or location record's own `source`/`fetchedAt`.
+
+**Phase 1 labels (shipped):**
+
+| Event | Labels |
+|---|---|
+| `connections_snapshot` | addresses, ports, transport and byte totals `observed`; app protocol `observed` when decoded, `inferred`/`port_map/1` + `heuristic` when guessed from the port, `unknown` otherwise; `encryption` `observed` for TLS, else `inferred` + `heuristic`; speeds `calculated` `rate/1`; `osiStack` `calculated`; `latencyMs` `calculated` `handshake_rtt/1`; `status` `calculated` `tcp_state/1`; `processName`/`pid` `inferred`/`process_lookup` (or `unknown`); `packetLoss` `estimated` `retrans_ratio/1` (or `unknown` with no segments); `ja3Fingerprint` `calculated`; `ja3Label` `inferred`; `sparkline` `unknown` |
+| `measurement_state`, `measurement_session` | state, timestamps, interface, `samplesDropped` and failure fields `observed`/`agent` (a null value is `unknown`); `target.resolved` `calculated` `ip_literal/1`; `addressFamily` `calculated` `family/1`; `deadlineAtMs` `calculated`; `samplesTruncated` `calculated` |
+| `measurement_sample`, `measurement_summary` (traceroute) | `atMs` `observed`/`agent`; `address`/`rttUs`/`observedRttUs` `measured`/`trace_route`, `unknown` when null (no reply); counts and `reachedTarget` `calculated` |
+| `traceroute_hop` | `hopIp`/`rttMs` `measured`/`trace_route`, only when present |
+| `connection_enrichment` (relay) | ownership fields `inferred`/`rdap` or `whois` with `atMs`, then the 14-day staleness rule; `remoteHostname` `inferred`/`reverse_dns`; `remoteAddr` `observed` |
+| `geo_hop_update` (relay) | location fields `geolocated`/`geoip:<host>` with `atMs`, then the 30-day rule; `hopIp` `measured`; a failed lookup labels `location` `lookup_failed` |
 
 ### Unknown, absent, zero
 
@@ -154,20 +187,20 @@ Raising any of these needs an approved plan.
 
 The query store (KAN-327) follows this table. Live events are unchanged.
 
-| Wire events | Kind | Subject / key | Retention when stored | Notes |
-|---|---|---|---|---|
-| `packet` | observation | flow; device keys from its addresses | `recording` only (KAN-326 indexes recordings, not the live feed) | `pkt-` id |
-| `finding` (Expert Info) | observation | flow and/or frame | `summary` | an annotated observation, never a verdict |
-| `endpoint_rollup`, `conversation_rollup` | observation | device key (IP, epoch); pair of keys | `summary` | per-minute deltas, KAN-326 rules |
-| `protocol_hierarchy_update`, `service_time_update`, `io_buckets` | observation | interface | `summary` | snapshots, KAN-326 rules |
-| `connections_snapshot`, `tcp_samples` | observation | flow | `live` | not indexed by KAN-326 |
-| `capture_stats`, `delivery_status`, `capture_config` | observation (coverage) | interface | `summary` | what makes gaps honest |
-| `measurement_session`, `measurement_state`, `measurement_summary` | measurement | target as `external` or device key | `live` (KAN-226) | summaries are derived |
-| `measurement_sample`, `traceroute_hop` | sample | target | `live` | raw |
-| `scan_job` | measurement | scope | `short` | `sj-` id |
-| `scan_result` | sample | device key (host) | `short` | raw |
-| `scan_change` | event | device key | `short` | derived; cites the scan results |
-| `security_finding` | event | subjects | `short` | derived; `evidence[]` |
-| enrichment and GeoIP events | enrichment | external | `live` (the relay's caches) | derived, labelled with source and age |
-| `interface_*`, `capture_file_*`, `agent_status`, `system_stats`, `decrypted_payload`, `decryption_status`, policy/status/error replies | control and state | none | not stored | outside the model |
+| Wire events | Kind | Subject / key | Retention when stored | Notes | Field provenance |
+|---|---|---|---|---|---|
+| `packet` | observation | flow; device keys from its addresses | `recording` only (KAN-326 indexes recordings, not the live feed) | `pkt-` id | phase 2–4 |
+| `finding` (Expert Info) | observation | flow and/or frame | `summary` | an annotated observation, never a verdict | phase 2–4 |
+| `endpoint_rollup`, `conversation_rollup` | observation | device key (IP, epoch); pair of keys | `summary` | per-minute deltas, KAN-326 rules | phase 2–4 |
+| `protocol_hierarchy_update`, `service_time_update`, `io_buckets` | observation | interface | `summary` | snapshots, KAN-326 rules | phase 2–4 |
+| `connections_snapshot`, `tcp_samples` | observation | flow | `live` | not indexed by KAN-326 | yes (`connections_snapshot`); `tcp_samples` phase 2–4 |
+| `capture_stats`, `delivery_status`, `capture_config` | observation (coverage) | interface | `summary` | what makes gaps honest | phase 2–4 |
+| `measurement_session`, `measurement_state`, `measurement_summary` | measurement | target as `external` or device key | `live` (KAN-226) | summaries are derived | yes |
+| `measurement_sample`, `traceroute_hop` | sample | target | `live` | raw | yes |
+| `scan_job` | measurement | scope | `short` | `sj-` id | phase 2–4 |
+| `scan_result` | sample | device key (host) | `short` | raw | phase 2–4 |
+| `scan_change` | event | device key | `short` | derived; cites the scan results | phase 2–4 |
+| `security_finding` | event | subjects | `short` | derived; `evidence[]` | phase 2–4 |
+| enrichment and GeoIP events | enrichment | external | `live` (the relay's caches) | derived, labelled with source and age | yes |
+| `interface_*`, `capture_file_*`, `agent_status`, `system_stats`, `decrypted_payload`, `decryption_status`, policy/status/error replies | control and state | none | not stored | outside the model | none (control and state) |
 

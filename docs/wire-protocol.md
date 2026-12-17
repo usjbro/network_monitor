@@ -128,6 +128,13 @@ Field notes:
 - `latencyMs` (optional) — SYN→SYN-ACK round-trip time. Absent when no RTT was measured: every non-TCP flow, and any TCP flow whose handshake wasn't observed (e.g. the connection predates the agent starting). Never sent as a placeholder `0` (JAM-156); the Connections view shows `—` for an absent value.
 - `processName` is at most 32 bytes, cut at a UTF-8 character boundary (KAN-313; see the rollup field notes below).
 - `remoteHostname` (optional in the TS type) is never populated by the current agent — reverse-DNS/WHOIS enrichment is a separate, not-yet-built sub-project.
+- `fieldProvenance` (KAN-215, optional): present only when the agent runs with `PROVENANCE=1`. One entry per field of the row (`docs/data-model.md` "Field provenance"); `id` is structural. A bare label means high confidence from `capture`. Excerpt from `capture-agent/tests/fixtures/provenance/connections_snapshot.json`, for a flow whose protocol was guessed from its port:
+
+  ```json
+  "fieldProvenance":{"appLayerProtocol":{"label":"inferred","confidence":"low","source":"capture","method":"port_map/1","reasons":["heuristic"]},
+    "rxBytesTotal":"observed","rxSpeed":{"label":"calculated","confidence":"high","method":"rate/1","from":["rxBytesTotal"]},
+    "processName":{"label":"unknown","confidence":"unknown"}, …}
+  ```
 - `ja3Fingerprint`/`ja3Label` (both optional) — present once the agent has observed this flow's TLS ClientHello; absent for flows without an observed handshake (e.g. non-TLS, or the connection predates the agent starting). `ja3Label` is best-effort and informational only — never treat it as an authenticated client identity, it is trivially spoofable by any TLS client (see `docs/superpowers/specs/2026-08-29-tls-interception-design.md`, Security model).
 
 ### `packet`
@@ -624,6 +631,12 @@ Field notes:
 - `hopNumber` never exceeds the hop ceiling (30); a trace stops early once `hopIp` equals `targetIp` (destination reached) or the total-trace timeout (45s) elapses.
 - `targetIp` is repeated on every hop of a given trace so the relay/browser can correlate hops to the trace that produced them without tracking a separate trace-id — see `docs/geoip-protocol.md` for how the relay uses this same field to attach geoIP results.
 - `sessionId` (KAN-226, additive): present only when the agent runs with `MEASUREMENTS=1`. It names the traceroute session the hop came from (see "Measurement events"); consumers that don't know it ignore it. Without the flag the event is byte-for-byte as above.
+- `fieldProvenance` (KAN-215, additive, `PROVENANCE=1`): inside `hop`, labelling `hopIp` and `rttMs` as `measured`/`trace_route`. A hop with no reply has neither field and no map. From `capture-agent/tests/fixtures/provenance/traceroute_hop.json`:
+
+  ```json
+  {"type":"traceroute_hop","hop":{"targetIp":"192.0.2.7","hopNumber":1,"hopIp":"192.0.2.1","rttMs":1.5,"sessionId":"ms-1765700000000-0",
+    "fieldProvenance":{"hopIp":{"label":"measured","confidence":"high","source":"trace_route"},"rttMs":{"label":"measured","confidence":"high","source":"trace_route"}}}}
+  ```
 
 ### `capture_config`
 
@@ -933,6 +946,15 @@ A traceroute summary reports observed values only, never a median or percentiles
 
 - `reason`: `measurement_disabled` (the agent started without `MEASUREMENTS=1`; every measurement control gets it), `not_found` (no session with that `id`, or it was evicted), `rate_limited` (more than 8 starts in one second on this agent connection; through the relay that budget is shared by every tab and user) or `invalid` (an unknown `kind`, or a `clientRef` over 64 bytes).
 - A bad target, a zero deadline or a full queue is not a `measurement_error`: the session is created and fails with `invalid_config` or `local_error`, so the refusal stays visible in the store.
+
+**Field provenance (KAN-215, `PROVENANCE=1`).** `measurement_state`, `measurement_sample`, `measurement_summary` and `measurement_session` gain `fieldProvenance` maps; `measurement_list` and `measurement_error` don't. Each object carries its own: the event (`state`, `samplesTruncated`), `failure`, the session, `target`, `captureInterface`, each sample, each sample `value`, the summary and each `perHop` row. The kind labels its own values and summaries. A `null` value (no reply, not started) is labelled `unknown`. Full examples: `capture-agent/tests/fixtures/provenance/measurement_*.json`. A sample with no reply:
+
+```json
+{"type":"measurement_sample","id":"ms-1765700000000-0","sample":{"seq":1,"atMs":1765700000200,
+  "value":{"hop":2,"attempt":1,"address":null,"rttUs":null,
+    "fieldProvenance":{"address":{"label":"unknown","confidence":"unknown"},"rttUs":{"label":"unknown","confidence":"unknown"}}},
+  "fieldProvenance":{"atMs":{"label":"observed","confidence":"high","source":"agent"}}}}
+```
 
 ### Scan events (KAN-402, `ACTIVE_SCAN=1`)
 
