@@ -51,8 +51,14 @@ Field notes:
   The event's own map labels `remoteAddr` (`observed`) and `remoteHostname`
   (`inferred`/`reverse_dns`). On a fresh lookup, an extended-tier reverse DNS
   or registrant lookup that was tried and failed labels the absent
-  `remoteHostname` or `registrant` `lookup_failed` (source `reverse_dns` or
-  `rdap`). `source` and `fetchedAt` are structural. See
+  `remoteHostname` or `registrant` `lookup_failed` (source `reverse_dns`, or
+  `rdap`/`whois` for the query that failed). A registrant from a domain RDAP
+  or WHOIS lookup carries that lookup's own source and time, on fresh results
+  and on cache hits alike: with the flag on, the cache entry also stores
+  `registrantSource` and `registrantFetchedAt`, which never go on the wire.
+  The browser keeps the `remoteHostname` entry on the connection row with the
+  name, across snapshot ticks, until `enrich clear`. `source` and `fetchedAt`
+  are structural. See
   `docs/data-model.md` "Field provenance" and
   `lib/__tests__/fixtures/provenance/connection_enrichment.json`:
 

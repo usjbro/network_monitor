@@ -188,15 +188,20 @@ export function applyEnrichmentEvent(
     connectionId: string;
     enrichment: (Omit<NonNullable<NetworkConnection['enrichment']>, 'fieldProvenance'> & { fieldProvenance?: unknown }) | undefined;
     remoteHostname?: string;
+    fieldProvenance?: unknown;
   },
 ): NetworkConnection[] {
   const idx = connections.findIndex((c) => c.id === event.connectionId);
   if (idx === -1) return connections;
   const next = [...connections];
+  // KAN-215: the row keeps the looked-up hostname, so it keeps that
+  // field's entry from the event's top-level map too.
+  const hostnameEntry = event.remoteHostname ? readFieldProvenance(event.fieldProvenance)?.remoteHostname : undefined;
   next[idx] = {
     ...next[idx],
     enrichment: event.enrichment && readEnrichmentProvenance(event.enrichment),
     ...(event.remoteHostname ? { remoteHostname: event.remoteHostname } : {}),
+    ...(hostnameEntry ? { fieldProvenance: { ...next[idx].fieldProvenance, remoteHostname: hostnameEntry } } : {}),
   };
   return next;
 }
@@ -215,6 +220,9 @@ export function replaceConnections(previous: NetworkConnection[], next: NetworkC
       ...c,
       ...(old.enrichment !== undefined ? { enrichment: old.enrichment } : {}),
       ...(old.remoteHostname !== undefined ? { remoteHostname: old.remoteHostname } : {}),
+      ...(old.fieldProvenance?.remoteHostname
+        ? { fieldProvenance: { ...c.fieldProvenance, remoteHostname: old.fieldProvenance.remoteHostname } }
+        : {}),
     };
   };
   const fresh = next.filter((c) => !listed.has(c.id));
@@ -232,6 +240,10 @@ export function withoutEnrichment(connections: NetworkConnection[]): NetworkConn
   return connections.map((c) => {
     if (c.enrichment === undefined && c.remoteHostname === undefined) return c;
     const { enrichment: _enrichment, remoteHostname: _remoteHostname, ...rest } = c;
+    if (rest.fieldProvenance?.remoteHostname) {
+      const { remoteHostname: _entry, ...fieldProvenance } = rest.fieldProvenance;
+      return { ...rest, fieldProvenance };
+    }
     return rest;
   });
 }

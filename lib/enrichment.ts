@@ -12,7 +12,7 @@ import { reverseDnsLookup } from './enrichment/reverse-dns';
 import { WHOIS_ALLOWLIST, queryWhois } from './enrichment/whois-client';
 import { extractIpRdap, extractDomainRdap, extractWhois, buildEnrichmentEvent } from './enrichment-mapping';
 import { isProvenanceEnabled } from './model';
-import { EnrichmentRecord } from './enrichment/types';
+import { EnrichmentRecord, StoredEnrichmentRecord } from './enrichment/types';
 
 export type EnrichmentMode = 'off' | 'on-demand' | 'background';
 
@@ -379,15 +379,25 @@ export class EnrichmentClient extends EventEmitter {
       // and no generation check is needed; adding an await here needs one.
       this.logCacheHit(remoteAddr);
       if (cached.record) {
+        // KAN-215: the registrant's own lookup stays off the wire.
+        const { registrantSource, registrantFetchedAt, ...wireRecord } = cached.record as StoredEnrichmentRecord;
         const original = cached.record.source === 'cache' ? undefined : cached.record.source;
         this.emit(
           'result',
           buildEnrichmentEvent(
             connectionId,
             remoteAddr,
-            { ...cached.record, source: 'cache' },
+            { ...wireRecord, source: 'cache' },
             undefined,
-            relayProvenance(cached.record.fetchedAt, cached.expiresAt - CACHE_TTL_MS, original),
+            relayProvenance(
+              cached.record.fetchedAt,
+              cached.expiresAt - CACHE_TTL_MS,
+              original,
+              undefined,
+              registrantSource && registrantFetchedAt
+                ? { source: registrantSource, fetchedAt: registrantFetchedAt }
+                : undefined,
+            ),
           ),
         );
       }
@@ -497,7 +507,13 @@ export class EnrichmentClient extends EventEmitter {
 
       const key = cidrKeyFromRdap(result.json) ?? cidrKeyFor(remoteAddr);
       this.checkLive(generation);
-      await this.cache.setSuccess(key, record, registrantRefused ? NEGATIVE_TTL_MS : CACHE_TTL_MS);
+      // KAN-215: with PROVENANCE=1 the entry also keeps the registrant's own
+      // lookup, so a later cache hit can label it truthfully.
+      const stored: StoredEnrichmentRecord =
+        isProvenanceEnabled() && registrant && 'source' in registrant
+          ? { ...record, registrantSource: registrant.source, registrantFetchedAt: registrant.fetchedAt }
+          : record;
+      await this.cache.setSuccess(key, stored, registrantRefused ? NEGATIVE_TTL_MS : CACHE_TTL_MS);
       this.checkLive(generation);
       for (const cid of waiters) {
         this.emit(

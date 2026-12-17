@@ -824,6 +824,24 @@ describe('EnrichmentClient', () => {
       expect(result.enrichment.fieldProvenance?.registrant).toBeUndefined();
     }, 15_000);
 
+    it('a cache hit keeps the registrant\'s own source and time, and sends neither on the wire', async () => {
+      const domainRdapResponse = {
+        objectClassName: 'domain',
+        entities: [{ roles: ['registrant'], vcardArray: ['vcard', [['org', {}, 'text', 'Example Registrant Org']]] }],
+      };
+      const client = new TrackedClient({ dataDir: dir, fetchImpl: extendedTierFetch(domainRdapResponse, ipOnly), reverseDnsFn: async () => 'example.com', queueOptions: FAST_QUEUE });
+      client.enable();
+      const first = new Promise((resolve) => client.once('result', resolve));
+      client.requestLookup('conn-1', '93.184.216.34');
+      const fresh = (await first) as Labelled;
+      const second = new Promise((resolve) => client.once('result', resolve));
+      client.requestLookup('conn-2', '93.184.216.34');
+      const hit = (await second) as Labelled & { enrichment: Record<string, unknown> };
+      expect(hit.enrichment.source).toBe('cache');
+      expect(hit.enrichment.fieldProvenance?.registrant).toEqual(fresh.enrichment.fieldProvenance?.registrant);
+      expect(Object.keys(hit.enrichment).filter((k) => k.startsWith('registrant'))).toEqual(['registrant']);
+    }, 15_000);
+
     it('a registrant from domain RDAP carries its own fetch time', async () => {
       const domainRdapResponse = {
         objectClassName: 'domain',

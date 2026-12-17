@@ -1,10 +1,11 @@
+import type { NetworkConnection } from '../types';
 // KAN-215: fieldProvenance on the relay's own events, connection_enrichment
 // and geo_hop_update (PROVENANCE=1).
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildEnrichmentEvent, readEnrichmentProvenance } from '../enrichment-mapping';
+import { applyEnrichmentEvent, buildEnrichmentEvent, readEnrichmentProvenance, replaceConnections, withoutEnrichment } from '../enrichment-mapping';
 import { GeoIpClient } from '../geoip';
 import { buildGeoHopEvent } from '../geoip-mapping';
 import { readFieldProvenance, uncovered } from '../model';
@@ -68,6 +69,21 @@ describe('connection_enrichment', () => {
       label: 'inferred', confidence: 'low', source: 'whois', atMs: 42, reasons: ['stale'],
     });
   });
+  it('the row keeps the looked-up hostname\'s entry, across snapshot ticks, until enrich clear', () => {
+    const row = { id: 'c', fieldProvenance: { localPort: { label: 'observed', confidence: 'high', source: 'capture' } } } as unknown as NetworkConnection;
+    const event = buildEnrichmentEvent('c', '93.184.216.34', fresh.args.record, 'h.example', { nowMs: fresh.nowMs, retrievedAtMs: fresh.retrievedAtMs });
+    const [applied] = applyEnrichmentEvent([row], event);
+    expect(applied.remoteHostname).toBe('h.example');
+    expect(applied.fieldProvenance?.remoteHostname).toEqual({ label: 'inferred', confidence: 'medium', source: 'reverse_dns' });
+    expect(applied.fieldProvenance?.localPort).toEqual(row.fieldProvenance?.localPort);
+    const tick = { id: 'c', fieldProvenance: { localPort: { label: 'observed', confidence: 'high', source: 'capture' } } } as unknown as NetworkConnection;
+    const [carried] = replaceConnections([applied], [tick]);
+    expect(carried.fieldProvenance?.remoteHostname).toEqual(applied.fieldProvenance?.remoteHostname);
+    const [cleared] = withoutEnrichment([carried]);
+    expect(cleared.fieldProvenance?.remoteHostname).toBeUndefined();
+    expect(cleared.fieldProvenance?.localPort).toBeDefined();
+  });
+
   it('the browser reads the map before storing it (rows and rollups alike)', () => {
     const read = readEnrichmentProvenance({ ...fresh.args.record, fieldProvenance: { org: 'observed', asn: 7 } });
     expect(read.fieldProvenance).toEqual({ org: { label: 'observed', confidence: 'high', source: 'capture' } });
