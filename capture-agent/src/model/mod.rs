@@ -7,7 +7,9 @@ pub mod retention;
 pub mod subject;
 
 pub use evidence::{EvidenceKind, EvidenceRef};
-pub use provenance::Completeness;
+pub use provenance::{
+    Alternative, Completeness, Confidence, FieldProvenance, Label, ProvenanceEntry, Reason,
+};
 pub use retention::RetentionClass;
 pub use subject::{
     canonical_ip, canonical_mac, device_key, mac_randomized, AddressLink, DeviceKey, LinkSource,

@@ -1,0 +1,14 @@
+[
+  {"build":{"label":"observed","source":"capture"},"expected":"observed"},
+  {"build":{"label":"measured","source":"trace_route"},"expected":"measured"},
+  {"build":{"label":"inferred","source":"process_lookup"},"expected":{"label":"inferred","confidence":"medium","source":"process_lookup"}},
+  {"build":{"label":"inferred","source":"capture","method":"port_map/1","reasons":["heuristic"]},"expected":{"label":"inferred","confidence":"low","source":"capture","method":"port_map/1","reasons":["heuristic"]}},
+  {"build":{"label":"geolocated","source":"geoip:x","atMs":1000,"reasons":["stale","stale"]},"expected":{"label":"geolocated","confidence":"low","source":"geoip:x","atMs":1000,"reasons":["stale"]}},
+  {"build":{"label":"observed","source":"capture","reasons":["partial_flow","capture_drops","heuristic"]},"expected":{"label":"observed","confidence":"low","source":"capture","reasons":["capture_drops","partial_flow","heuristic"]}},
+  {"build":{"label":"observed","source":"rdap","alternatives":[{"value":"DE","source":"whois","atMs":5}]},"expected":{"label":"observed","confidence":"low","source":"rdap","reasons":["conflicting_sources"],"alternatives":[{"value":"DE","source":"whois","atMs":5}]}},
+  {"build":{"calculated":"rate/1","inputs":[["rxBytesTotal",{"label":"observed","source":"capture"}]]},"expected":{"label":"calculated","confidence":"high","method":"rate/1","from":["rxBytesTotal"]}},
+  {"build":{"calculated":"mix/1","inputs":[["a",{"label":"observed","source":"capture"}],["b",{"label":"inferred","source":"process_lookup","reasons":["partial_flow"]}]]},"expected":{"label":"calculated","confidence":"low","method":"mix/1","from":["a","b"],"reasons":["partial_flow"]}},
+  {"build":{"calculated":"x/1","inputs":[["a",{"label":"observed","source":"capture","reasons":["heuristic"]}]]},"expected":{"label":"calculated","confidence":"medium","method":"x/1","from":["a"]}},
+  {"build":{"lookupFailed":"geoip:x"},"expected":{"label":"unknown","confidence":"unknown","source":"geoip:x","reasons":["lookup_failed"]}},
+  {"build":{"unknown":true},"expected":{"label":"unknown","confidence":"unknown"}}
+]
