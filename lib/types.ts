@@ -1,3 +1,6 @@
+import { EVIDENCE_KINDS } from './model';
+import type { EvidenceRef, Subject } from './model';
+
 export type OSILayerNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 export interface OSILayerInfo {
@@ -918,24 +921,13 @@ export const SECURITY_VISIBILITY_GAPS = [
   'single_source',
   'log_source_missing',
 ] as const;
-export const SECURITY_EVIDENCE_KINDS = ['frame', 'flow', 'scan_result', 'log', 'advisory', 'indicator'] as const;
+export const SECURITY_EVIDENCE_KINDS = EVIDENCE_KINDS;
 export const SECURITY_FINDING_STATES = ['open', 'acknowledged', 'resolved', 'expired'] as const;
 export type SecurityFindingState = (typeof SECURITY_FINDING_STATES)[number];
 
-export type SecuritySubject =
-  | { kind: 'device'; ip?: string; mac?: string }
-  | { kind: 'flow'; id: string }
-  | { kind: 'service'; ip: string; port: number; transport: string }
-  | { kind: 'external'; address?: string; name?: string };
-
-export interface SecurityEvidence {
-  kind: (typeof SECURITY_EVIDENCE_KINDS)[number];
-  id: string;
-  /** The detector that produced a frame or flow reference. */
-  source?: string;
-  /** The data has aged out; the reference is kept. */
-  expired?: true;
-}
+// KAN-210: moved to the shared model (lib/model.ts); kept under these names.
+export type SecuritySubject = Subject;
+export type SecurityEvidence = EvidenceRef;
 
 export interface SecurityFinding {
   id: string;
