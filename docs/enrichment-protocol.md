@@ -49,7 +49,10 @@ Field notes:
   the original lookup's source) and `atMs` the lookup time (`fetchedAt`).
   Past 14 days (the cache TTL) the entry gains `stale` and drops to `low`.
   The event's own map labels `remoteAddr` (`observed`) and `remoteHostname`
-  (`inferred`/`reverse_dns`). `source` and `fetchedAt` are structural. See
+  (`inferred`/`reverse_dns`). On a fresh lookup, an extended-tier reverse DNS
+  or registrant lookup that was tried and failed labels the absent
+  `remoteHostname` or `registrant` `lookup_failed` (source `reverse_dns` or
+  `rdap`). `source` and `fetchedAt` are structural. See
   `docs/data-model.md` "Field provenance" and
   `lib/__tests__/fixtures/provenance/connection_enrichment.json`:
 

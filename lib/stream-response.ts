@@ -302,12 +302,12 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
       onGeoResult = (result: { ip: string; location: unknown; retrievedAtMs?: number; provider?: string }) => {
         const context = hopContextByIp.get(result.ip);
         if (!context) return; // a result for a hop this stream never reported — nothing to correlate it to
-        // KAN-215: labelled only with PROVENANCE=1; a fake client without
-        // the retrieval fields gets no labels.
-        const provenance =
-          isProvenanceEnabled() && result.retrievedAtMs !== undefined
-            ? { nowMs: Date.now(), retrievedAtMs: result.retrievedAtMs, provider: result.provider ?? 'unknown' }
-            : undefined;
+        // KAN-215: labelled whenever PROVENANCE=1. A result without a
+        // retrieval time (a client that predates it) counts as just looked up.
+        const now = Date.now();
+        const provenance = isProvenanceEnabled()
+          ? { nowMs: now, retrievedAtMs: result.retrievedAtMs ?? now, provider: result.provider ?? 'unknown' }
+          : undefined;
         offer(buildGeoHopEvent(result.ip, context.hopNumber, context.targetIp, result.location as any, provenance));
       };
 

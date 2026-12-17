@@ -11,7 +11,7 @@ import { RdapClient } from './enrichment/rdap-client';
 import { reverseDnsLookup } from './enrichment/reverse-dns';
 import { WHOIS_ALLOWLIST, queryWhois } from './enrichment/whois-client';
 import { extractIpRdap, extractDomainRdap, extractWhois, buildEnrichmentEvent } from './enrichment-mapping';
-import { type RelayProvenance, isProvenanceEnabled } from './model';
+import { isProvenanceEnabled } from './model';
 import { EnrichmentRecord } from './enrichment/types';
 
 export type EnrichmentMode = 'off' | 'on-demand' | 'background';
@@ -455,7 +455,10 @@ export class EnrichmentClient extends EventEmitter {
       // A registrant query refused while the log is backlogged is a local
       // condition, so the result is cached only briefly and tried again.
       let registrantRefused = false;
+      // KAN-215: extended-tier lookups that were tried and came back empty.
+      let hostnameTried = false;
       if (record.org && !record.registrant) {
+        hostnameTried = true;
         try {
           const remoteHostname = await this.reverseDnsFn(remoteAddr);
           this.checkLive(generation);
@@ -492,7 +495,17 @@ export class EnrichmentClient extends EventEmitter {
       for (const cid of waiters) {
         this.emit(
           'result',
-          buildEnrichmentEvent(cid, remoteAddr, record, resolvedHostname, relayProvenance(record.fetchedAt, Date.now())),
+          buildEnrichmentEvent(
+            cid,
+            remoteAddr,
+            record,
+            resolvedHostname,
+            relayProvenance(record.fetchedAt, Date.now(), undefined, {
+              remoteHostname: hostnameTried && !resolvedHostname,
+              // Domain RDAP is tried first (resolveRegistrant).
+              ...(resolvedHostname && !record.registrant ? { registrant: 'rdap' as const } : {}),
+            }),
+          ),
         );
       }
     } catch (err) {
@@ -670,8 +683,14 @@ function relayProvenance(
   fetchedAt: string,
   fallbackMs: number,
   source?: 'rdap' | 'whois',
-): (RelayProvenance & { source?: 'rdap' | 'whois' }) | undefined {
+  failed?: { remoteHostname?: boolean; registrant?: 'rdap' | 'whois' },
+): Parameters<typeof buildEnrichmentEvent>[4] {
   if (!isProvenanceEnabled()) return undefined;
   const parsed = Date.parse(fetchedAt);
-  return { nowMs: Date.now(), retrievedAtMs: Number.isFinite(parsed) ? parsed : fallbackMs, ...(source ? { source } : {}) };
+  return {
+    nowMs: Date.now(),
+    retrievedAtMs: Number.isFinite(parsed) ? parsed : fallbackMs,
+    ...(source ? { source } : {}),
+    ...(failed ? { failed } : {}),
+  };
 }

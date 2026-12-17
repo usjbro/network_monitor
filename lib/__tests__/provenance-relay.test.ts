@@ -103,4 +103,26 @@ describe('GeoIpClient retrieval time', () => {
     expect(results[1].retrievedAtMs).toBe(entry.expiresAt - 30 * 24 * 60 * 60 * 1000);
     await client.idle();
   });
+
+  // Review finding 1: a failed lookup must still carry what the stream needs
+  // to label `location` lookup_failed.
+  it.each([
+    ['a non-ok reply', (async () => new Response('', { status: 503 })) as typeof fetch],
+    ['a thrown fetch', (async () => { throw new Error('offline'); }) as typeof fetch],
+  ])('%s still reports retrievedAtMs and provider', async (_name, fetchImpl) => {
+    dir = mkdtempSync(path.join(tmpdir(), 'geo-prov-'));
+    const client = new GeoIpClient({
+      cachePath: path.join(dir, 'cache.json'),
+      providerUrl: (ip) => `https://${PROVIDER}/lookup/${ip}`,
+      fetchImpl,
+    });
+    client.enable();
+    const results: { location: unknown; retrievedAtMs?: number; provider?: string }[] = [];
+    client.on('result', (r) => results.push(r));
+    await client.lookup('203.0.113.9');
+    expect(results).toHaveLength(1);
+    expect(results[0].location).toBeNull();
+    expect(typeof results[0].retrievedAtMs).toBe('number');
+    expect(results[0].provider).toBe(PROVIDER);
+  });
 });

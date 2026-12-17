@@ -775,6 +775,47 @@ describe('EnrichmentClient', () => {
     expect((fetchImpl as ReturnType<typeof vi.fn>).mock.calls.some((c: unknown[]) => String(c[0]).includes('dns.json'))).toBe(false);
   }, 15_000);
 
+  // KAN-215 (review finding 2): with PROVENANCE=1 a lookup that was tried
+  // and failed labels the absent field lookup_failed, never silence.
+  describe('field provenance of failed extended-tier lookups', () => {
+    beforeEach(() => vi.stubEnv('PROVENANCE', '1'));
+    afterEach(() => vi.unstubAllEnvs());
+    const ipOnly = { objectClassName: 'ip network', name: 'EXAMPLE-NET', country: 'US' };
+    type Labelled = {
+      fieldProvenance?: Record<string, unknown>;
+      enrichment: { fieldProvenance?: Record<string, unknown> };
+    };
+
+    it('a failed reverse DNS labels remoteHostname lookup_failed', async () => {
+      const client = new TrackedClient({ dataDir: dir, fetchImpl: extendedTierFetch({}, ipOnly), reverseDnsFn: NO_PTR, queueOptions: FAST_QUEUE });
+      client.enable();
+      const resultPromise = new Promise((resolve) => client.once('result', resolve));
+      client.requestLookup('conn-1', '93.184.216.34');
+      const result = (await resultPromise) as Labelled;
+      expect(result.fieldProvenance?.remoteHostname).toEqual({
+        label: 'unknown', confidence: 'unknown', source: 'reverse_dns', reasons: ['lookup_failed'],
+      });
+      expect(result.enrichment.fieldProvenance?.registrant).toBeUndefined();
+    }, 15_000);
+
+    it('a failed registrant lookup labels registrant lookup_failed', async () => {
+      const fetchImpl = vi.fn(async (url: string) => {
+        if (url.includes('ipv4.json')) return new Response(JSON.stringify(BOOTSTRAP_FIXTURE), { status: 200 });
+        if (url.includes('dns.json')) throw new Error('simulated dns.json fetch failure');
+        return new Response(JSON.stringify(ipOnly), { status: 200 });
+      }) as unknown as typeof fetch;
+      const client = new TrackedClient({ dataDir: dir, fetchImpl, reverseDnsFn: async () => 'example.com', queueOptions: FAST_QUEUE });
+      client.enable();
+      const resultPromise = new Promise((resolve) => client.once('result', resolve));
+      client.requestLookup('conn-1', '93.184.216.34');
+      const result = (await resultPromise) as Labelled;
+      expect(result.enrichment.fieldProvenance?.registrant).toEqual({
+        label: 'unknown', confidence: 'unknown', source: 'rdap', reasons: ['lookup_failed'],
+      });
+      expect(result.fieldProvenance?.remoteHostname).toEqual({ label: 'inferred', confidence: 'medium', source: 'reverse_dns' });
+    }, 15_000);
+  });
+
   it('extended tier: a domain-bootstrap fetch failure is isolated — the already-successful core-tier result still caches and emits, not silently discarded', async () => {
     // Reverse DNS resolves a hostname (so the extended-tier chain starts),
     // but the domain-bootstrap fetch (dns.json) itself fails. Before this

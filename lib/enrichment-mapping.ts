@@ -6,6 +6,7 @@ import {
   type RelayProvenance,
   type WireFieldProvenance,
   entry,
+  lookupFailed,
   readFieldProvenance,
   serializeFieldProvenance,
   staleIf,
@@ -130,7 +131,12 @@ export function buildEnrichmentEvent(
   remoteHostname?: string,
   // KAN-215, PROVENANCE=1: labels the event. Absent, the event is exactly
   // as before. `source` names where a cache hit's record came from.
-  provenance?: RelayProvenance & { source?: 'rdap' | 'whois' },
+  provenance?: RelayProvenance & {
+    source?: 'rdap' | 'whois';
+    /** Lookups that were tried and failed: their absent fields are
+     *  labelled lookup_failed (spec "Unknown, absent, failure"). */
+    failed?: { remoteHostname?: boolean; registrant?: 'rdap' | 'whois' };
+  },
 ): {
   type: 'connection_enrichment';
   connectionId: string;
@@ -154,9 +160,13 @@ export function buildEnrichmentEvent(
     if (record[f] === undefined) continue;
     owned[f] = staleIf(entry('inferred', source, { atMs: provenance.retrievedAtMs }), provenance.nowMs, maxAge);
   }
+  if (record.registrant === undefined && provenance.failed?.registrant) {
+    owned.registrant = lookupFailed(provenance.failed.registrant);
+  }
   if (Object.keys(owned).length) event.enrichment.fieldProvenance = serializeFieldProvenance(owned);
   const top: FieldProvenance = { remoteAddr: entry('observed', 'capture') };
   if (remoteHostname) top.remoteHostname = entry('inferred', 'reverse_dns');
+  else if (provenance.failed?.remoteHostname) top.remoteHostname = lookupFailed('reverse_dns');
   return { ...event, fieldProvenance: serializeFieldProvenance(top) };
 }
 

@@ -120,7 +120,7 @@ export class GeoIpClient extends EventEmitter {
     try {
       const res = await this.fetchImpl(this.providerUrl(ip));
       if (!res.ok) {
-        this.emit('result', { ip, location: null });
+        this.emit('result', { ip, location: null, retrievedAtMs: Date.now(), provider: this.providerHost(ip) });
         return;
       }
       const body = await res.json();
@@ -139,7 +139,7 @@ export class GeoIpClient extends EventEmitter {
       await this.cache.setSuccess(`${ip}/32`, location as any, CACHE_TTL_MS);
       this.emit('result', { ip, location, retrievedAtMs, provider: this.providerHost(ip) });
     } catch {
-      this.emit('result', { ip, location: null });
+      this.emit('result', { ip, location: null, retrievedAtMs: Date.now(), provider: this.providerHost(ip) });
     }
   }
 }
