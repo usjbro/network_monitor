@@ -1,6 +1,6 @@
 # Unified Observability Data Model (KAN-210) — Design Spec
 
-**Status:** draft for James's review. The two decisions below are his (chat, 2026-12-16), and he approved the playback of the proposals that follow them. Everything marked *(Claude's call)* is open to correction.
+**Status:** approved by James in chat, 2026-12-17. The two decisions below are his (chat, 2026-12-16), and he approved the playback of the proposals that follow them. Everything marked *(Claude's call)* is open to correction.
 
 **Issue:** KAN-210, under epic KAN-32. It is on the critical path: KAN-226 → **KAN-210** → KAN-215 → KAN-327 → KAN-328 → KAN-421 → KAN-423.
 
