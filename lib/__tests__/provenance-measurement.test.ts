@@ -14,7 +14,6 @@ import {
 import { readFieldProvenance, uncovered } from '../model';
 
 const DIR = path.join(__dirname, '../../capture-agent/tests/fixtures/provenance');
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const load = (name: string): any[] => JSON.parse(readFileSync(path.join(DIR, name), 'utf8'));
 const MEASUREMENT_STRUCTURAL = [
   'type', 'id', 'kind', 'kindVersion', 'clientRef', 'seq', 'hop', 'attempt', 'requested', 'params', 'provenance',
