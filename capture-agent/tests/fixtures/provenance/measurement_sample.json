@@ -1,0 +1,10 @@
+[
+  {"type":"measurement_sample","id":"ms-1765700000000-0","sample":{"seq":0,"atMs":1765700000100,
+    "value":{"hop":1,"attempt":1,"address":"192.0.2.1","rttUs":1500,
+      "fieldProvenance":{"address":{"label":"measured","confidence":"high","source":"trace_route"},"rttUs":{"label":"measured","confidence":"high","source":"trace_route"}}},
+    "fieldProvenance":{"atMs":{"label":"observed","confidence":"high","source":"agent"}}}},
+  {"type":"measurement_sample","id":"ms-1765700000000-0","sample":{"seq":1,"atMs":1765700000200,
+    "value":{"hop":2,"attempt":1,"address":null,"rttUs":null,
+      "fieldProvenance":{"address":{"label":"unknown","confidence":"unknown"},"rttUs":{"label":"unknown","confidence":"unknown"}}},
+    "fieldProvenance":{"atMs":{"label":"observed","confidence":"high","source":"agent"}}}}
+]

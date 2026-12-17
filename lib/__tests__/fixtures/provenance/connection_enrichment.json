@@ -1,0 +1,67 @@
+[
+ {
+  "nowMs": 1797508801000,
+  "retrievedAtMs": 1797508800000,
+  "args": {
+   "connectionId": "Tcp-192.168.1.10:51000-93.184.216.34:443",
+   "remoteAddr": "93.184.216.34",
+   "remoteHostname": "edge.example.net",
+   "record": {
+    "org": "Example Org",
+    "asn": "AS64496",
+    "asnOrg": "EXAMPLE-AS",
+    "country": "US",
+    "source": "rdap",
+    "fetchedAt": "2026-12-17T12:00:00.000Z"
+   }
+  },
+  "expected": {
+   "type": "connection_enrichment",
+   "connectionId": "Tcp-192.168.1.10:51000-93.184.216.34:443",
+   "remoteAddr": "93.184.216.34",
+   "remoteHostname": "edge.example.net",
+   "enrichment": {
+    "org": "Example Org",
+    "asn": "AS64496",
+    "asnOrg": "EXAMPLE-AS",
+    "country": "US",
+    "source": "rdap",
+    "fetchedAt": "2026-12-17T12:00:00.000Z",
+    "fieldProvenance": {
+     "org": {
+      "label": "inferred",
+      "confidence": "medium",
+      "source": "rdap",
+      "atMs": 1797508800000
+     },
+     "asn": {
+      "label": "inferred",
+      "confidence": "medium",
+      "source": "rdap",
+      "atMs": 1797508800000
+     },
+     "asnOrg": {
+      "label": "inferred",
+      "confidence": "medium",
+      "source": "rdap",
+      "atMs": 1797508800000
+     },
+     "country": {
+      "label": "inferred",
+      "confidence": "medium",
+      "source": "rdap",
+      "atMs": 1797508800000
+     }
+    }
+   },
+   "fieldProvenance": {
+    "remoteAddr": "observed",
+    "remoteHostname": {
+     "label": "inferred",
+     "confidence": "medium",
+     "source": "reverse_dns"
+    }
+   }
+  }
+ }
+]

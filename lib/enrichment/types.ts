@@ -9,6 +9,14 @@ export interface EnrichmentRecord {
   fetchedAt: string;
 }
 
+/** KAN-215: a cached IP record may also keep where its registrant came
+ *  from (a separate domain RDAP or WHOIS lookup). Stored only with
+ *  PROVENANCE=1 and never sent on the wire. */
+export interface StoredEnrichmentRecord extends EnrichmentRecord {
+  registrantSource?: 'rdap' | 'whois';
+  registrantFetchedAt?: string;
+}
+
 export interface CacheEntry {
   key: string;
   record: EnrichmentRecord | null;

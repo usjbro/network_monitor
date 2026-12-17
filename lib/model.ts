@@ -148,3 +148,288 @@ export function deviceKey(ip: string | null, mac: string | null, interfaceEpoch:
   const i = ip === null ? null : canonicalIp(ip);
   return i ? { ip: i, interfaceEpoch } : null;
 }
+
+// ---------------------------------------------------------------------------
+// KAN-215: per-field provenance, mirroring capture_agent::model::provenance.
+// Spec: docs/superpowers/specs/2026-12-17-provenance-confidence-design.md.
+
+export const PROVENANCE_LABELS = [
+  'observed',
+  'measured',
+  'calculated',
+  'inferred',
+  'geolocated',
+  'estimated',
+  'unknown',
+] as const;
+export type ProvenanceLabel = (typeof PROVENANCE_LABELS)[number];
+
+/** Weakest first, as Rust's `Confidence` orders them. */
+export const CONFIDENCE_LEVELS = ['unknown', 'low', 'medium', 'high'] as const;
+export type Confidence = (typeof CONFIDENCE_LEVELS)[number];
+
+/** Registered reason codes, in serialization order (docs/data-model.md). */
+export const PROVENANCE_REASONS = [
+  'stale',
+  'conflicting_sources',
+  'lookup_failed',
+  'capture_drops',
+  'partial_flow',
+  'insufficient_samples',
+  'single_source',
+  'heuristic',
+] as const;
+export type ProvenanceReason = (typeof PROVENANCE_REASONS)[number];
+
+const INHERITED_REASONS: readonly ProvenanceReason[] = ['capture_drops', 'partial_flow', 'stale'];
+
+export interface ProvenanceAlternative {
+  value: unknown;
+  source: string;
+  atMs?: number;
+}
+
+/** One field's provenance, in its expanded form. */
+export interface ProvenanceEntry {
+  label: ProvenanceLabel;
+  confidence: Confidence;
+  source?: string;
+  method?: string;
+  atMs?: number;
+  from?: string[];
+  reasons?: ProvenanceReason[];
+  alternatives?: ProvenanceAlternative[];
+}
+
+export type FieldProvenance = Record<string, ProvenanceEntry>;
+
+/** The wire key of the per-field map. */
+export const FIELD_PROVENANCE_KEY = 'fieldProvenance';
+
+const rank = (c: Confidence) => CONFIDENCE_LEVELS.indexOf(c);
+const minConfidence = (a: Confidence, b: Confidence): Confidence => (rank(a) <= rank(b) ? a : b);
+
+function ceilingOf(label: ProvenanceLabel): Confidence {
+  switch (label) {
+    case 'observed':
+    case 'measured':
+    case 'calculated':
+      return 'high';
+    case 'unknown':
+      return 'unknown';
+    default:
+      return 'medium';
+  }
+}
+
+function lowered(c: Confidence): Confidence {
+  return c === 'high' ? 'medium' : c === 'unknown' ? 'unknown' : 'low';
+}
+
+function sortReasons(rs: Iterable<ProvenanceReason>): ProvenanceReason[] {
+  return [...new Set(rs)].sort((a, b) => PROVENANCE_REASONS.indexOf(a) - PROVENANCE_REASONS.indexOf(b));
+}
+
+/** Adds one reason: a new reason lowers confidence a step (never below
+ *  low); `conflicting_sources` caps it at low. A repeat changes nothing. */
+export function withReason(e: ProvenanceEntry, r: ProvenanceReason): ProvenanceEntry {
+  if (e.reasons?.includes(r)) return e;
+  let confidence = lowered(e.confidence);
+  if (r === 'conflicting_sources') confidence = minConfidence(confidence, 'low');
+  return { ...e, confidence, reasons: sortReasons([...(e.reasons ?? []), r]) };
+}
+
+/** A value from `source`, at its label's ceiling, lowered by its reasons. */
+export function entry(
+  label: ProvenanceLabel,
+  source?: string,
+  opts: {
+    method?: string;
+    atMs?: number;
+    reasons?: readonly ProvenanceReason[];
+    alternatives?: ProvenanceAlternative[];
+  } = {},
+): ProvenanceEntry {
+  let e: ProvenanceEntry = { label, confidence: ceilingOf(label) };
+  if (source !== undefined) e.source = source;
+  if (opts.method !== undefined) e.method = opts.method;
+  if (opts.atMs !== undefined) e.atMs = opts.atMs;
+  for (const r of opts.reasons ?? []) e = withReason(e, r);
+  if (opts.alternatives?.length) e = withReason({ ...e, alternatives: opts.alternatives }, 'conflicting_sources');
+  return e;
+}
+
+export function unknownEntry(): ProvenanceEntry {
+  return { label: 'unknown', confidence: 'unknown' };
+}
+
+/** A lookup was tried and failed; the field itself is absent. */
+export function lookupFailed(source: string): ProvenanceEntry {
+  return entry('unknown', source, { reasons: ['lookup_failed'] });
+}
+
+/** As strong as the weakest input; inherits drop, partial-flow and
+ *  staleness reasons without lowering again. */
+export function calculated(method: string, inputs: Record<string, ProvenanceEntry>): ProvenanceEntry {
+  const names = Object.keys(inputs);
+  const confidence = names.reduce<Confidence>((c, n) => minConfidence(c, inputs[n].confidence), 'high');
+  const e: ProvenanceEntry = { label: 'calculated', confidence, method };
+  if (names.length) e.from = names;
+  const inherited = sortReasons(
+    names.flatMap((n) => (inputs[n].reasons ?? []).filter((r) => INHERITED_REASONS.includes(r))),
+  );
+  if (inherited.length) e.reasons = inherited;
+  return e;
+}
+
+/** Adds `stale` when the value is older than `maxAgeMs`. An entry without
+ *  `atMs` is as fresh as its event. */
+export function staleIf(e: ProvenanceEntry, nowMs: number, maxAgeMs: number): ProvenanceEntry {
+  return e.atMs !== undefined && nowMs - e.atMs > maxAgeMs ? withReason(e, 'stale') : e;
+}
+
+/** The source a bare-label entry stands for: the agent's own capture. */
+export const COMPACT_SOURCE = 'capture';
+
+/** The wire form: the bare label for a high-confidence `capture` entry
+ *  with nothing else; readers expand it back to `source: "capture"`. */
+export function serializeEntry(e: ProvenanceEntry): string | Record<string, unknown> {
+  const compact =
+    e.confidence === 'high' &&
+    e.source === COMPACT_SOURCE &&
+    e.method === undefined &&
+    e.atMs === undefined &&
+    !e.from?.length &&
+    !e.reasons?.length &&
+    !e.alternatives?.length;
+  if (compact) return e.label;
+  const out: Record<string, unknown> = { label: e.label, confidence: e.confidence };
+  if (e.source !== undefined) out.source = e.source;
+  if (e.method !== undefined) out.method = e.method;
+  if (e.atMs !== undefined) out.atMs = e.atMs;
+  if (e.from?.length) out.from = e.from;
+  if (e.reasons?.length) out.reasons = e.reasons;
+  if (e.alternatives?.length) out.alternatives = e.alternatives;
+  return out;
+}
+
+/** A `fieldProvenance` map as it is on the wire: compact or expanded entries. */
+export type WireFieldProvenance = Record<string, string | Record<string, unknown>>;
+
+/** Key order as Rust's BTreeMap gives it (code-unit order, the same as byte
+ *  order for the ASCII field names on the wire); not locale order. */
+function byCodeUnit(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+/** Relay-side provenance inputs for an event the relay builds (KAN-215). */
+export interface RelayProvenance {
+  nowMs: number;
+  /** When the value was looked up; for a cache hit, the original lookup. */
+  retrievedAtMs: number;
+  /** Overrides the registered maximum age (tests). */
+  maxAgeMs?: number;
+}
+
+export function serializeFieldProvenance(map: FieldProvenance): WireFieldProvenance {
+  return Object.fromEntries(
+    Object.keys(map)
+      .sort(byCodeUnit)
+      .map((k) => [k, serializeEntry(map[k])]),
+  ) as WireFieldProvenance;
+}
+
+const isOneOf = <T extends string>(set: readonly T[], v: unknown): v is T =>
+  typeof v === 'string' && (set as readonly string[]).includes(v);
+
+function readEntry(raw: unknown): ProvenanceEntry | undefined {
+  if (isOneOf(PROVENANCE_LABELS, raw)) return { label: raw, confidence: 'high', source: COMPACT_SOURCE };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  if (!isOneOf(PROVENANCE_LABELS, r.label) || !isOneOf(CONFIDENCE_LEVELS, r.confidence)) return undefined;
+  const e: ProvenanceEntry = { label: r.label, confidence: r.confidence };
+  if (typeof r.source === 'string') e.source = r.source;
+  if (typeof r.method === 'string') e.method = r.method;
+  if (typeof r.atMs === 'number' && Number.isFinite(r.atMs)) e.atMs = r.atMs;
+  if (Array.isArray(r.from)) e.from = r.from.filter((x): x is string => typeof x === 'string');
+  if (r.reasons !== undefined) {
+    if (!Array.isArray(r.reasons)) return undefined;
+    // The reason set grows: a code this reader doesn't know is dropped, and
+    // the entry's label and confidence are kept.
+    const known = r.reasons.filter((x): x is ProvenanceReason => isOneOf(PROVENANCE_REASONS, x));
+    if (known.length) e.reasons = known;
+  }
+  if (Array.isArray(r.alternatives)) {
+    e.alternatives = r.alternatives
+      .filter((a): a is Record<string, unknown> => !!a && typeof a === 'object' && typeof a.source === 'string')
+      .map((a) => ({
+        value: a.value,
+        source: a.source as string,
+        ...(typeof a.atMs === 'number' ? { atMs: a.atMs } : {}),
+      }));
+  }
+  return e;
+}
+
+/** Reads a wire `fieldProvenance` map. Untrusted input: an unreadable
+ *  entry is dropped, never thrown on. */
+export function readFieldProvenance(raw: unknown): FieldProvenance | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: FieldProvenance = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const e = readEntry(v);
+    if (e) out[k] = e;
+  }
+  return out;
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === 'object' && !Array.isArray(v);
+
+function isContainer(v: unknown): boolean {
+  if (isPlainObject(v)) return true;
+  return Array.isArray(v) && v.length > 0 && v.every(isPlainObject);
+}
+
+function isLookupFailedRaw(v: unknown): boolean {
+  return isPlainObject(v) && Array.isArray(v.reasons) && v.reasons.includes('lookup_failed');
+}
+
+/** Test helper, same rules as Rust's `uncovered`: paths that break "every
+ *  field labelled". Containers carry their own maps. */
+export function uncovered(value: unknown, structural: readonly string[]): string[] {
+  const out: string[] = [];
+  const walk = (v: unknown, at: string) => {
+    if (Array.isArray(v)) {
+      v.forEach((item, i) => walk(item, `${at}[${i}]`));
+      return;
+    }
+    if (!isPlainObject(v)) return;
+    const map = isPlainObject(v[FIELD_PROVENANCE_KEY]) ? (v[FIELD_PROVENANCE_KEY] as Record<string, unknown>) : undefined;
+    let needsMap = false;
+    for (const k of Object.keys(v).sort(byCodeUnit)) {
+      if (k === FIELD_PROVENANCE_KEY || structural.includes(k)) continue;
+      if (isContainer(v[k])) {
+        walk(v[k], `${at}.${k}`);
+        continue;
+      }
+      needsMap = true;
+      if (map && !(k in map)) out.push(`${at}.${k}`);
+    }
+    if (!map) {
+      if (needsMap) out.push(at);
+      return;
+    }
+    for (const k of Object.keys(map).sort(byCodeUnit)) {
+      if (!(k in v) && !isLookupFailedRaw(map[k])) out.push(`${at}.${FIELD_PROVENANCE_KEY}.${k}`);
+    }
+  };
+  walk(value, '$');
+  return out;
+}
+
+/** `PROVENANCE=1` turns per-field provenance on; anything else is off. */
+export function isProvenanceEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  return env.PROVENANCE === '1';
+}

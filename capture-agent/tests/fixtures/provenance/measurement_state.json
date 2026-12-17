@@ -1,0 +1,8 @@
+[
+  {"type":"measurement_state","id":"ms-1765700000000-0","kind":"traceroute","state":"running","clientRef":"ui-1",
+   "fieldProvenance":{"state":{"label":"observed","confidence":"high","source":"agent"}}},
+  {"type":"measurement_state","id":"ms-1765700000000-0","kind":"traceroute","state":"failed",
+   "failure":{"reason":"local_error","detail":"queue full",
+     "fieldProvenance":{"reason":{"label":"observed","confidence":"high","source":"agent"},"detail":{"label":"observed","confidence":"high","source":"agent"}}},
+   "fieldProvenance":{"state":{"label":"observed","confidence":"high","source":"agent"}}}
+]

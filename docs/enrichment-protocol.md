@@ -43,6 +43,31 @@ Field notes:
   absent for core-tier (IP-only) results.
 - `source` is `'cache'` for a cache hit, `'rdap'`/`'whois'` for a fresh
   lookup that actually reached a registry.
+- `fieldProvenance` (KAN-215, additive): only when the relay runs with
+  `PROVENANCE=1`. The `enrichment` object's map labels each ownership field
+  it carries as `inferred`, with the registry as `source` (a cache hit keeps
+  the original lookup's source) and `atMs` the lookup time (`fetchedAt`).
+  Past 14 days (the cache TTL) the entry gains `stale` and drops to `low`.
+  The event's own map labels `remoteAddr` (`observed`) and `remoteHostname`
+  (`inferred`/`reverse_dns`). On a fresh lookup, an extended-tier reverse DNS
+  or registrant lookup that was tried and failed labels the absent
+  `remoteHostname` or `registrant` `lookup_failed` (source `reverse_dns`, or
+  `rdap`/`whois` for the query that failed). A registrant from a domain RDAP
+  or WHOIS lookup carries that lookup's own source and time, on fresh results
+  and on cache hits alike: with the flag on, the cache entry also stores
+  `registrantSource` and `registrantFetchedAt`, which never go on the wire.
+  The browser keeps the `remoteHostname` entry on the connection row with the
+  name, across snapshot ticks, until `enrich clear`. `source` and `fetchedAt`
+  are structural. See
+  `docs/data-model.md` "Field provenance" and
+  `lib/__tests__/fixtures/provenance/connection_enrichment.json`:
+
+  ```json
+  "enrichment": {"org": "Example Org", "source": "rdap", "fetchedAt": "2026-12-17T12:00:00.000Z",
+    "fieldProvenance": {"org": {"label": "inferred", "confidence": "medium", "source": "rdap", "atMs": 1797508800000}}},
+  "fieldProvenance": {"remoteAddr": "observed",
+    "remoteHostname": {"label": "inferred", "confidence": "medium", "source": "reverse_dns"}}
+  ```
 - `remoteHostname` (top-level, sibling of `enrichment` — not nested inside
   it) is extended-tier only: the reverse-DNS PTR hostname resolved for
   `remoteAddr` as the prerequisite for the domain registrant lookup. Omitted

@@ -50,6 +50,14 @@ pub trait Measurement: Send + Sync + 'static {
         sink: SampleSink,
         cancel: CancelToken,
     ) -> impl Future<Output = Result<serde_json::Value, Failure>> + Send + 'static;
+
+    /// KAN-215: sets `fieldProvenance` on one sample value, in place (a
+    /// value may hold rows that carry their own maps). No default: every
+    /// kind says how its values were produced.
+    fn label_sample(value: &mut serde_json::Value);
+
+    /// KAN-215: as `label_sample`, for the summary.
+    fn label_summary(summary: &mut serde_json::Value);
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,10 +71,13 @@ pub enum RunnerEvent {
     },
     Sample {
         id: SessionId,
+        /// The session's kind, so a sample can be labelled (KAN-215).
+        kind: &'static str,
         sample: Sample,
     },
     Summary {
         id: SessionId,
+        kind: &'static str,
         summary: serde_json::Value,
     },
 }
@@ -98,6 +109,7 @@ impl CancelToken {
 #[derive(Clone)]
 pub struct SampleSink {
     id: SessionId,
+    kind: &'static str,
     store: Arc<Mutex<Store>>,
     events: broadcast::Sender<RunnerEvent>,
 }
@@ -112,6 +124,7 @@ impl SampleSink {
         if let Some(sample) = sample {
             let _ = self.events.send(RunnerEvent::Sample {
                 id: self.id.clone(),
+                kind: self.kind,
                 sample,
             });
         }
@@ -349,6 +362,7 @@ impl Runner {
             }
             let sink = SampleSink {
                 id: id.clone(),
+                kind: K::KIND,
                 store: me.inner.store.clone(),
                 events: me.inner.events.clone(),
             };
@@ -418,6 +432,7 @@ impl Runner {
         if let Some(summary) = summary {
             let _ = self.inner.events.send(RunnerEvent::Summary {
                 id: id.clone(),
+                kind,
                 summary,
             });
         }
@@ -483,6 +498,10 @@ mod tests {
         const KIND: &'static str = "fake";
         const VERSION: u16 = 1;
         const MAX_DEADLINE: Duration = Duration::from_secs(45);
+
+        fn label_sample(_value: &mut serde_json::Value) {}
+
+        fn label_summary(_summary: &mut serde_json::Value) {}
 
         fn validate(
             &self,
@@ -775,6 +794,10 @@ mod tests {
         const KIND: &'static str = "panics";
         const VERSION: u16 = 1;
         const MAX_DEADLINE: Duration = Duration::from_secs(45);
+
+        fn label_sample(_value: &mut serde_json::Value) {}
+
+        fn label_summary(_summary: &mut serde_json::Value) {}
         fn validate(
             &self,
             _t: IpAddr,
@@ -866,6 +889,7 @@ mod tests {
         sleep(Duration::from_millis(10)).await;
         let sink = SampleSink {
             id: id.clone(),
+            kind: "fake",
             store: r.store().clone(),
             events: r.inner.events.clone(),
         };

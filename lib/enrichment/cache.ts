@@ -54,7 +54,7 @@ export function hasOnlyFields(record: object, allowed: readonly string[]): boole
 }
 
 const RECORD_TEXT_FIELDS = ['org', 'asn', 'asnOrg', 'country', 'registrant'] as const;
-const RECORD_FIELDS = [...RECORD_TEXT_FIELDS, 'source', 'fetchedAt'];
+const RECORD_FIELDS = [...RECORD_TEXT_FIELDS, 'source', 'fetchedAt', 'registrantSource', 'registrantFetchedAt'];
 
 /** True for a stored record of the shape EnrichmentRecord describes. */
 export function isEnrichmentRecord(record: object): boolean {
@@ -64,7 +64,10 @@ export function isEnrichmentRecord(record: object): boolean {
     RECORD_TEXT_FIELDS.every((name) => isOptionalText(fields[name])) &&
     (fields.source === 'rdap' || fields.source === 'whois' || fields.source === 'cache') &&
     typeof fields.fetchedAt === 'string' &&
-    isOptionalText(fields.fetchedAt)
+    isOptionalText(fields.fetchedAt) &&
+    // KAN-215: the registrant's own lookup, kept only with PROVENANCE=1.
+    (fields.registrantSource === undefined || fields.registrantSource === 'rdap' || fields.registrantSource === 'whois') &&
+    isOptionalText(fields.registrantFetchedAt)
   );
 }
 

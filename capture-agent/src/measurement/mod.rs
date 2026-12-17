@@ -5,6 +5,7 @@
 
 pub mod config;
 pub mod dispatch;
+pub mod labels;
 pub mod runner;
 pub mod session;
 pub mod stats;

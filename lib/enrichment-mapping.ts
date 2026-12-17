@@ -1,6 +1,16 @@
 // lib/enrichment-mapping.ts
 import { EnrichmentRecord } from './enrichment/types';
 import { WhoisAllowlistEntry } from './enrichment/whois-client';
+import {
+  type FieldProvenance,
+  type RelayProvenance,
+  type WireFieldProvenance,
+  entry,
+  lookupFailed,
+  readFieldProvenance,
+  serializeFieldProvenance,
+  staleIf,
+} from './model';
 import { NetworkConnection } from './types';
 
 function asString(v: unknown): string | undefined {
@@ -119,27 +129,79 @@ export function buildEnrichmentEvent(
   // so `'remoteHostname' in event` cleanly distinguishes "resolved" from
   // "never attempted/failed."
   remoteHostname?: string,
-): { type: 'connection_enrichment'; connectionId: string; remoteAddr: string; remoteHostname?: string; enrichment: NetworkConnection['enrichment'] } {
-  return {
-    type: 'connection_enrichment',
+  // KAN-215, PROVENANCE=1: labels the event. Absent, the event is exactly
+  // as before. `source` names where a cache hit's record came from.
+  provenance?: RelayProvenance & {
+    source?: 'rdap' | 'whois';
+    /** Lookups that were tried and failed: their absent fields are
+     *  labelled lookup_failed (spec "Unknown, absent, failure"). */
+    failed?: { remoteHostname?: boolean; registrant?: 'rdap' | 'whois' };
+    /** The registrant's own lookup, when it came from a separate (domain
+     *  RDAP or WHOIS) query. */
+    registrant?: { source: 'rdap' | 'whois'; retrievedAtMs: number };
+  },
+): {
+  type: 'connection_enrichment';
+  connectionId: string;
+  remoteAddr: string;
+  remoteHostname?: string;
+  enrichment: EnrichmentRecord & { fieldProvenance?: WireFieldProvenance };
+  fieldProvenance?: WireFieldProvenance;
+} {
+  const event = {
+    type: 'connection_enrichment' as const,
     connectionId,
     remoteAddr,
     ...(remoteHostname ? { remoteHostname } : {}),
-    enrichment: { ...record },
+    enrichment: { ...record } as EnrichmentRecord & { fieldProvenance?: WireFieldProvenance },
   };
+  if (!provenance) return event;
+  const source = provenance.source ?? (record.source === 'cache' ? 'rdap' : record.source);
+  const maxAge = provenance.maxAgeMs ?? ENRICHMENT_MAX_AGE_MS;
+  const owned: FieldProvenance = {};
+  for (const f of ['org', 'asn', 'asnOrg', 'country', 'registrant'] as const) {
+    if (record[f] === undefined) continue;
+    const own = f === 'registrant' ? provenance.registrant : undefined;
+    owned[f] = staleIf(
+      entry('inferred', own?.source ?? source, { atMs: own?.retrievedAtMs ?? provenance.retrievedAtMs }),
+      provenance.nowMs,
+      maxAge,
+    );
+  }
+  if (record.registrant === undefined && provenance.failed?.registrant) {
+    owned.registrant = lookupFailed(provenance.failed.registrant);
+  }
+  if (Object.keys(owned).length) event.enrichment.fieldProvenance = serializeFieldProvenance(owned);
+  const top: FieldProvenance = { remoteAddr: entry('observed', 'capture') };
+  if (remoteHostname) top.remoteHostname = entry('inferred', 'reverse_dns');
+  else if (provenance.failed?.remoteHostname) top.remoteHostname = lookupFailed('reverse_dns');
+  return { ...event, fieldProvenance: serializeFieldProvenance(top) };
 }
+
+/** KAN-215: how old an ownership record may be before it is `stale`: the
+ *  enrichment cache's TTL (lib/enrichment.ts). */
+export const ENRICHMENT_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
 export function applyEnrichmentEvent(
   connections: NetworkConnection[],
-  event: { connectionId: string; enrichment: NetworkConnection['enrichment']; remoteHostname?: string },
+  event: {
+    connectionId: string;
+    enrichment: (Omit<NonNullable<NetworkConnection['enrichment']>, 'fieldProvenance'> & { fieldProvenance?: unknown }) | undefined;
+    remoteHostname?: string;
+    fieldProvenance?: unknown;
+  },
 ): NetworkConnection[] {
   const idx = connections.findIndex((c) => c.id === event.connectionId);
   if (idx === -1) return connections;
   const next = [...connections];
+  // KAN-215: the row keeps the looked-up hostname, so it keeps that
+  // field's entry from the event's top-level map too.
+  const hostnameEntry = event.remoteHostname ? readFieldProvenance(event.fieldProvenance)?.remoteHostname : undefined;
   next[idx] = {
     ...next[idx],
-    enrichment: event.enrichment,
+    enrichment: event.enrichment && readEnrichmentProvenance(event.enrichment),
     ...(event.remoteHostname ? { remoteHostname: event.remoteHostname } : {}),
+    ...(hostnameEntry ? { fieldProvenance: { ...next[idx].fieldProvenance, remoteHostname: hostnameEntry } } : {}),
   };
   return next;
 }
@@ -158,6 +220,9 @@ export function replaceConnections(previous: NetworkConnection[], next: NetworkC
       ...c,
       ...(old.enrichment !== undefined ? { enrichment: old.enrichment } : {}),
       ...(old.remoteHostname !== undefined ? { remoteHostname: old.remoteHostname } : {}),
+      ...(old.fieldProvenance?.remoteHostname
+        ? { fieldProvenance: { ...c.fieldProvenance, remoteHostname: old.fieldProvenance.remoteHostname } }
+        : {}),
     };
   };
   const fresh = next.filter((c) => !listed.has(c.id));
@@ -175,6 +240,21 @@ export function withoutEnrichment(connections: NetworkConnection[]): NetworkConn
   return connections.map((c) => {
     if (c.enrichment === undefined && c.remoteHostname === undefined) return c;
     const { enrichment: _enrichment, remoteHostname: _remoteHostname, ...rest } = c;
+    if (rest.fieldProvenance?.remoteHostname) {
+      const { remoteHostname: _entry, ...fieldProvenance } = rest.fieldProvenance;
+      return { ...rest, fieldProvenance };
+    }
     return rest;
   });
+}
+
+// KAN-215: the wire map is untrusted input; keep only readable entries.
+// Every place that stores an enrichment (connection rows, Hosts rollups)
+// goes through this.
+export function readEnrichmentProvenance<T extends { fieldProvenance?: unknown }>(
+  o: T,
+): Omit<T, 'fieldProvenance'> & { fieldProvenance?: FieldProvenance } {
+  const { fieldProvenance, ...rest } = o;
+  const fp = fieldProvenance === undefined ? undefined : readFieldProvenance(fieldProvenance);
+  return fp ? { ...rest, fieldProvenance: fp } : rest;
 }
