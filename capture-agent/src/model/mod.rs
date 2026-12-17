@@ -9,4 +9,7 @@ pub mod subject;
 pub use evidence::{EvidenceKind, EvidenceRef};
 pub use provenance::Completeness;
 pub use retention::RetentionClass;
-pub use subject::Subject;
+pub use subject::{
+    canonical_ip, canonical_mac, device_key, mac_randomized, AddressLink, DeviceKey, LinkSource,
+    Subject,
+};
