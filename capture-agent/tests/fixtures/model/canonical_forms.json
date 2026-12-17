@@ -12,7 +12,7 @@
   {"kind":"mac","input":" aa:bb:cc:dd:ee:ff","expected":null},
   {"kind":"mac","input":"","expected":null},
   {"kind":"ip","input":"192.0.2.1","expected":"192.0.2.1"},
-  {"kind":"ip","input":"0.0.0.0","expected":"0.0.0.0"},
+  {"kind":"ip","input":"10.0.0.255","expected":"10.0.0.255"},
   {"kind":"ip","input":"2001:DB8:0:0:0:0:0:1","expected":"2001:db8::1"},
   {"kind":"ip","input":"2001:db8:0:1:0:0:0:1","expected":"2001:db8:0:1::1"},
   {"kind":"ip","input":"2001:0:0:1:0:0:1:1","expected":"2001::1:0:0:1:1"},
