@@ -1,6 +1,6 @@
 # Measurement Provenance and Confidence (KAN-215) — Design Spec
 
-**Status:** draft for James's review. The decisions below are his (chat, 2026-12-17). Everything marked *(Claude's call)* is open to correction.
+**Status:** approved by James in chat, 2026-12-17. The decisions below are his (chat, 2026-12-17). Everything marked *(Claude's call)* is open to correction.
 
 **Issue:** KAN-215, under epic KAN-32. It is on the critical path: KAN-226 → KAN-210 → **KAN-215** → KAN-327 → KAN-328 → KAN-421 → KAN-423. It also blocks about 15 other issues, including KAN-220 (baselines), KAN-228 (correlation) and KAN-251 (device identity).
 
@@ -22,7 +22,7 @@ Today each path answers differently or not at all. A process name from a socket 
 
 1. **Every data event carries provenance.** That covers every event in `docs/data-model.md`'s event table. Control and state events (interface lists, `capture_file_*`, `agent_status`, `system_stats`, decryption status, policy/status/error replies) are the one exception. They report the agent's own state, not evidence about the network.
 2. **Every field is labelled.** There is no event-level default: each field of a data event has its own provenance entry.
-3. **Labels sit in an additive parallel map.** Field values stay exactly where they are, and each object gains a `provenance` map keyed by field name. Old readers ignore the map, and existing fixtures stay valid. It sits behind a flag, off by default (Standing Rule 6).
+3. **Labels sit in an additive parallel map.** Field values stay exactly where they are, and each object gains a `fieldProvenance` map keyed by field name. (Named `fieldProvenance`, not `provenance`, because KAN-226's measurement session already has a `provenance` field for its record-level provenance, which stays unchanged. James, 2026-12-17.) Old readers ignore the map, and existing fixtures stay valid. It sits behind a flag, off by default (Standing Rule 6).
 4. **Confidence is a closed level plus reason codes:** `high`, `medium`, `low` or `unknown`, with reasons from a registered set. There is no numeric score.
 5. **Delivery is in phased PRs, mixed events first.** The flag stays off until every family is done.
 6. **Conflicts keep one value plus alternatives.** The field keeps the value chosen by a documented precedence. Its entry lists the others under `alternatives`, adds the reason `conflicting_sources`, and caps confidence at `low`.
@@ -35,7 +35,7 @@ Today each path answers differently or not at all. A process name from a socket 
 |---|---|---|
 | Where | every data event | stored model only (live UI couldn't use it); control events too (labels bookkeeping as evidence) |
 | Granularity | every field | event default plus overrides; event level only (a mixed event takes its weakest label and understates the raw parts) |
-| Shape | parallel `provenance` map | wrapping each value as `{value, label}`, which breaks every event, mapper and fixture at once |
+| Shape | parallel `fieldProvenance` map | wrapping each value as `{value, label}`, which breaks every event, mapper and fixture at once |
 | Confidence | levels plus reason codes | a 0–1 score (false precision, needs calibration); reasons alone (every reader invents its own ranking) |
 | Conflicts | value plus `alternatives` | dropping the field on conflict (readers that ignore provenance lose it) |
 | Staleness | producer, registered max ages | each reader computing it from `atMs` (the rule is duplicated and drifts) |
@@ -97,10 +97,10 @@ The issue's seven labels, as a closed set. On the wire they are lowercase: `obse
 
 ### Where the map goes
 
-Each JSON object that holds data fields gains its own `provenance` map for its own fields:
-- an event's top-level fields are labelled in the event's `provenance`;
-- each row of an array (a connection, a hop, a rollup row) has its own `provenance`;
-- a nested object (e.g. `geo`) has its own `provenance`.
+Each JSON object that holds data fields gains its own `fieldProvenance` map for its own fields:
+- an event's top-level fields are labelled in the event's `fieldProvenance`;
+- each row of an array (a connection, a hop, a rollup row) has its own `fieldProvenance`;
+- a nested object (e.g. `geo`) has its own `fieldProvenance`.
 
 Keys are field names exactly as on the wire. Identifiers that only name things (`type`, `id`, `schemaVersion`, `sessionId`, `flowId`) are structural, not evidence. They carry no entry *(Claude's call)*; `docs/data-model.md` lists which fields are structural, per event.
 
@@ -160,14 +160,14 @@ A `calculated` entry names its inputs in `from`. Its confidence is its weakest i
 
 ## Flag
 
-`PROVENANCE=1` *(Claude's call)*. It is read by the agent and, for the events the relay produces (enrichment and GeoIP), by the relay. It is off by default and registered in `docs/feature-flags.md` as "in progress" until the last phase merges. With it off, no `provenance` key is sent and every existing fixture passes byte-identically.
+`PROVENANCE=1` *(Claude's call)*. It is read by the agent and, for the events the relay produces (enrichment and GeoIP), by the relay. It is off by default and registered in `docs/feature-flags.md` as "in progress" until the last phase merges. With it off, no `fieldProvenance` key is sent and every existing fixture passes byte-identically.
 
 ## Phases
 
 Each phase is one PR with its own plan, and the flag stays off throughout. The order follows decision 5: events that mix kinds of value first.
 
 1. **Mechanism and mixed events.**
-   - Shared types: `ProvenanceEntry`, `Label`, `Confidence`, `Reason`, the confidence rules and the compact form, in `capture_agent::model::provenance` and `lib/model.ts`.
+   - Shared types: `ProvenanceEntry`, `Label`, `Confidence`, `Reason`, the confidence rules and the compact form. The map is `fieldProvenance`; KAN-226's session `provenance` field is a different thing and stays as it is, in `capture_agent::model::provenance` and `lib/model.ts`.
    - The flag, and the coverage test helper (see Testing).
    - Events: `connections_snapshot`, `measurement_session`/`state`/`summary`, `measurement_sample`, `traceroute_hop`, and the relay's enrichment and GeoIP events.
 2. **Rollups and series:** `endpoint_rollup`, `conversation_rollup`, `protocol_hierarchy_update`, `service_time_update`, `io_buckets`, `tcp_samples`.
