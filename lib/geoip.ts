@@ -69,6 +69,15 @@ export class GeoIpClient extends EventEmitter {
     this.providerUrl = opts.providerUrl ?? ((ip) => `https://example-geoip-provider.invalid/lookup/${ip}`);
   }
 
+  /** The lookup service's host, for provenance `geoip:<host>` (KAN-215). */
+  private providerHost(ip: string): string {
+    try {
+      return new URL(this.providerUrl(ip)).host;
+    } catch {
+      return 'unknown';
+    }
+  }
+
   getMode(): GeoIpMode {
     return this.mode;
   }
@@ -101,6 +110,10 @@ export class GeoIpClient extends EventEmitter {
       this.emit('result', {
         ip,
         location: cached.record ? { ...(cached.record as unknown as GeoLocation), source: 'cache' } : null,
+        // KAN-215: every entry is stored with CACHE_TTL_MS, so this is when
+        // it was looked up.
+        retrievedAtMs: cached.expiresAt - CACHE_TTL_MS,
+        provider: this.providerHost(ip),
       });
       return;
     }
@@ -122,8 +135,9 @@ export class GeoIpClient extends EventEmitter {
         lon: coordinate(body?.lon),
         source: 'geoip',
       };
+      const retrievedAtMs = Date.now();
       await this.cache.setSuccess(`${ip}/32`, location as any, CACHE_TTL_MS);
-      this.emit('result', { ip, location });
+      this.emit('result', { ip, location, retrievedAtMs, provider: this.providerHost(ip) });
     } catch {
       this.emit('result', { ip, location: null });
     }

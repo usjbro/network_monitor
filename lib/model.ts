@@ -313,12 +313,24 @@ export function serializeEntry(e: ProvenanceEntry): string | Record<string, unkn
   return out;
 }
 
-export function serializeFieldProvenance(map: FieldProvenance): Record<string, unknown> {
+/** A `fieldProvenance` map as it is on the wire: compact or expanded entries. */
+export type WireFieldProvenance = Record<string, string | Record<string, unknown>>;
+
+/** Relay-side provenance inputs for an event the relay builds (KAN-215). */
+export interface RelayProvenance {
+  nowMs: number;
+  /** When the value was looked up; for a cache hit, the original lookup. */
+  retrievedAtMs: number;
+  /** Overrides the registered maximum age (tests). */
+  maxAgeMs?: number;
+}
+
+export function serializeFieldProvenance(map: FieldProvenance): WireFieldProvenance {
   return Object.fromEntries(
     Object.keys(map)
       .sort()
       .map((k) => [k, serializeEntry(map[k])]),
-  );
+  ) as WireFieldProvenance;
 }
 
 const isOneOf = <T extends string>(set: readonly T[], v: unknown): v is T =>

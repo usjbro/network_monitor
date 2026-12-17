@@ -11,6 +11,7 @@ import { RdapClient } from './enrichment/rdap-client';
 import { reverseDnsLookup } from './enrichment/reverse-dns';
 import { WHOIS_ALLOWLIST, queryWhois } from './enrichment/whois-client';
 import { extractIpRdap, extractDomainRdap, extractWhois, buildEnrichmentEvent } from './enrichment-mapping';
+import { type RelayProvenance, isProvenanceEnabled } from './model';
 import { EnrichmentRecord } from './enrichment/types';
 
 export type EnrichmentMode = 'off' | 'on-demand' | 'background';
@@ -378,7 +379,17 @@ export class EnrichmentClient extends EventEmitter {
       // and no generation check is needed; adding an await here needs one.
       this.logCacheHit(remoteAddr);
       if (cached.record) {
-        this.emit('result', buildEnrichmentEvent(connectionId, remoteAddr, { ...cached.record, source: 'cache' }));
+        const original = cached.record.source === 'cache' ? undefined : cached.record.source;
+        this.emit(
+          'result',
+          buildEnrichmentEvent(
+            connectionId,
+            remoteAddr,
+            { ...cached.record, source: 'cache' },
+            undefined,
+            relayProvenance(cached.record.fetchedAt, cached.expiresAt - CACHE_TTL_MS, original),
+          ),
+        );
       }
       return;
     }
@@ -479,7 +490,10 @@ export class EnrichmentClient extends EventEmitter {
       await this.cache.setSuccess(key, record, registrantRefused ? NEGATIVE_TTL_MS : CACHE_TTL_MS);
       this.checkLive(generation);
       for (const cid of waiters) {
-        this.emit('result', buildEnrichmentEvent(cid, remoteAddr, record, resolvedHostname));
+        this.emit(
+          'result',
+          buildEnrichmentEvent(cid, remoteAddr, record, resolvedHostname, relayProvenance(record.fetchedAt, Date.now())),
+        );
       }
     } catch (err) {
       if (generation !== this.generation) return; // dropped by clear(): nothing to report
@@ -647,4 +661,17 @@ function cidrKeyFromRdap(json: unknown): string | null {
     }
   }
   return null;
+}
+
+// KAN-215: provenance inputs with PROVENANCE=1, else undefined (the event is
+// unchanged). The record's own fetchedAt is the retrieval time; a cache
+// entry with an unreadable one falls back to expiresAt − TTL.
+function relayProvenance(
+  fetchedAt: string,
+  fallbackMs: number,
+  source?: 'rdap' | 'whois',
+): (RelayProvenance & { source?: 'rdap' | 'whois' }) | undefined {
+  if (!isProvenanceEnabled()) return undefined;
+  const parsed = Date.parse(fetchedAt);
+  return { nowMs: Date.now(), retrievedAtMs: Number.isFinite(parsed) ? parsed : fallbackMs, ...(source ? { source } : {}) };
 }

@@ -9,6 +9,8 @@ export interface RollupEnrichmentEvent {
 type HostEnrichment = Pick<Endpoint, 'remoteHostname' | 'enrichment'>;
 
 // Every ownership field: a result that differs in any of them is a new result.
+// Its provenance map (KAN-215) describes the fields, so it isn't compared.
+type OwnershipField = Exclude<keyof NonNullable<HostEnrichment['enrichment']>, 'fieldProvenance'>;
 const ENRICHMENT_FIELDS = Object.keys({
   org: true,
   asn: true,
@@ -17,7 +19,7 @@ const ENRICHMENT_FIELDS = Object.keys({
   registrant: true,
   source: true,
   fetchedAt: true,
-} satisfies Record<keyof NonNullable<HostEnrichment['enrichment']>, true>) as (keyof NonNullable<HostEnrichment['enrichment']>)[];
+} satisfies Record<OwnershipField, true>) as OwnershipField[];
 
 function sameEntry(a: HostEnrichment, b: HostEnrichment): boolean {
   if (a.remoteHostname !== b.remoteHostname || !a.enrichment !== !b.enrichment) return false;

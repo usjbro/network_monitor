@@ -73,6 +73,8 @@ export interface NetworkConnection {
     registrant?: string; // extended tier only (domain registrant)
     source: 'rdap' | 'whois' | 'cache';
     fetchedAt: string;
+    /** KAN-215, `PROVENANCE=1`: per-field provenance, read from the wire. */
+    fieldProvenance?: FieldProvenance;
   };
 }
 

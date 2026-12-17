@@ -1,6 +1,15 @@
 // lib/enrichment-mapping.ts
 import { EnrichmentRecord } from './enrichment/types';
 import { WhoisAllowlistEntry } from './enrichment/whois-client';
+import {
+  type FieldProvenance,
+  type RelayProvenance,
+  type WireFieldProvenance,
+  entry,
+  readFieldProvenance,
+  serializeFieldProvenance,
+  staleIf,
+} from './model';
 import { NetworkConnection } from './types';
 
 function asString(v: unknown): string | undefined {
@@ -119,26 +128,56 @@ export function buildEnrichmentEvent(
   // so `'remoteHostname' in event` cleanly distinguishes "resolved" from
   // "never attempted/failed."
   remoteHostname?: string,
-): { type: 'connection_enrichment'; connectionId: string; remoteAddr: string; remoteHostname?: string; enrichment: NetworkConnection['enrichment'] } {
-  return {
-    type: 'connection_enrichment',
+  // KAN-215, PROVENANCE=1: labels the event. Absent, the event is exactly
+  // as before. `source` names where a cache hit's record came from.
+  provenance?: RelayProvenance & { source?: 'rdap' | 'whois' },
+): {
+  type: 'connection_enrichment';
+  connectionId: string;
+  remoteAddr: string;
+  remoteHostname?: string;
+  enrichment: EnrichmentRecord & { fieldProvenance?: WireFieldProvenance };
+  fieldProvenance?: WireFieldProvenance;
+} {
+  const event = {
+    type: 'connection_enrichment' as const,
     connectionId,
     remoteAddr,
     ...(remoteHostname ? { remoteHostname } : {}),
-    enrichment: { ...record },
+    enrichment: { ...record } as EnrichmentRecord & { fieldProvenance?: WireFieldProvenance },
   };
+  if (!provenance) return event;
+  const source = provenance.source ?? (record.source === 'cache' ? 'rdap' : record.source);
+  const maxAge = provenance.maxAgeMs ?? ENRICHMENT_MAX_AGE_MS;
+  const owned: FieldProvenance = {};
+  for (const f of ['org', 'asn', 'asnOrg', 'country', 'registrant'] as const) {
+    if (record[f] === undefined) continue;
+    owned[f] = staleIf(entry('inferred', source, { atMs: provenance.retrievedAtMs }), provenance.nowMs, maxAge);
+  }
+  if (Object.keys(owned).length) event.enrichment.fieldProvenance = serializeFieldProvenance(owned);
+  const top: FieldProvenance = { remoteAddr: entry('observed', 'capture') };
+  if (remoteHostname) top.remoteHostname = entry('inferred', 'reverse_dns');
+  return { ...event, fieldProvenance: serializeFieldProvenance(top) };
 }
+
+/** KAN-215: how old an ownership record may be before it is `stale`: the
+ *  enrichment cache's TTL (lib/enrichment.ts). */
+export const ENRICHMENT_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
 export function applyEnrichmentEvent(
   connections: NetworkConnection[],
-  event: { connectionId: string; enrichment: NetworkConnection['enrichment']; remoteHostname?: string },
+  event: {
+    connectionId: string;
+    enrichment: (Omit<NonNullable<NetworkConnection['enrichment']>, 'fieldProvenance'> & { fieldProvenance?: unknown }) | undefined;
+    remoteHostname?: string;
+  },
 ): NetworkConnection[] {
   const idx = connections.findIndex((c) => c.id === event.connectionId);
   if (idx === -1) return connections;
   const next = [...connections];
   next[idx] = {
     ...next[idx],
-    enrichment: event.enrichment,
+    enrichment: event.enrichment && withReadProvenance(event.enrichment),
     ...(event.remoteHostname ? { remoteHostname: event.remoteHostname } : {}),
   };
   return next;
@@ -177,4 +216,13 @@ export function withoutEnrichment(connections: NetworkConnection[]): NetworkConn
     const { enrichment: _enrichment, remoteHostname: _remoteHostname, ...rest } = c;
     return rest;
   });
+}
+
+// KAN-215: the wire map is untrusted input; keep only readable entries.
+function withReadProvenance<T extends { fieldProvenance?: unknown }>(
+  o: T,
+): Omit<T, 'fieldProvenance'> & { fieldProvenance?: FieldProvenance } {
+  const { fieldProvenance, ...rest } = o;
+  const fp = fieldProvenance === undefined ? undefined : readFieldProvenance(fieldProvenance);
+  return fp ? { ...rest, fieldProvenance: fp } : rest;
 }

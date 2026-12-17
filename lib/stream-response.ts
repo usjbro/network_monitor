@@ -17,6 +17,7 @@ import { replyTypeFor } from './agent-request';
 import { EnrichmentClient, EnrichmentMode } from './enrichment';
 import { GeoIpClient } from './geoip';
 import { buildGeoHopEvent } from './geoip-mapping';
+import { isProvenanceEnabled } from './model';
 import { isDecryptedPayloadAllowed } from './decrypted-payload-gate';
 import { isRelayCallerAuthEnabled } from './relay-auth/flag';
 import { mapTracerouteHopEvent } from './agent-mapping';
@@ -64,8 +65,8 @@ export interface StreamEnrichmentClient {
 }
 
 export interface StreamGeoIpClient {
-  on(event: 'result', listener: (result: { ip: string; location: unknown }) => void): unknown;
-  off(event: 'result', listener: (result: { ip: string; location: unknown }) => void): unknown;
+  on(event: 'result', listener: (result: { ip: string; location: unknown; retrievedAtMs?: number; provider?: string }) => void): unknown;
+  off(event: 'result', listener: (result: { ip: string; location: unknown; retrievedAtMs?: number; provider?: string }) => void): unknown;
   getMode(): 'off' | 'on';
   lookup(ip: string): Promise<void> | void;
 }
@@ -298,10 +299,16 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
           }
         }
       };
-      onGeoResult = (result: { ip: string; location: unknown }) => {
+      onGeoResult = (result: { ip: string; location: unknown; retrievedAtMs?: number; provider?: string }) => {
         const context = hopContextByIp.get(result.ip);
         if (!context) return; // a result for a hop this stream never reported — nothing to correlate it to
-        offer(buildGeoHopEvent(result.ip, context.hopNumber, context.targetIp, result.location as any));
+        // KAN-215: labelled only with PROVENANCE=1; a fake client without
+        // the retrieval fields gets no labels.
+        const provenance =
+          isProvenanceEnabled() && result.retrievedAtMs !== undefined
+            ? { nowMs: Date.now(), retrievedAtMs: result.retrievedAtMs, provider: result.provider ?? 'unknown' }
+            : undefined;
+        offer(buildGeoHopEvent(result.ip, context.hopNumber, context.targetIp, result.location as any, provenance));
       };
 
       client.on('event', onEvent);
