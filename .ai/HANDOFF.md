@@ -1,3 +1,15 @@
+# KAN-215 phase 1 in review — 2026-12-17
+
+**Branch** `KAN-215-provenance` (worktree `.worktrees/provenance`): per-field provenance behind `PROVENANCE=1` (agent and relay), off by default; flag-off output byte-identical.
+- Rust: `model/provenance.rs` (labels, confidence rules, compact form = source `capture` only, `uncovered`), `measurement/labels.rs` (labels encoded measurement JSON; kinds label their own samples/summaries via `Measurement::label_sample`/`label_summary`), `flow.rs` `AppProtocolBasis`, `wire.rs` `connection_provenance`, `trace_route.rs` hop maps.
+- TS: `lib/model.ts` mirror and `readFieldProvenance`; mappers keep maps; relay labels `connection_enrichment` and `geo_hop_update` (`lib/enrichment*.ts`, `lib/geoip*.ts`, `lib/stream-response.ts`).
+- Docs: `docs/data-model.md` "Field provenance", wire/enrichment/geoip protocol docs, `docs/feature-flags.md`, `.env.example`.
+- Checks: see `.ai/TEST_STATUS.md`. Rulings and 7 deferred minors are in the PR body.
+
+**Next (James, 2026-12-17):** after KAN-215 is complete, reorder the backlog dashboard-first so each later issue's data flows into the dashboard as it lands; KAN-354 (approved next) folds into that order. Show James the order before working it. Phases 2–4 of KAN-215 are still to come.
+
+---
+
 # KAN-210 done; KAN-215 started — 2026-12-17
 
 **Shipped:** #426 (`31e3ba2`): the shared data model, with no wire change.
