@@ -58,7 +58,7 @@ describe('shared entry cases', () => {
 });
 
 describe('reading the wire', () => {
-  it('expands the compact form and drops unreadable entries', () => {
+  it('expands the compact form, drops unreadable entries and unknown reasons', () => {
     expect(
       readFieldProvenance({
         a: 'observed',
@@ -69,6 +69,8 @@ describe('reading the wire', () => {
     ).toEqual({
       a: { label: 'observed', confidence: 'high', source: 'capture' },
       b: { label: 'inferred', confidence: 'medium', source: 'process_lookup' },
+      // A reason a newer agent added is dropped; the entry stays.
+      d: { label: 'observed', confidence: 'high' },
     });
     expect(readFieldProvenance(undefined)).toBeUndefined();
     expect(readFieldProvenance('observed')).toBeUndefined();

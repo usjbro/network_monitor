@@ -814,6 +814,33 @@ describe('EnrichmentClient', () => {
       });
       expect(result.fieldProvenance?.remoteHostname).toEqual({ label: 'inferred', confidence: 'medium', source: 'reverse_dns' });
     }, 15_000);
+
+    it('no registrant lookup tried (no RDAP service, no WHOIS entry) gives no registrant entry', async () => {
+      const client = new TrackedClient({ dataDir: dir, fetchImpl: extendedTierFetch({}, ipOnly), reverseDnsFn: async () => 'host.example-no-rdap', queueOptions: FAST_QUEUE });
+      client.enable();
+      const resultPromise = new Promise((resolve) => client.once('result', resolve));
+      client.requestLookup('conn-1', '93.184.216.34');
+      const result = (await resultPromise) as Labelled;
+      expect(result.enrichment.fieldProvenance?.registrant).toBeUndefined();
+    }, 15_000);
+
+    it('a registrant from domain RDAP carries its own fetch time', async () => {
+      const domainRdapResponse = {
+        objectClassName: 'domain',
+        entities: [{ roles: ['registrant'], vcardArray: ['vcard', [['org', {}, 'text', 'Example Registrant Org']]] }],
+      };
+      const client = new TrackedClient({ dataDir: dir, fetchImpl: extendedTierFetch(domainRdapResponse, ipOnly), reverseDnsFn: async () => 'example.com', queueOptions: FAST_QUEUE });
+      client.enable();
+      const resultPromise = new Promise((resolve) => client.once('result', resolve));
+      client.requestLookup('conn-1', '93.184.216.34');
+      const result = (await resultPromise) as Labelled & { enrichment: { fetchedAt: string } };
+      const registrant = result.enrichment.fieldProvenance?.registrant as { source: string; atMs: number };
+      const org = result.enrichment.fieldProvenance?.org as { atMs: number };
+      expect(registrant.source).toBe('rdap');
+      // Looked up after the IP record, so never earlier than it.
+      expect(registrant.atMs).toBeGreaterThanOrEqual(org.atMs);
+      expect(typeof registrant.atMs).toBe('number');
+    }, 15_000);
   });
 
   it('extended tier: a domain-bootstrap fetch failure is isolated — the already-successful core-tier result still caches and emits, not silently discarded', async () => {

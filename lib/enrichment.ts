@@ -455,8 +455,10 @@ export class EnrichmentClient extends EventEmitter {
       // A registrant query refused while the log is backlogged is a local
       // condition, so the result is cached only briefly and tried again.
       let registrantRefused = false;
-      // KAN-215: extended-tier lookups that were tried and came back empty.
+      // KAN-215: extended-tier lookups that were tried, and how the
+      // registrant lookup ended.
       let hostnameTried = false;
+      let registrant: RegistrantOutcome;
       if (record.org && !record.registrant) {
         hostnameTried = true;
         try {
@@ -464,7 +466,7 @@ export class EnrichmentClient extends EventEmitter {
           this.checkLive(generation);
           if (remoteHostname) {
             resolvedHostname = remoteHostname;
-            await this.resolveRegistrant(remoteHostname, record, generation);
+            registrant = await this.resolveRegistrant(remoteHostname, record, generation);
           }
         } catch (err) {
           this.checkLive(generation); // dropped by clear(): nothing to report
@@ -484,7 +486,12 @@ export class EnrichmentClient extends EventEmitter {
           if (err === LOG_BACKLOGGED) {
             this.noteBacklog('queries');
             registrantRefused = true;
-          } else console.error('[enrichment] extended-tier registrant lookup failed:', errorLabel(err));
+          } else {
+            console.error('[enrichment] extended-tier registrant lookup failed:', errorLabel(err));
+            // A throw after the PTR resolved is the domain RDAP chain
+            // (its bootstrap or query) failing; a local refusal is not.
+            if (resolvedHostname) registrant = { failed: 'rdap' };
+          }
         }
       }
 
@@ -500,11 +507,16 @@ export class EnrichmentClient extends EventEmitter {
             remoteAddr,
             record,
             resolvedHostname,
-            relayProvenance(record.fetchedAt, Date.now(), undefined, {
-              remoteHostname: hostnameTried && !resolvedHostname,
-              // Domain RDAP is tried first (resolveRegistrant).
-              ...(resolvedHostname && !record.registrant ? { registrant: 'rdap' as const } : {}),
-            }),
+            relayProvenance(
+              record.fetchedAt,
+              Date.now(),
+              undefined,
+              {
+                remoteHostname: hostnameTried && !resolvedHostname,
+                ...(registrant && 'failed' in registrant ? { registrant: registrant.failed } : {}),
+              },
+              registrant && 'source' in registrant ? registrant : undefined,
+            ),
           ),
         );
       }
@@ -542,11 +554,17 @@ export class EnrichmentClient extends EventEmitter {
   // something is found; leaves it unset (surfaced as "Unavailable" in the UI,
   // Step 4) on any failure — never throws, mirroring the core-tier RDAP leg's
   // stale-on-failure posture just below in `lookup()`.
-  private async resolveRegistrant(hostname: string, record: EnrichmentRecord, generation: number): Promise<void> {
+  // Returns what produced the registrant, or which lookup failed (KAN-215
+  // provenance); undefined when nothing was tried or found.
+  private async resolveRegistrant(hostname: string, record: EnrichmentRecord, generation: number): Promise<RegistrantOutcome> {
     const domainCached = this.cache.getForDomain(hostname);
     if (domainCached && this.cache.isFresh(domainCached)) {
       if (domainCached.record) record.registrant = domainCached.record.registrant;
-      return; // fresh negative cache entry: no registrant, and no re-query.
+      const r = domainCached.record;
+      // A fresh negative cache entry: no registrant, and no re-query.
+      return r && r.registrant !== undefined && r.source !== 'cache'
+        ? { source: r.source, fetchedAt: r.fetchedAt }
+        : undefined;
     }
 
     if (!this.domainBootstrapPromise) {
@@ -581,11 +599,12 @@ export class EnrichmentClient extends EventEmitter {
       if (domainResult.ok) {
         const domainExtracted = extractDomainRdap(domainResult.json);
         record.registrant = domainExtracted.registrant;
-        await this.cache.setSuccess(hostname, { ...domainExtracted, source: 'rdap', fetchedAt: new Date().toISOString() }, CACHE_TTL_MS);
-      } else {
-        await this.cache.setNegative(hostname, NEGATIVE_TTL_MS);
+        const fetchedAt = new Date().toISOString();
+        await this.cache.setSuccess(hostname, { ...domainExtracted, source: 'rdap', fetchedAt }, CACHE_TTL_MS);
+        return record.registrant !== undefined ? { source: 'rdap', fetchedAt } : undefined;
       }
-      return;
+      await this.cache.setNegative(hostname, NEGATIVE_TTL_MS);
+      return { failed: 'rdap' };
     }
 
     // Not RDAP-eligible — fall through to the narrow legacy WHOIS allowlist.
@@ -595,7 +614,7 @@ export class EnrichmentClient extends EventEmitter {
     const whoisEntry = WHOIS_ALLOWLIST.find((e) => e.matches(hostname));
     if (!whoisEntry) {
       await this.cache.setNegative(hostname, NEGATIVE_TTL_MS);
-      return;
+      return undefined;
     }
     const whoisText = await this.send(generation, () => queryWhois(whoisEntry, hostname));
     this.checkLive(generation);
@@ -604,10 +623,12 @@ export class EnrichmentClient extends EventEmitter {
     if (whoisText) {
       const whoisExtracted = extractWhois(whoisText, whoisEntry);
       record.registrant = whoisExtracted.registrant ?? whoisExtracted.org;
-      await this.cache.setSuccess(hostname, { registrant: record.registrant, source: 'whois', fetchedAt: new Date().toISOString() }, CACHE_TTL_MS);
-    } else {
-      await this.cache.setNegative(hostname, NEGATIVE_TTL_MS);
+      const fetchedAt = new Date().toISOString();
+      await this.cache.setSuccess(hostname, { registrant: record.registrant, source: 'whois', fetchedAt }, CACHE_TTL_MS);
+      return record.registrant !== undefined ? { source: 'whois', fetchedAt } : undefined;
     }
+    await this.cache.setNegative(hostname, NEGATIVE_TTL_MS);
+    return { failed: 'whois' };
   }
 }
 
@@ -684,13 +705,25 @@ function relayProvenance(
   fallbackMs: number,
   source?: 'rdap' | 'whois',
   failed?: { remoteHostname?: boolean; registrant?: 'rdap' | 'whois' },
+  registrant?: { source: 'rdap' | 'whois'; fetchedAt: string },
 ): Parameters<typeof buildEnrichmentEvent>[4] {
   if (!isProvenanceEnabled()) return undefined;
   const parsed = Date.parse(fetchedAt);
+  const retrievedAtMs = Number.isFinite(parsed) ? parsed : fallbackMs;
+  const registrantAt = registrant ? Date.parse(registrant.fetchedAt) : NaN;
   return {
     nowMs: Date.now(),
-    retrievedAtMs: Number.isFinite(parsed) ? parsed : fallbackMs,
+    retrievedAtMs,
     ...(source ? { source } : {}),
     ...(failed ? { failed } : {}),
+    ...(registrant
+      ? { registrant: { source: registrant.source, retrievedAtMs: Number.isFinite(registrantAt) ? registrantAt : retrievedAtMs } }
+      : {}),
   };
 }
+
+/** How the extended-tier registrant lookup ended (KAN-215). */
+type RegistrantOutcome =
+  | { source: 'rdap' | 'whois'; fetchedAt: string }
+  | { failed: 'rdap' | 'whois' }
+  | undefined;

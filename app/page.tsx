@@ -64,7 +64,7 @@ import {
   type DeliveryLoss,
 } from '@/lib/agent-mapping';
 import { mapDecryptedPayloadEvent } from '@/lib/decrypted-mapping';
-import { applyEnrichmentEvent, replaceConnections, withoutEnrichment } from '@/lib/enrichment-mapping';
+import { applyEnrichmentEvent, readEnrichmentProvenance, replaceConnections, withoutEnrichment } from '@/lib/enrichment-mapping';
 import { ClosedTombstones } from '@/lib/closed-tombstones';
 import { CompleteTick, TickAssembler } from '@/lib/tick-assembler';
 import { EnrichmentMap, replaceHostRows, withEnrichment } from '@/lib/rollup-state';
@@ -584,7 +584,8 @@ export default function TerminalApp() {
         const changed = rollupEnrichment.current.record({
           remoteAddr: host,
           remoteHostname: data.remoteHostname,
-          enrichment: data.enrichment,
+          // KAN-215: the same read as the connection rows get.
+          enrichment: data.enrichment && readEnrichmentProvenance(data.enrichment),
         });
         const received = endpointRows.current;
         if (changed && received.some((e) => e.host === host)) {

@@ -347,8 +347,11 @@ function readEntry(raw: unknown): ProvenanceEntry | undefined {
   if (typeof r.atMs === 'number' && Number.isFinite(r.atMs)) e.atMs = r.atMs;
   if (Array.isArray(r.from)) e.from = r.from.filter((x): x is string => typeof x === 'string');
   if (r.reasons !== undefined) {
-    if (!Array.isArray(r.reasons) || !r.reasons.every((x) => isOneOf(PROVENANCE_REASONS, x))) return undefined;
-    e.reasons = r.reasons as ProvenanceReason[];
+    if (!Array.isArray(r.reasons)) return undefined;
+    // The reason set grows: a code this reader doesn't know is dropped, and
+    // the entry's label and confidence are kept.
+    const known = r.reasons.filter((x): x is ProvenanceReason => isOneOf(PROVENANCE_REASONS, x));
+    if (known.length) e.reasons = known;
   }
   if (Array.isArray(r.alternatives)) {
     e.alternatives = r.alternatives

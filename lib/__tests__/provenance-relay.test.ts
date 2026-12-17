@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildEnrichmentEvent } from '../enrichment-mapping';
+import { buildEnrichmentEvent, readEnrichmentProvenance } from '../enrichment-mapping';
 import { GeoIpClient } from '../geoip';
 import { buildGeoHopEvent } from '../geoip-mapping';
 import { readFieldProvenance, uncovered } from '../model';
@@ -58,6 +58,22 @@ describe('connection_enrichment', () => {
     });
     expect(readFieldProvenance(hit.enrichment.fieldProvenance)?.org?.source).toBe('whois');
   });
+  it('a registrant from WHOIS is labelled with WHOIS and its own time', () => {
+    const e = buildEnrichmentEvent('c', '93.184.216.34', { ...fresh.args.record, registrant: 'Reg Inc' }, 'h.example', {
+      nowMs: fresh.nowMs,
+      retrievedAtMs: fresh.retrievedAtMs,
+      registrant: { source: 'whois', retrievedAtMs: 42 },
+    });
+    expect(readFieldProvenance(e.enrichment.fieldProvenance)?.registrant).toEqual({
+      label: 'inferred', confidence: 'low', source: 'whois', atMs: 42, reasons: ['stale'],
+    });
+  });
+  it('the browser reads the map before storing it (rows and rollups alike)', () => {
+    const read = readEnrichmentProvenance({ ...fresh.args.record, fieldProvenance: { org: 'observed', asn: 7 } });
+    expect(read.fieldProvenance).toEqual({ org: { label: 'observed', confidence: 'high', source: 'capture' } });
+    expect('fieldProvenance' in readEnrichmentProvenance(fresh.args.record)).toBe(false);
+  });
+
   it('flag off: today\'s shape', () => {
     expect(enrichment(fresh, false)).toStrictEqual(strip(fresh.expected));
   });

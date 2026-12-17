@@ -144,7 +144,7 @@ Each object with evidence fields gains a `fieldProvenance` map, keyed by field n
 
 **Confidence:** `high`, `medium`, `low`, `unknown`. The ceiling is `high` for `observed`, `measured` and `calculated`; `medium` for `inferred`, `geolocated` and `estimated`; `unknown` for `unknown`. Each distinct reason lowers it one step, never below `low`. `conflicting_sources` caps it at `low`. A `calculated` value is as strong as its weakest input and inherits the inputs' `capture_drops`, `partial_flow` and `stale` reasons.
 
-**Reasons:** `stale`, `conflicting_sources`, `lookup_failed`, `capture_drops`, `partial_flow`, `insufficient_samples`, `single_source`, `heuristic`.
+**Reasons:** `stale`, `conflicting_sources`, `lookup_failed`, `capture_drops`, `partial_flow`, `insufficient_samples`, `single_source`, `heuristic`. The set grows: a reader drops a reason code it doesn't know and keeps the entry; an entry with an unknown label or confidence is dropped.
 
 **Staleness:** the producer adds `stale` when `now − atMs` exceeds the registered age: ownership (RDAP/WHOIS) 14 days, GeoIP 30 days (each cache's TTL), process lookup 5 s.
 
@@ -160,7 +160,7 @@ Each object with evidence fields gains a `fieldProvenance` map, keyed by field n
 | `measurement_state`, `measurement_session` | state, timestamps, interface, `samplesDropped` and failure fields `observed`/`agent` (a null value is `unknown`); `target.resolved` `calculated` `ip_literal/1`; `addressFamily` `calculated` `family/1`; `deadlineAtMs` `calculated`; `samplesTruncated` `calculated` |
 | `measurement_sample`, `measurement_summary` (traceroute) | `atMs` `observed`/`agent`; `address`/`rttUs`/`observedRttUs` `measured`/`trace_route`, `unknown` when null (no reply); counts and `reachedTarget` `calculated` |
 | `traceroute_hop` | `hopIp`/`rttMs` `measured`/`trace_route`, only when present |
-| `connection_enrichment` (relay) | ownership fields `inferred`/`rdap` or `whois` with `atMs`, then the 14-day staleness rule; `remoteHostname` `inferred`/`reverse_dns`; `remoteAddr` `observed`; a reverse-DNS or registrant lookup that was tried and failed labels the absent field `lookup_failed` |
+| `connection_enrichment` (relay) | ownership fields `inferred`/`rdap` or `whois` with `atMs`, then the 14-day staleness rule; `remoteHostname` `inferred`/`reverse_dns`; `remoteAddr` `observed`; a reverse-DNS or registrant lookup that was tried and failed labels the absent field `lookup_failed`; a registrant from domain RDAP or WHOIS carries that lookup's own source and time |
 | `geo_hop_update` (relay) | location fields `geolocated`/`geoip:<host>` with `atMs`, then the 30-day rule; `hopIp` `measured`; a failed lookup labels `location` `lookup_failed` |
 
 ### Unknown, absent, zero

@@ -136,6 +136,9 @@ export function buildEnrichmentEvent(
     /** Lookups that were tried and failed: their absent fields are
      *  labelled lookup_failed (spec "Unknown, absent, failure"). */
     failed?: { remoteHostname?: boolean; registrant?: 'rdap' | 'whois' };
+    /** The registrant's own lookup, when it came from a separate (domain
+     *  RDAP or WHOIS) query. */
+    registrant?: { source: 'rdap' | 'whois'; retrievedAtMs: number };
   },
 ): {
   type: 'connection_enrichment';
@@ -158,7 +161,12 @@ export function buildEnrichmentEvent(
   const owned: FieldProvenance = {};
   for (const f of ['org', 'asn', 'asnOrg', 'country', 'registrant'] as const) {
     if (record[f] === undefined) continue;
-    owned[f] = staleIf(entry('inferred', source, { atMs: provenance.retrievedAtMs }), provenance.nowMs, maxAge);
+    const own = f === 'registrant' ? provenance.registrant : undefined;
+    owned[f] = staleIf(
+      entry('inferred', own?.source ?? source, { atMs: own?.retrievedAtMs ?? provenance.retrievedAtMs }),
+      provenance.nowMs,
+      maxAge,
+    );
   }
   if (record.registrant === undefined && provenance.failed?.registrant) {
     owned.registrant = lookupFailed(provenance.failed.registrant);
@@ -187,7 +195,7 @@ export function applyEnrichmentEvent(
   const next = [...connections];
   next[idx] = {
     ...next[idx],
-    enrichment: event.enrichment && withReadProvenance(event.enrichment),
+    enrichment: event.enrichment && readEnrichmentProvenance(event.enrichment),
     ...(event.remoteHostname ? { remoteHostname: event.remoteHostname } : {}),
   };
   return next;
@@ -229,7 +237,9 @@ export function withoutEnrichment(connections: NetworkConnection[]): NetworkConn
 }
 
 // KAN-215: the wire map is untrusted input; keep only readable entries.
-function withReadProvenance<T extends { fieldProvenance?: unknown }>(
+// Every place that stores an enrichment (connection rows, Hosts rollups)
+// goes through this.
+export function readEnrichmentProvenance<T extends { fieldProvenance?: unknown }>(
   o: T,
 ): Omit<T, 'fieldProvenance'> & { fieldProvenance?: FieldProvenance } {
   const { fieldProvenance, ...rest } = o;

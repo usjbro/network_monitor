@@ -1,3 +1,15 @@
+# KAN-215 provenance phase 1 — 2026-12-17
+
+Branch `KAN-215-provenance`, macOS, local. Full CLAUDE.md §4 from a clean tree at 6ebf831, then the review-fix commit 5f3f89e:
+- Rust: `cargo fmt --check` (agent and fuzz), `cargo test --locked --no-fail-fast` (1,342 passed, 23 binaries), `cargo clippy --all-targets --locked -- -D warnings`: pass. Existing wire fixtures unchanged; flag-off output byte-identical (tested per event family).
+- Web: `npx vitest run` 2,723 passed after the /code-review fixes, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass.
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing.
+- An early full Rust run failed 3 `follow_replay` tests because an outside release `capture-agent` (not this session's) held 127.0.0.1:9990; after it stopped, the rerun passed.
+- Fresh whole-branch review (Opus): 1 Critical (failed GeoIP lookup unlabelled) and 1 Important (enrichment never used `lookup_failed`), both fixed test-first in 5f3f89e; 7 Minor deferred. `/security-review`: no findings. `/code-review` (medium): 6 Important; 4 fixed test-first (registrant source/time, registrant lookup_failed only for a real failure, unknown reasons kept-entry, Hosts rollup reads the map), 2 ruled phase 2 (browser state doesn't keep the event-level maps; no UI reads them in phase 1).
+- Not run: Playwright (no UI change), `deploy/test-mtls-rejection.sh` (no deploy change).
+
+---
+
 # KAN-210 unified data model — 2026-12-17
 
 Branch `KAN-210-data-model` at f011389, macOS, local:
