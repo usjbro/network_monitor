@@ -710,7 +710,7 @@ function relayProvenance(
   if (!isProvenanceEnabled()) return undefined;
   const parsed = Date.parse(fetchedAt);
   const retrievedAtMs = Number.isFinite(parsed) ? parsed : fallbackMs;
-  const registrantAt = registrant ? Date.parse(registrant.fetchedAt) : NaN;
+  const registrantAt = registrant ? Date.parse(registrant.fetchedAt) : Number.NaN;
   return {
     nowMs: Date.now(),
     retrievedAtMs,

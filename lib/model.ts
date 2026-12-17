@@ -316,6 +316,13 @@ export function serializeEntry(e: ProvenanceEntry): string | Record<string, unkn
 /** A `fieldProvenance` map as it is on the wire: compact or expanded entries. */
 export type WireFieldProvenance = Record<string, string | Record<string, unknown>>;
 
+/** Key order as Rust's BTreeMap gives it (code-unit order, the same as byte
+ *  order for the ASCII field names on the wire); not locale order. */
+function byCodeUnit(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
 /** Relay-side provenance inputs for an event the relay builds (KAN-215). */
 export interface RelayProvenance {
   nowMs: number;
@@ -328,7 +335,7 @@ export interface RelayProvenance {
 export function serializeFieldProvenance(map: FieldProvenance): WireFieldProvenance {
   return Object.fromEntries(
     Object.keys(map)
-      .sort()
+      .sort(byCodeUnit)
       .map((k) => [k, serializeEntry(map[k])]),
   ) as WireFieldProvenance;
 }
@@ -401,7 +408,7 @@ export function uncovered(value: unknown, structural: readonly string[]): string
     if (!isPlainObject(v)) return;
     const map = isPlainObject(v[FIELD_PROVENANCE_KEY]) ? (v[FIELD_PROVENANCE_KEY] as Record<string, unknown>) : undefined;
     let needsMap = false;
-    for (const k of Object.keys(v).sort()) {
+    for (const k of Object.keys(v).sort(byCodeUnit)) {
       if (k === FIELD_PROVENANCE_KEY || structural.includes(k)) continue;
       if (isContainer(v[k])) {
         walk(v[k], `${at}.${k}`);
@@ -414,7 +421,7 @@ export function uncovered(value: unknown, structural: readonly string[]): string
       if (needsMap) out.push(at);
       return;
     }
-    for (const k of Object.keys(map).sort()) {
+    for (const k of Object.keys(map).sort(byCodeUnit)) {
       if (!(k in v) && !isLookupFailedRaw(map[k])) out.push(`${at}.${FIELD_PROVENANCE_KEY}.${k}`);
     }
   };

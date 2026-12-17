@@ -14,6 +14,7 @@ import {
   lookupFailed,
   readFieldProvenance,
   serializeEntry,
+  serializeFieldProvenance,
   staleIf,
   unknownEntry,
   uncovered,
@@ -74,6 +75,13 @@ describe('reading the wire', () => {
     });
     expect(readFieldProvenance(undefined)).toBeUndefined();
     expect(readFieldProvenance('observed')).toBeUndefined();
+  });
+});
+
+describe('key order', () => {
+  it('matches Rust BTreeMap order (code units), not locale order', () => {
+    const e = entry('observed', 'capture');
+    expect(Object.keys(serializeFieldProvenance({ b: e, B: e, a: e }))).toEqual(['B', 'a', 'b']);
   });
 });
 
