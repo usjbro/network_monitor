@@ -57,8 +57,20 @@ impl FlowKey {
     }
 }
 
+/// KAN-215: how a flow's application protocol was named, for its
+/// provenance label: decoded from payload, guessed from the port, or not
+/// named at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppProtocolBasis {
+    Decoded,
+    Port,
+    #[default]
+    None,
+}
+
 struct FlowState {
     app_layer_protocol: String,
+    app_protocol_basis: AppProtocolBasis,
     encryption: String,
     established: bool,
     fin_seen: bool,
@@ -97,6 +109,7 @@ impl Default for FlowState {
     fn default() -> Self {
         FlowState {
             app_layer_protocol: "Unknown".to_string(),
+            app_protocol_basis: AppProtocolBasis::None,
             encryption: "None".to_string(),
             established: false,
             fin_seen: false,
@@ -157,6 +170,11 @@ pub fn random_epoch() -> u64 {
 pub struct FlowSnapshot {
     pub key: FlowKey,
     pub app_layer_protocol: String,
+    /// KAN-215: how `app_layer_protocol` was named.
+    pub app_protocol_basis: AppProtocolBasis,
+    /// KAN-215: payload-carrying segments behind `packet_loss`; 0 means the
+    /// loss figure has no basis.
+    pub loss_segments: u64,
     pub status: String,
     pub encryption: String,
     pub rx_speed: f64,
@@ -871,10 +889,12 @@ impl FlowTable {
 
         match l7 {
             L7Info::Http { .. } | L7Info::HttpResponse { .. } => {
-                state.app_layer_protocol = "HTTP".to_string()
+                state.app_layer_protocol = "HTTP".to_string();
+                state.app_protocol_basis = AppProtocolBasis::Decoded;
             }
             L7Info::Dns { .. } | L7Info::DnsResponse { .. } => {
-                state.app_layer_protocol = "DNS".to_string()
+                state.app_layer_protocol = "DNS".to_string();
+                state.app_protocol_basis = AppProtocolBasis::Decoded;
             }
             L7Info::TlsClientHello {
                 ja3,
@@ -883,6 +903,7 @@ impl FlowTable {
                 ..
             } => {
                 state.app_layer_protocol = "HTTPS/TLS".to_string();
+                state.app_protocol_basis = AppProtocolBasis::Decoded;
                 state.encryption = "TLS".to_string();
                 // First ClientHello wins: a flow has exactly one handshake,
                 // so once a JA3 fingerprint is recorded, later packets on
@@ -911,6 +932,7 @@ impl FlowTable {
                 if state.app_layer_protocol == "Unknown" {
                     if let Some(name) = well_known_protocol(remote_port) {
                         state.app_layer_protocol = name.to_string();
+                        state.app_protocol_basis = AppProtocolBasis::Port;
                     }
                 }
             }
@@ -1081,6 +1103,8 @@ impl FlowTable {
             result.push(FlowSnapshot {
                 key: key.clone(),
                 app_layer_protocol: state.app_layer_protocol.clone(),
+                app_protocol_basis: state.app_protocol_basis,
+                loss_segments: state.segments,
                 status: status.to_string(),
                 encryption: state.encryption.clone(),
                 rx_speed: state.rx_bytes_this_tick as f64 / elapsed_s,
@@ -2553,6 +2577,38 @@ mod tests {
             .map(|(_, n)| n)
             .expect("DNS node");
         assert_eq!(dns.bytes, 40);
+    }
+
+    #[test]
+    fn app_protocol_basis_says_how_the_protocol_was_named() {
+        // KAN-215: a port guess is `Port`, a decoded payload is `Decoded`
+        // (and wins over an earlier guess), nothing at all is `None`.
+        let mut table = FlowTable::new(vec!["192.168.1.10".to_string()]);
+        let ack = TcpFlags {
+            ack: true,
+            ..Default::default()
+        };
+        table.observe(&tcp_packet_to(true, ack, 80), &L7Info::None, 0);
+        table.observe(&tcp_packet_to(true, ack, 9999), &L7Info::None, 0);
+        let basis = |table: &mut FlowTable, port: u16| {
+            table
+                .snapshot(1_000)
+                .into_iter()
+                .find(|s| s.key.remote_port == port)
+                .map(|s| (s.app_protocol_basis, s.loss_segments))
+                .unwrap()
+        };
+        assert_eq!(basis(&mut table, 80).0, AppProtocolBasis::Port);
+        assert_eq!(basis(&mut table, 9999), (AppProtocolBasis::None, 0));
+        table.observe(
+            &tcp_packet_to(true, ack, 80),
+            &L7Info::Http {
+                method: "GET".into(),
+                path: "/".into(),
+            },
+            0,
+        );
+        assert_eq!(basis(&mut table, 80).0, AppProtocolBasis::Decoded);
     }
 
     #[test]

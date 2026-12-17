@@ -1,5 +1,5 @@
 import { EVIDENCE_KINDS } from './model';
-import type { EvidenceRef, Subject } from './model';
+import type { EvidenceRef, FieldProvenance, Subject } from './model';
 
 export type OSILayerNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
@@ -34,6 +34,8 @@ export interface OSILayerInfo {
 
 export interface NetworkConnection {
   id: string;
+  /** KAN-215, `PROVENANCE=1`: one entry per field (lib/model.ts). */
+  fieldProvenance?: FieldProvenance;
   protocol: string;
   appLayerProtocol: string;
   transportProtocol: 'TCP' | 'UDP' | 'SCTP' | 'ICMP' | 'RAW';

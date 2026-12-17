@@ -2915,6 +2915,9 @@ async fn main() -> std::io::Result<()> {
     // read" shape as `current_interface` just above.
     let current_link_type = Arc::new(Mutex::new(link_type));
 
+    // KAN-215: per-field provenance on data events, only with `PROVENANCE=1`.
+    let provenance_on =
+        capture_agent::model::provenance::enabled(std::env::var("PROVENANCE").ok().as_deref());
     let (tx, _rx) = broadcast::channel::<String>(1024);
     // KAN-226: the measurement framework, only with `MEASUREMENTS=1`. One
     // runner and store for the process; its events go to every client
@@ -4159,7 +4162,13 @@ async fn main() -> std::io::Result<()> {
                         sparkline: vec![],
                         ja3_fingerprint: snap.ja3_fingerprint.clone(),
                         ja3_label: snap.ja3_label.map(|s| s.to_string()),
-                    };
+                        field_provenance: None,
+                    }
+                    .with_provenance(
+                        provenance_on,
+                        snap.app_protocol_basis,
+                        snap.loss_segments,
+                    );
                     connections.push(connection);
                 }
                 // KAN-314: the whole list, in parts, instead of one
@@ -8401,6 +8410,7 @@ mod delivery_tests {
             sparkline: vec![],
             ja3_fingerprint: None,
             ja3_label: None,
+            field_provenance: None,
         };
         // A connection-sized filler state line. The writer never looks at
         // a line's type, and 10,000 of them per tick (rather than ten

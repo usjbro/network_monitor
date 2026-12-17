@@ -1,3 +1,4 @@
+import { type FieldProvenance, readFieldProvenance } from './model';
 import { AgentStatus, SECURITY_CONFIDENCE_LEVELS, SECURITY_ERROR_REASONS, SECURITY_EVIDENCE_KINDS, SECURITY_FINDING_STATES, SECURITY_GRADES, SECURITY_VISIBILITY_GAPS, SecurityError, SecurityEvidence, SecurityFinding, SecuritySubject, SCAN_BACKOFF_ACTIONS, SCAN_CHANGE_KINDS, SCAN_ERROR_REASONS, SCAN_FAILURE_REASONS, SCAN_PORT_STATES, ScanBackoff, ScanChange, ScanError, ScanJob, ScanJobDetail, ScanJobList, ScanPolicyStatus, ScanPort, ScanResult, ScanRule, MEASUREMENT_ERROR_REASONS, MEASUREMENT_FAILURE_REASONS, MEASUREMENT_STATES, MeasurementError, MeasurementFailure, MeasurementListEntry, MeasurementSample, MeasurementSession, MeasurementState, MeasurementStateUpdate, MeasurementStoreStats, CaptureConfig, CaptureFileStatus, CaptureStats, Conversation, DecryptionDirection, DecryptionStatus, Endpoint, Finding, FOLLOW_LIMITS, FollowDirectionPage, FollowGap, FollowMask, FollowResponse, FollowTurn, IoAggregateBucket, IoAggregateFn, IoBucket, IoBuckets, IoPlainBucket, IoNotObserved, IoNotObservedReason, IoSeriesStatus, NetworkConnection, NetworkInterface, OSILayerInfo, OSILayerNumber, PacketFrame, ProtocolNode, RollupBounds, RollupTraffic, RollupUpdate, ServiceTimeSummary, SystemStats, TCP_LABEL_TEXT_MAX, TCP_SAMPLE_MARK, TcpSample, TcpSampleLabel, TcpSamplesPage, TcpSamplesRelativeTo, TracerouteHop } from './types';
 import { STATIC_LAYER_INFO } from './osi-engine';
 
@@ -45,7 +46,15 @@ export function mapConnectionEvent(json: unknown): NetworkConnection {
     sparkline: requireField(w, 'sparkline'),
     ja3Fingerprint: w.ja3Fingerprint as string | undefined,
     ja3Label: w.ja3Label as string | undefined,
+    ...withFieldProvenance(w),
   };
+}
+
+// KAN-215, PROVENANCE=1: the row's per-field map, read defensively. With
+// the flag off the agent sends none and the key is left out entirely.
+function withFieldProvenance(w: Record<string, unknown>): { fieldProvenance?: FieldProvenance } {
+  const fp = readFieldProvenance(w.fieldProvenance);
+  return fp ? { fieldProvenance: fp } : {};
 }
 
 // Accepts the full `traceroute_hop` event envelope, not just its payload —

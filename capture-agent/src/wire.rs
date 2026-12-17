@@ -1,6 +1,7 @@
-use crate::flow::{ConversationSnapshot, EndpointSnapshot, FlowKey, FlowTable};
+use crate::flow::{AppProtocolBasis, ConversationSnapshot, EndpointSnapshot, FlowKey, FlowTable};
 use crate::measurement::store::StoreStats;
 use crate::measurement::{Failure, Sample, Session, SessionId, State};
+use crate::model::FieldProvenance;
 use crate::rollup::{Bounds, Traffic};
 use crate::tcp_samples::{
     flag, mark, relative_seq, LabelKind, RingView, TcpSample, TcpSampleStore,
@@ -38,6 +39,116 @@ pub struct ConnectionJson {
     pub ja3_fingerprint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ja3_label: Option<String>,
+    /// KAN-215, `PROVENANCE=1`: one entry per field. Absent with the flag
+    /// off, so the row is byte-identical to before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
+}
+
+/// KAN-215: `connections_snapshot` fields that name things rather than
+/// report evidence, so they carry no provenance entry.
+pub const CONNECTIONS_STRUCTURAL: &[&str] = &["type", "tick", "part", "parts", "id"];
+
+impl ConnectionJson {
+    /// Attaches the row's provenance when `on` (spec phase 1 label table).
+    pub fn with_provenance(
+        mut self,
+        on: bool,
+        basis: AppProtocolBasis,
+        loss_segments: u64,
+    ) -> Self {
+        if on {
+            self.field_provenance = Some(connection_provenance(&self, basis, loss_segments));
+        }
+        self
+    }
+}
+
+/// The per-field provenance of one connection row
+/// (`docs/data-model.md` "Provenance").
+pub fn connection_provenance(
+    c: &ConnectionJson,
+    basis: AppProtocolBasis,
+    loss_segments: u64,
+) -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E, Reason};
+    let observed = || E::new(Label::Observed, "capture");
+    let mut m = FieldProvenance::new();
+    for f in [
+        "localAddr",
+        "localPort",
+        "remoteAddr",
+        "remotePort",
+        "transportProtocol",
+        "rxBytesTotal",
+        "txBytesTotal",
+    ] {
+        m.insert(f, observed());
+    }
+    let app = match basis {
+        AppProtocolBasis::Decoded => observed(),
+        AppProtocolBasis::Port => E::new(Label::Inferred, "capture")
+            .method("port_map/1")
+            .reason(Reason::Heuristic),
+        AppProtocolBasis::None => E::unknown(),
+    };
+    m.insert("protocol", app.clone());
+    m.insert("appLayerProtocol", app);
+    m.insert(
+        "osiStack",
+        E::calculated(
+            "osi_stack/1",
+            &[("transportProtocol", &m["transportProtocol"])],
+        ),
+    );
+    m.insert(
+        "rxSpeed",
+        E::calculated("rate/1", &[("rxBytesTotal", &m["rxBytesTotal"])]),
+    );
+    m.insert(
+        "txSpeed",
+        E::calculated("rate/1", &[("txBytesTotal", &m["txBytesTotal"])]),
+    );
+    let process = if c.process_name == "unknown" || c.pid == 0 {
+        E::unknown()
+    } else {
+        E::new(Label::Inferred, "process_lookup")
+    };
+    m.insert("processName", process.clone());
+    m.insert("pid", process);
+    if c.latency_ms.is_some() {
+        m.insert("latencyMs", E::calculated("handshake_rtt/1", &[]));
+    }
+    m.insert(
+        "packetLoss",
+        if loss_segments == 0 {
+            E::unknown()
+        } else {
+            E::new(Label::Estimated, "capture").method("retrans_ratio/1")
+        },
+    );
+    m.insert("status", E::calculated("tcp_state/1", &[]));
+    m.insert(
+        "encryption",
+        if c.encryption == "TLS" {
+            observed()
+        } else {
+            // No TLS seen is not proof of no encryption.
+            E::new(Label::Inferred, "capture").reason(Reason::Heuristic)
+        },
+    );
+    // The agent never fills the sparkline.
+    m.insert("sparkline", E::unknown());
+    if c.ja3_fingerprint.is_some() {
+        m.insert("ja3Fingerprint", E::calculated("ja3/1", &[]));
+    }
+    if c.ja3_label.is_some() {
+        m.insert(
+            "ja3Label",
+            E::new(Label::Inferred, "capture").method("ja3_labels/1"),
+        );
+    }
+    m
 }
 
 /// One remote host's cumulative traffic rollup (JAM-14) — see
@@ -2078,7 +2189,92 @@ mod tests {
             sparkline: vec![1, 2, 3],
             ja3_fingerprint: None,
             ja3_label: None,
+            field_provenance: None,
         }
+    }
+
+    fn provenance_rows() -> Vec<ConnectionJson> {
+        use crate::flow::AppProtocolBasis;
+        let tls = ConnectionJson {
+            id: "Tcp-192.168.1.10:51000-93.184.216.34:443".into(),
+            protocol: "HTTPS/TLS".into(),
+            app_layer_protocol: "HTTPS/TLS".into(),
+            osi_stack: "L4:Tcp -> L3:IP".into(),
+            sparkline: vec![],
+            ja3_fingerprint: Some("771,4865-4866,0-23,29,0".into()),
+            ja3_label: Some("Safari".into()),
+            ..fixture_connection_json()
+        };
+        let guessed = ConnectionJson {
+            id: "Tcp-192.168.1.10:51001-198.51.100.7:80".into(),
+            protocol: "HTTP".into(),
+            app_layer_protocol: "HTTP".into(),
+            osi_stack: "L4:Tcp -> L3:IP".into(),
+            local_port: 51001,
+            remote_addr: "198.51.100.7".into(),
+            remote_port: 80,
+            process_name: "unknown".into(),
+            pid: 0,
+            rx_speed: 0.0,
+            tx_speed: 10.0,
+            rx_bytes_total: 0,
+            tx_bytes_total: 120,
+            latency_ms: None,
+            packet_loss: 25.0,
+            status: "SYN_SENT".into(),
+            encryption: "None".into(),
+            sparkline: vec![],
+            ..fixture_connection_json()
+        };
+        let udp = ConnectionJson {
+            id: "Udp-192.168.1.10:53000-192.0.2.53:5353".into(),
+            protocol: "Unknown".into(),
+            app_layer_protocol: "Unknown".into(),
+            transport_protocol: "UDP".into(),
+            osi_stack: "L4:Udp -> L3:IP".into(),
+            local_port: 53000,
+            remote_addr: "192.0.2.53".into(),
+            remote_port: 5353,
+            process_name: "mDNSResponder".into(),
+            pid: 88,
+            rx_speed: 0.0,
+            tx_speed: 0.0,
+            rx_bytes_total: 300,
+            tx_bytes_total: 200,
+            latency_ms: None,
+            encryption: "None".into(),
+            sparkline: vec![],
+            ..fixture_connection_json()
+        };
+        [
+            (tls, AppProtocolBasis::Decoded, 10),
+            (guessed, AppProtocolBasis::Port, 4),
+            (udp, AppProtocolBasis::None, 0),
+        ]
+        .into_iter()
+        .map(|(c, basis, segments)| c.with_provenance(true, basis, segments))
+        .collect()
+    }
+
+    #[test]
+    fn connections_provenance_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/provenance/connections_snapshot.json"
+        ))
+        .unwrap();
+        let lines = connections_snapshot_lines(1, provenance_rows());
+        let got: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(got, fixture);
+        assert!(crate::model::provenance::uncovered(&fixture, CONNECTIONS_STRUCTURAL).is_empty());
+    }
+
+    #[test]
+    fn connections_flag_off_unchanged() {
+        use crate::flow::AppProtocolBasis;
+        let plain = serde_json::to_string(&fixture_connection_json()).unwrap();
+        let off = fixture_connection_json().with_provenance(false, AppProtocolBasis::Decoded, 1);
+        assert_eq!(serde_json::to_string(&off).unwrap(), plain);
+        assert!(!plain.contains("fieldProvenance"));
     }
 
     #[test]
@@ -2567,6 +2763,7 @@ mod tests {
             sparkline: Vec::new(),
             ja3_fingerprint: Some("f".repeat(32)),
             ja3_label: Some("L".repeat(64)),
+            field_provenance: None,
         };
         let lines = connections_snapshot_lines(
             u64::MAX,
