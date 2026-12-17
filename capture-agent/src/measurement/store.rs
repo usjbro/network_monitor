@@ -8,6 +8,9 @@ use serde::Serialize;
 
 use super::session::{Sample, Session, SessionId};
 
+/// KAN-210 retention class (`docs/data-model.md`).
+pub const RETENTION: crate::model::RetentionClass = crate::model::RetentionClass::Live;
+
 pub const DEFAULT_MAX_SESSIONS: usize = 1_000;
 pub const DEFAULT_MAX_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_TTL_MS: u64 = 72 * 60 * 60 * 1_000;

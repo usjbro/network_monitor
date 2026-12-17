@@ -15,6 +15,9 @@ use super::model::FindingJson;
 use crate::bounded_log::BoundedLog;
 use crate::scan_policy::Rejection;
 
+/// KAN-210 retention class (`docs/data-model.md`).
+pub const RETENTION: crate::model::RetentionClass = crate::model::RetentionClass::Short;
+
 pub const FINDINGS_FILE: &str = "findings.jsonl";
 /// Standing Rule 7: raising either needs an approved plan.
 pub const MAX_FINDINGS_BYTES: u64 = 16 * 1024 * 1024;

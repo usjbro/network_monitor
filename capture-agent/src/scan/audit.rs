@@ -12,6 +12,9 @@ use serde::Serialize;
 use crate::bounded_log::BoundedLog;
 use crate::scan_policy::Rejection;
 
+/// KAN-210 retention class (`docs/data-model.md`).
+pub const RETENTION: crate::model::RetentionClass = crate::model::RetentionClass::Short;
+
 pub const AUDIT_FILE: &str = "audit.jsonl";
 /// Over this size new records are refused, and so new jobs (Standing
 /// Rule 7: raising it needs an approved plan).
