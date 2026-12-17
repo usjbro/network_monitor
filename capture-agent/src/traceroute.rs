@@ -480,10 +480,52 @@ struct HopTally {
     unanswered: u8,
 }
 
+impl TracerouteKind {
+    /// The provenance `source` of what a trace measured (KAN-215).
+    pub const SOURCE: &'static str = "trace_route";
+}
+
 impl Measurement for TracerouteKind {
     const KIND: &'static str = "traceroute";
     const VERSION: u16 = 1;
     const MAX_DEADLINE: Duration = TOTAL_TRACE_TIMEOUT;
+
+    /// KAN-215: a reply's address and RTT are measured; no reply (null)
+    /// means the value is unknown.
+    fn label_sample(value: &mut serde_json::Value) {
+        use crate::measurement::labels::{or_unknown, put};
+        use crate::model::{FieldProvenance, Label};
+        let mut m = FieldProvenance::new();
+        for f in ["address", "rttUs"] {
+            m.insert(f, or_unknown(value.get(f), Label::Measured, Self::SOURCE));
+        }
+        put(value, m);
+    }
+
+    fn label_summary(summary: &mut serde_json::Value) {
+        use crate::measurement::labels::{or_unknown, put};
+        use crate::model::{FieldProvenance, Label, ProvenanceEntry as E};
+        let mut m = FieldProvenance::new();
+        m.insert("reachedTarget", E::calculated("reached/1", &[]));
+        m.insert("hops", E::calculated("count/1", &[]));
+        match summary.get_mut("perHop") {
+            Some(serde_json::Value::Array(rows)) if !rows.is_empty() => {
+                for row in rows {
+                    let mut r = FieldProvenance::new();
+                    for f in ["address", "observedRttUs"] {
+                        r.insert(f, or_unknown(row.get(f), Label::Measured, Self::SOURCE));
+                    }
+                    r.insert("unansweredAttempts", E::calculated("count/1", &[]));
+                    put(row, r);
+                }
+            }
+            // No hop answered or was tried: that is the measurement.
+            _ => {
+                m.insert("perHop", E::new(Label::Measured, Self::SOURCE));
+            }
+        }
+        put(summary, m);
+    }
 
     fn validate(
         &self,

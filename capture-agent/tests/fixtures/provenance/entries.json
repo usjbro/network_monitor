@@ -1,6 +1,6 @@
 [
   {"build":{"label":"observed","source":"capture"},"expected":"observed"},
-  {"build":{"label":"measured","source":"trace_route"},"expected":"measured"},
+  {"build":{"label":"measured","source":"trace_route"},"expected":{"label": "measured", "confidence": "high", "source": "trace_route"}},
   {"build":{"label":"inferred","source":"process_lookup"},"expected":{"label":"inferred","confidence":"medium","source":"process_lookup"}},
   {"build":{"label":"inferred","source":"capture","method":"port_map/1","reasons":["heuristic"]},"expected":{"label":"inferred","confidence":"low","source":"capture","method":"port_map/1","reasons":["heuristic"]}},
   {"build":{"label":"geolocated","source":"geoip:x","atMs":1000,"reasons":["stale","stale"]},"expected":{"label":"geolocated","confidence":"low","source":"geoip:x","atMs":1000,"reasons":["stale"]}},

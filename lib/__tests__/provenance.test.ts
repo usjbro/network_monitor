@@ -67,7 +67,7 @@ describe('reading the wire', () => {
         d: { label: 'observed', confidence: 'high', reasons: ['nope'] },
       }),
     ).toEqual({
-      a: { label: 'observed', confidence: 'high' },
+      a: { label: 'observed', confidence: 'high', source: 'capture' },
       b: { label: 'inferred', confidence: 'medium', source: 'process_lookup' },
     });
     expect(readFieldProvenance(undefined)).toBeUndefined();

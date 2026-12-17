@@ -17,12 +17,34 @@ use super::dispatch::{
 };
 use super::runner::{Measurement, RunnerEvent};
 use super::{Sample, SessionId};
+use crate::model::{FieldProvenance, Label, ProvenanceEntry};
 use crate::traceroute::{HopResult, TracerouteKind, PER_HOP_RETRIES};
 use crate::wire::{self, AgentEvent, MeasurementErrorReason, TracerouteHopJson};
 
 /// One `traceroute_hop` line. `session_id` is `None` on the flag-off path,
-/// which keeps that path's output byte for byte as before.
-pub fn traceroute_hop_line(target_ip: &str, hop: HopResult, session_id: Option<String>) -> String {
+/// which keeps that path's output byte for byte as before. With
+/// `provenance` (KAN-215, `PROVENANCE=1`) the hop carries `fieldProvenance`:
+/// `hopIp` and `rttMs` are measured, and labelled only when present, since
+/// absent means no reply.
+pub fn traceroute_hop_line(
+    target_ip: &str,
+    hop: HopResult,
+    session_id: Option<String>,
+    provenance: bool,
+) -> String {
+    let field_provenance = provenance
+        .then(|| {
+            let mut m = FieldProvenance::new();
+            let measured = || ProvenanceEntry::new(Label::Measured, TracerouteKind::SOURCE);
+            if hop.hop_ip.is_some() {
+                m.insert("hopIp", measured());
+            }
+            if hop.rtt_ms.is_some() {
+                m.insert("rttMs", measured());
+            }
+            m
+        })
+        .filter(|m| !m.is_empty());
     wire::encode_event(&AgentEvent::TracerouteHop {
         hop: Box::new(TracerouteHopJson {
             target_ip: target_ip.to_string(),
@@ -30,9 +52,13 @@ pub fn traceroute_hop_line(target_ip: &str, hop: HopResult, session_id: Option<S
             hop_ip: hop.hop_ip,
             rtt_ms: hop.rtt_ms,
             session_id,
+            field_provenance,
         }),
     })
 }
+
+/// KAN-215: `traceroute_hop` fields that name things.
+pub const TRACEROUTE_HOP_STRUCTURAL: &[&str] = &["type", "targetIp", "hopNumber", "sessionId"];
 
 /// Starts `trace_route` as a traceroute session. It spends one of this
 /// connection's starts; over the limit the reply (for this connection only)
@@ -75,6 +101,7 @@ pub fn start(
         )));
     };
     let session = id.clone();
+    let provenance = dispatcher.provenance();
     let store = dispatcher.runner().store().clone();
     let forwarding = tokio::spawn(async move {
         let mut sent = BTreeSet::new();
@@ -84,12 +111,13 @@ pub fn start(
                     &target_ip,
                     hop,
                     Some(session.0.clone()),
+                    provenance,
                 ));
             }
         };
         loop {
             match events.recv().await {
-                Ok(RunnerEvent::Sample { id, sample }) if id == session => {
+                Ok(RunnerEvent::Sample { id, sample, .. }) if id == session => {
                     if let Some(hop) = finished_hop(&sample.value) {
                         send(hop, &mut sent);
                     }
@@ -252,7 +280,7 @@ mod tests {
             TARGET,
             Duration::from_secs(1),
             Duration::from_secs(45),
-            |hop: HopResult| lines.push(traceroute_hop_line(TARGET, hop, None)),
+            |hop: HopResult| lines.push(traceroute_hop_line(TARGET, hop, None, false)),
             three_hops(),
         )
         .await;
@@ -427,6 +455,7 @@ mod tests {
         for _ in 0..5_000 {
             let _ = h.events_tx.send(RunnerEvent::Summary {
                 id: SessionId("ms-0-999".to_string()),
+                kind: "traceroute",
                 summary: serde_json::Value::Null,
             });
         }

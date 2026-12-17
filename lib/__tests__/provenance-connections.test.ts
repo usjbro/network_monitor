@@ -29,7 +29,11 @@ describe('connections_snapshot provenance', () => {
       method: 'port_map/1',
       reasons: ['heuristic'],
     });
-    expect(snapshot.connections[0].fieldProvenance?.rxBytesTotal).toEqual({ label: 'observed', confidence: 'high' });
+    expect(snapshot.connections[0].fieldProvenance?.rxBytesTotal).toEqual({
+      label: 'observed',
+      confidence: 'high',
+      source: 'capture',
+    });
   });
 
   it('adds nothing when the agent sends no map (flag off)', () => {

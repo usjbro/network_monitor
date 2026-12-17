@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
 
+use super::labels::{KindLabels, Labels};
 use super::runner::{CancelOutcome, Measurement, Runner, RunnerEvent};
 use super::store::MAX_LIST;
 use super::SessionId;
 use crate::wire::{
-    self, AgentEvent, ControlMessage, MeasurementErrorJson, MeasurementErrorReason,
+    AgentEvent, ControlMessage, MeasurementErrorJson, MeasurementErrorReason,
     MeasurementListEntryJson,
 };
 
@@ -41,6 +42,9 @@ type StartFn = Box<dyn Fn(&Runner, StartRequest) -> SessionId + Send + Sync>;
 pub struct Dispatcher {
     runner: Runner,
     kinds: HashMap<&'static str, StartFn>,
+    /// KAN-215: each kind's labellers, used only when `provenance` is on.
+    labels: Labels,
+    provenance: bool,
 }
 
 impl Dispatcher {
@@ -48,6 +52,8 @@ impl Dispatcher {
         Dispatcher {
             runner,
             kinds: HashMap::new(),
+            labels: Labels::default(),
+            provenance: false,
         }
     }
 
@@ -64,7 +70,30 @@ impl Dispatcher {
             )
         });
         self.kinds.insert(K::KIND, start);
+        self.labels.insert(
+            K::KIND,
+            KindLabels {
+                sample: K::label_sample,
+                summary: K::label_summary,
+            },
+        );
         self
+    }
+
+    /// KAN-215: labels this dispatcher's events with `fieldProvenance`
+    /// when `on` (`PROVENANCE=1`).
+    pub fn with_provenance(mut self, on: bool) -> Dispatcher {
+        self.provenance = on;
+        self
+    }
+
+    pub fn provenance(&self) -> bool {
+        self.provenance
+    }
+
+    /// The labels to apply, or `None` with the flag off.
+    pub fn labels(&self) -> Option<Labels> {
+        self.provenance.then(|| self.labels.clone())
     }
 
     pub fn runner(&self) -> &Runner {
@@ -272,20 +301,45 @@ pub fn to_wire(event: RunnerEvent) -> AgentEvent {
             failure,
             client_ref,
         },
-        RunnerEvent::Sample { id, sample } => AgentEvent::MeasurementSample { id, sample },
-        RunnerEvent::Summary { id, summary } => AgentEvent::MeasurementSummary { id, summary },
+        RunnerEvent::Sample { id, sample, .. } => AgentEvent::MeasurementSample { id, sample },
+        RunnerEvent::Summary { id, summary, .. } => AgentEvent::MeasurementSummary { id, summary },
     }
+}
+
+/// One runner event's line, labelled when `labels` is given (KAN-215).
+pub fn encode_runner_event(labels: Option<&Labels>, event: RunnerEvent) -> String {
+    let kind = match &event {
+        RunnerEvent::State { kind, .. }
+        | RunnerEvent::Sample { kind, .. }
+        | RunnerEvent::Summary { kind, .. } => *kind,
+    };
+    Labels::encode(labels, &to_wire(event), Some(kind))
+}
+
+/// A reply's line, labelled when the dispatcher has provenance on.
+pub fn encode_reply(dispatcher: Option<&Dispatcher>, reply: &AgentEvent) -> String {
+    let labels = dispatcher.and_then(Dispatcher::labels);
+    Labels::encode(labels.as_ref(), reply, None)
 }
 
 /// Forwards runner events to the agent's client broadcast, as encoded
 /// lines, until the runner side closes. A lagging receiver skips what it
 /// missed: clients recover state with `get_measurement`.
-pub async fn forward(mut events: broadcast::Receiver<RunnerEvent>, out: broadcast::Sender<String>) {
+pub async fn forward(events: broadcast::Receiver<RunnerEvent>, out: broadcast::Sender<String>) {
+    forward_labelled(events, out, None).await
+}
+
+/// `forward`, labelling each line when `labels` is given (KAN-215).
+pub async fn forward_labelled(
+    mut events: broadcast::Receiver<RunnerEvent>,
+    out: broadcast::Sender<String>,
+    labels: Option<Labels>,
+) {
     loop {
         match events.recv().await {
             Ok(event) => {
                 // No subscriber (no client connected) is not an error.
-                let _ = out.send(wire::encode_event(&to_wire(event)));
+                let _ = out.send(encode_runner_event(labels.as_ref(), event));
             }
             Err(broadcast::error::RecvError::Lagged(_)) => continue,
             Err(broadcast::error::RecvError::Closed) => return,
@@ -314,6 +368,10 @@ mod tests {
         const KIND: &'static str = "fake";
         const VERSION: u16 = 1;
         const MAX_DEADLINE: Duration = Duration::from_secs(45);
+
+        fn label_sample(_value: &mut serde_json::Value) {}
+
+        fn label_summary(_summary: &mut serde_json::Value) {}
 
         fn validate(&self, _t: IpAddr, params: &Value) -> Result<Value, Failure> {
             Ok(params.clone())
@@ -661,6 +719,7 @@ mod tests {
         events_tx
             .send(RunnerEvent::Summary {
                 id: SessionId("ms-1-0".into()),
+                kind: "fake",
                 summary: json!({"done": true}),
             })
             .unwrap();

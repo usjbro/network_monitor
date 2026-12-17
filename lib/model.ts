@@ -288,10 +288,15 @@ export function staleIf(e: ProvenanceEntry, nowMs: number, maxAgeMs: number): Pr
   return e.atMs !== undefined && nowMs - e.atMs > maxAgeMs ? withReason(e, 'stale') : e;
 }
 
-/** The wire form: the bare label when nothing but a high-confidence label. */
+/** The source a bare-label entry stands for: the agent's own capture. */
+export const COMPACT_SOURCE = 'capture';
+
+/** The wire form: the bare label for a high-confidence `capture` entry
+ *  with nothing else; readers expand it back to `source: "capture"`. */
 export function serializeEntry(e: ProvenanceEntry): string | Record<string, unknown> {
   const compact =
     e.confidence === 'high' &&
+    e.source === COMPACT_SOURCE &&
     e.method === undefined &&
     e.atMs === undefined &&
     !e.from?.length &&
@@ -320,7 +325,7 @@ const isOneOf = <T extends string>(set: readonly T[], v: unknown): v is T =>
   typeof v === 'string' && (set as readonly string[]).includes(v);
 
 function readEntry(raw: unknown): ProvenanceEntry | undefined {
-  if (isOneOf(PROVENANCE_LABELS, raw)) return { label: raw, confidence: 'high' };
+  if (isOneOf(PROVENANCE_LABELS, raw)) return { label: raw, confidence: 'high', source: COMPACT_SOURCE };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const r = raw as Record<string, unknown>;
   if (!isOneOf(PROVENANCE_LABELS, r.label) || !isOneOf(CONFIDENCE_LEVELS, r.confidence)) return undefined;

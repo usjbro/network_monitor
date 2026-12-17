@@ -208,8 +208,12 @@ impl ProvenanceEntry {
         self.confidence = c;
     }
 
+    /// The bare-label form: high confidence from `capture` (the agent's
+    /// own capture, the common case) with nothing else. Readers expand a
+    /// bare label to `source: "capture"`, so no source is lost.
     fn is_compact(&self) -> bool {
         self.confidence == Confidence::High
+            && self.source.as_deref() == Some(COMPACT_SOURCE)
             && self.method.is_none()
             && self.at_ms.is_none()
             && self.from.is_empty()
@@ -249,6 +253,16 @@ impl Serialize for ProvenanceEntry {
 }
 
 /// `PROVENANCE=1` turns per-field provenance on; anything else is off.
+/// `enabled` on this process's `PROVENANCE`, read once. For paths that
+/// have no other way to get the flag.
+/// The source a bare-label (compact) entry stands for.
+pub const COMPACT_SOURCE: &str = "capture";
+
+pub fn enabled_from_env() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| enabled(std::env::var("PROVENANCE").ok().as_deref()))
+}
+
 pub fn enabled(raw: Option<&str>) -> bool {
     raw == Some("1")
 }

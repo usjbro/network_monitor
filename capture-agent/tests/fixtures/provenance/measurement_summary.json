@@ -1,0 +1,10 @@
+[
+  {"type":"measurement_summary","id":"ms-1765700000000-0","summary":{"reachedTarget":false,"hops":2,"perHop":[
+    {"hop":1,"address":"192.0.2.1","observedRttUs":1500,"unansweredAttempts":0,
+     "fieldProvenance":{"address":{"label":"measured","confidence":"high","source":"trace_route"},"observedRttUs":{"label":"measured","confidence":"high","source":"trace_route"},"unansweredAttempts":{"label":"calculated","confidence":"high","method":"count/1"}}},
+    {"hop":2,"address":null,"observedRttUs":null,"unansweredAttempts":3,
+     "fieldProvenance":{"address":{"label":"unknown","confidence":"unknown"},"observedRttUs":{"label":"unknown","confidence":"unknown"},"unansweredAttempts":{"label":"calculated","confidence":"high","method":"count/1"}}}],
+    "fieldProvenance":{"reachedTarget":{"label":"calculated","confidence":"high","method":"reached/1"},"hops":{"label":"calculated","confidence":"high","method":"count/1"}}}},
+  {"type":"measurement_summary","id":"ms-1765700000000-0","summary":{"reachedTarget":false,"hops":0,"perHop":[],
+    "fieldProvenance":{"reachedTarget":{"label":"calculated","confidence":"high","method":"reached/1"},"hops":{"label":"calculated","confidence":"high","method":"count/1"},"perHop":{"label":"measured","confidence":"high","source":"trace_route"}}}}
+]

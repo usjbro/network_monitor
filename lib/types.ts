@@ -154,6 +154,8 @@ export interface TracerouteHop {
   // KAN-226: the traceroute session this hop came from; only when the agent
   // runs with MEASUREMENTS=1.
   sessionId?: string;
+  /** KAN-215, `PROVENANCE=1`: per-field provenance (lib/model.ts). */
+  fieldProvenance?: FieldProvenance;
 }
 
 // Capture health, from the agent's `capture_stats` wire event
@@ -672,6 +674,8 @@ export const MEASUREMENT_FAILURE_REASONS = ['unsupported', 'invalid_config', 'lo
 export interface MeasurementFailure {
   reason: (typeof MEASUREMENT_FAILURE_REASONS)[number];
   detail: string;
+  /** KAN-215, `PROVENANCE=1`: per-field provenance (lib/model.ts). */
+  fieldProvenance?: FieldProvenance;
 }
 
 /** One raw sample; `value` is kind-specific. */
@@ -679,6 +683,8 @@ export interface MeasurementSample {
   seq: number;
   atMs: number;
   value: unknown;
+  /** KAN-215, `PROVENANCE=1`: per-field provenance (lib/model.ts). */
+  fieldProvenance?: FieldProvenance;
 }
 
 export interface MeasurementStateUpdate {
@@ -687,17 +693,19 @@ export interface MeasurementStateUpdate {
   state: MeasurementState;
   failure?: MeasurementFailure;
   clientRef?: string;
+  /** KAN-215, `PROVENANCE=1`: per-field provenance (lib/model.ts). */
+  fieldProvenance?: FieldProvenance;
 }
 
 export interface MeasurementSession {
   id: string;
   kind: string;
   kindVersion: number;
-  target: { requested: string; resolved: string | null };
+  target: { requested: string; resolved: string | null; fieldProvenance?: FieldProvenance };
   addressFamily: 'ipv4' | 'ipv6' | null;
   /** The egress interface name, or `os_routed`. */
   interface: string;
-  captureInterface: { name: string; epoch: number } | null;
+  captureInterface: { name: string; epoch: number; fieldProvenance?: FieldProvenance } | null;
   params: { requested: unknown; effective: unknown };
   queuedAtMs: number;
   startedAtMs: number | null;
@@ -720,6 +728,8 @@ export interface MeasurementSession {
       endedAtMs: number | null;
     };
   };
+  /** KAN-215, `PROVENANCE=1`: per-field provenance (lib/model.ts). */
+  fieldProvenance?: FieldProvenance;
 }
 
 export interface MeasurementListEntry {

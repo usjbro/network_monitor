@@ -2916,8 +2916,7 @@ async fn main() -> std::io::Result<()> {
     let current_link_type = Arc::new(Mutex::new(link_type));
 
     // KAN-215: per-field provenance on data events, only with `PROVENANCE=1`.
-    let provenance_on =
-        capture_agent::model::provenance::enabled(std::env::var("PROVENANCE").ok().as_deref());
+    let provenance_on = capture_agent::model::provenance::enabled_from_env();
     let (tx, _rx) = broadcast::channel::<String>(1024);
     // KAN-226: the measurement framework, only with `MEASUREMENTS=1`. One
     // runner and store for the process; its events go to every client
@@ -2927,10 +2926,6 @@ async fn main() -> std::io::Result<()> {
             std::env::var("MEASUREMENTS").ok().as_deref(),
         ) {
             let (events_tx, events_rx) = broadcast::channel(1024);
-            tokio::spawn(capture_agent::measurement::dispatch::forward(
-                events_rx,
-                tx.clone(),
-            ));
             // Each session records the capture interface and its epoch
             // at creation, for correlation only (probes are OS-routed).
             let capture_interface = current_interface.clone();
@@ -2948,10 +2943,15 @@ async fn main() -> std::io::Result<()> {
                     &capture_interface,
                 ))
             });
-            Some(Arc::new(
-                capture_agent::measurement::dispatch::Dispatcher::new(runner)
-                    .with_kind(capture_agent::traceroute::TracerouteKind::new()),
-            ))
+            let dispatcher = capture_agent::measurement::dispatch::Dispatcher::new(runner)
+                .with_kind(capture_agent::traceroute::TracerouteKind::new())
+                .with_provenance(provenance_on);
+            tokio::spawn(capture_agent::measurement::dispatch::forward_labelled(
+                events_rx,
+                tx.clone(),
+                dispatcher.labels(),
+            ));
+            Some(Arc::new(dispatcher))
         } else {
             None
         };
@@ -4854,7 +4854,10 @@ where
                                 tokio::spawn(async move {
                                     let result = capture_agent::traceroute::run_traceroute(&target_ip, |hop| {
                                         let _ = tx.send(capture_agent::measurement::trace_route::traceroute_hop_line(
-                                            &target_ip, hop, None,
+                                            &target_ip,
+                                            hop,
+                                            None,
+                                            capture_agent::model::provenance::enabled_from_env(),
                                         ));
                                     })
                                     .await;
@@ -5049,7 +5052,11 @@ where
                                     std::time::Instant::now(),
                                 );
                                 if let Some(reply) = reply {
-                                    if write_half.write_all(wire::encode_event(&reply).as_bytes()).await.is_err() {
+                                    let line = capture_agent::measurement::dispatch::encode_reply(
+                                        measurements.as_deref(),
+                                        &reply,
+                                    );
+                                    if write_half.write_all(line.as_bytes()).await.is_err() {
                                         break;
                                     }
                                 }
@@ -8986,6 +8993,10 @@ mod measurement_control_tests {
         const KIND: &'static str = "fake";
         const VERSION: u16 = 1;
         const MAX_DEADLINE: Duration = Duration::from_secs(45);
+
+        fn label_sample(_value: &mut serde_json::Value) {}
+
+        fn label_summary(_summary: &mut serde_json::Value) {}
 
         fn validate(&self, _t: IpAddr, params: &Value) -> Result<Value, Failure> {
             Ok(params.clone())

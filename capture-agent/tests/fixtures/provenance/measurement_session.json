@@ -1,0 +1,355 @@
+[
+ {
+  "fieldProvenance": {
+   "samplesTruncated": {
+    "confidence": "high",
+    "label": "calculated",
+    "method": "truncated/1"
+   }
+  },
+  "samplesTruncated": false,
+  "session": {
+   "addressFamily": "ipv4",
+   "captureInterface": {
+    "epoch": 3,
+    "fieldProvenance": {
+     "epoch": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+     },
+     "name": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+     }
+    },
+    "name": "en0"
+   },
+   "deadlineAtMs": 1765700045001,
+   "endedAtMs": 1765700002000,
+   "fieldProvenance": {
+    "addressFamily": {
+     "confidence": "high",
+     "from": [
+      "resolved"
+     ],
+     "label": "calculated",
+     "method": "family/1"
+    },
+    "deadlineAtMs": {
+     "confidence": "high",
+     "label": "calculated",
+     "method": "deadline/1"
+    },
+    "endedAtMs": {
+     "confidence": "high",
+     "label": "observed",
+     "source": "agent"
+    },
+    "interface": {
+     "confidence": "high",
+     "label": "observed",
+     "source": "agent"
+    },
+    "queuedAtMs": {
+     "confidence": "high",
+     "label": "observed",
+     "source": "agent"
+    },
+    "samplesDropped": {
+     "confidence": "high",
+     "label": "observed",
+     "source": "agent"
+    },
+    "startedAtMs": {
+     "confidence": "high",
+     "label": "observed",
+     "source": "agent"
+    },
+    "state": {
+     "confidence": "high",
+     "label": "observed",
+     "source": "agent"
+    }
+   },
+   "id": "ms-1765700000000-0",
+   "interface": "os_routed",
+   "kind": "traceroute",
+   "kindVersion": 1,
+   "params": {
+    "effective": {
+     "maxHops": 30
+    },
+    "requested": {}
+   },
+   "provenance": {
+    "agentStartMs": 1765699000000,
+    "agentVersion": "0.0.0-fixture",
+    "correlation": {
+     "endedAtMs": 1765700002000,
+     "interfaceEpoch": 3,
+     "sessionId": "ms-1765700000000-0",
+     "startedAtMs": 1765700000001,
+     "targetResolved": "192.0.2.7"
+    }
+   },
+   "queuedAtMs": 1765700000000,
+   "samples": [
+    {
+     "atMs": 1765700000100,
+     "fieldProvenance": {
+      "atMs": {
+       "confidence": "high",
+       "label": "observed",
+       "source": "agent"
+      }
+     },
+     "seq": 0,
+     "value": {
+      "address": "192.0.2.1",
+      "attempt": 1,
+      "fieldProvenance": {
+       "address": {
+        "confidence": "high",
+        "label": "measured",
+        "source": "trace_route"
+       },
+       "rttUs": {
+        "confidence": "high",
+        "label": "measured",
+        "source": "trace_route"
+       }
+      },
+      "hop": 1,
+      "rttUs": 1500
+     }
+    },
+    {
+     "atMs": 1765700000200,
+     "fieldProvenance": {
+      "atMs": {
+       "confidence": "high",
+       "label": "observed",
+       "source": "agent"
+      }
+     },
+     "seq": 1,
+     "value": {
+      "address": null,
+      "attempt": 1,
+      "fieldProvenance": {
+       "address": {
+        "confidence": "unknown",
+        "label": "unknown"
+       },
+       "rttUs": {
+        "confidence": "unknown",
+        "label": "unknown"
+       }
+      },
+      "hop": 2,
+      "rttUs": null
+     }
+    }
+   ],
+   "samplesDropped": 0,
+   "startedAtMs": 1765700000001,
+   "state": "completed",
+   "summary": {
+    "fieldProvenance": {
+     "hops": {
+      "confidence": "high",
+      "label": "calculated",
+      "method": "count/1"
+     },
+     "reachedTarget": {
+      "confidence": "high",
+      "label": "calculated",
+      "method": "reached/1"
+     }
+    },
+    "hops": 2,
+    "perHop": [
+     {
+      "address": "192.0.2.1",
+      "fieldProvenance": {
+       "address": {
+        "confidence": "high",
+        "label": "measured",
+        "source": "trace_route"
+       },
+       "observedRttUs": {
+        "confidence": "high",
+        "label": "measured",
+        "source": "trace_route"
+       },
+       "unansweredAttempts": {
+        "confidence": "high",
+        "label": "calculated",
+        "method": "count/1"
+       }
+      },
+      "hop": 1,
+      "observedRttUs": 1500,
+      "unansweredAttempts": 0
+     },
+     {
+      "address": null,
+      "fieldProvenance": {
+       "address": {
+        "confidence": "unknown",
+        "label": "unknown"
+       },
+       "observedRttUs": {
+        "confidence": "unknown",
+        "label": "unknown"
+       },
+       "unansweredAttempts": {
+        "confidence": "high",
+        "label": "calculated",
+        "method": "count/1"
+       }
+      },
+      "hop": 2,
+      "observedRttUs": null,
+      "unansweredAttempts": 3
+     }
+    ],
+    "reachedTarget": false
+   },
+   "target": {
+    "fieldProvenance": {
+     "resolved": {
+      "confidence": "high",
+      "label": "calculated",
+      "method": "ip_literal/1"
+     }
+    },
+    "requested": "192.0.2.7",
+    "resolved": "192.0.2.7"
+   }
+  },
+  "type": "measurement_session"
+ },
+ {
+  "fieldProvenance": {
+   "samplesTruncated": {
+    "confidence": "high",
+    "label": "calculated",
+    "method": "truncated/1"
+   }
+  },
+  "samplesTruncated": false,
+  "session": {
+   "addressFamily": null,
+   "captureInterface": null,
+   "deadlineAtMs": null,
+   "endedAtMs": 1765700000001,
+   "failure": {
+    "detail": "hostnames are not accepted",
+    "fieldProvenance": {
+     "detail": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+     },
+     "reason": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+     }
+    },
+    "reason": "invalid_config"
+   },
+   "fieldProvenance": {
+    "addressFamily": {
+     "confidence": "unknown",
+     "label": "unknown"
+    },
+    "captureInterface": {
+     "confidence": "unknown",
+     "label": "unknown"
+    },
+    "deadlineAtMs": {
+     "confidence": "unknown",
+     "label": "unknown"
+    },
+    "endedAtMs": {
+     "confidence": "high",
+     "label": "observed",
+     "source": "agent"
+    },
+    "interface": {
+     "confidence": "high",
+     "label": "observed",
+     "source": "agent"
+    },
+    "queuedAtMs": {
+     "confidence": "high",
+     "label": "observed",
+     "source": "agent"
+    },
+    "samples": {
+     "confidence": "high",
+     "label": "observed",
+     "source": "agent"
+    },
+    "samplesDropped": {
+     "confidence": "high",
+     "label": "observed",
+     "source": "agent"
+    },
+    "startedAtMs": {
+     "confidence": "unknown",
+     "label": "unknown"
+    },
+    "state": {
+     "confidence": "high",
+     "label": "observed",
+     "source": "agent"
+    },
+    "summary": {
+     "confidence": "unknown",
+     "label": "unknown"
+    }
+   },
+   "id": "ms-1765700000000-1",
+   "interface": "os_routed",
+   "kind": "traceroute",
+   "kindVersion": 1,
+   "params": {
+    "effective": null,
+    "requested": {}
+   },
+   "provenance": {
+    "agentStartMs": 1765699000000,
+    "agentVersion": "0.0.0-fixture",
+    "correlation": {
+     "endedAtMs": 1765700000001,
+     "interfaceEpoch": null,
+     "sessionId": "ms-1765700000000-1",
+     "startedAtMs": null,
+     "targetResolved": null
+    }
+   },
+   "queuedAtMs": 1765700000000,
+   "samples": [],
+   "samplesDropped": 0,
+   "startedAtMs": null,
+   "state": "failed",
+   "summary": null,
+   "target": {
+    "fieldProvenance": {
+     "resolved": {
+      "confidence": "unknown",
+      "label": "unknown"
+     }
+    },
+    "requested": "example.com",
+    "resolved": null
+   }
+  },
+  "type": "measurement_session"
+ }
+]
