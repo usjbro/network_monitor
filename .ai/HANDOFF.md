@@ -1,3 +1,23 @@
+# KAN-210 done; KAN-215 started — 2026-12-17
+
+**Shipped:** #426 (`31e3ba2`): the shared data model, with no wire change.
+- `capture-agent/src/model/`: `Subject`, `EvidenceRef`/`EvidenceKind` (from `security::model`) and `Completeness` (from `measurement::stats`) moved here, re-exported from the old paths; `RetentionClass` with a `RETENTION` constant on the measurement, scan, scan-audit and findings stores; `canonical_mac`, `canonical_ip`, `device_key`/`DeviceKey`, `AddressLink`/`LinkSource`.
+- `lib/model.ts` mirrors it; `lib/types.ts` keeps the `Security*` names as aliases. Shared fixtures in `capture-agent/tests/fixtures/model/`.
+- `docs/data-model.md` is the living reference, including the event-to-model table.
+- Spec `docs/superpowers/specs/2026-12-16-unified-data-model-design.md`; plan `docs/superpowers/plans/2026-12-17-unified-data-model.md` (run natively).
+
+**Checks:**
+- CI 10/10 on the final head; main CI and CodeQL passed on `31e3ba2`. SonarCloud quality gate passed. Codex: no major issues.
+- Fresh whole-branch reviewer (Opus): 0 Critical/Important, 4 Minor; its Rust-vs-TS differential of 450,103 IP/MAC inputs had 0 mismatches. `/security-review`, `/code-review`: none.
+
+**Left open:**
+- KAN-444: the 4 Minor findings (before KAN-247/KAN-404 produce address links).
+- KAN-442: James decided items in chat 2026-12-17 (Jira comments): item 7, seed the scan job id counter past the store's newest id; `store_full` refusals write a `job_refused` audit line.
+- Security spec 2 (passive detectors) has never been drafted; the runbook's "James approves spec 2" needs a draft first.
+- The 5 known macOS `follow-replay-audit` failures remain.
+
+**Next:** KAN-215 (provenance and confidence), design spec first. James's decisions (chat 2026-12-17): a `provenance` entry on every wire event; every field labelled; an additive parallel map behind a flag, off by default; confidence `high|medium|low|unknown` plus registered reason codes; phased PRs, mixed events first, flag off until all families are done; conflicts keep one value plus `alternatives` and `conflicting_sources`; producer marks `stale` from registered per-source max ages; wire and types only, no UI. Worktree `.worktrees/provenance`, branch `KAN-215-provenance`. First step: write the spec from these decisions, then to James.
+
 # KAN-414 done; KAN-210 started — 2026-12-16
 
 **Shipped:** #424 (`38d8bc8`): the security finding model behind `SECURITY_FINDINGS=1`. No detector produces findings yet (security spec 2 adds the first).
