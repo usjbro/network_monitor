@@ -2,6 +2,14 @@
 
 ## Overview
 
+**What it is** (product definition, KAN-414; every later security spec and issue is checked against it):
+
+> Network Monitor continuously monitors networks — a home LAN, a datacenter or a corporate network — actively and passively. It finds devices and services and surfaces operational and security problems, each backed by evidence, a stated confidence and its visibility limits.
+>
+> **Active** means device discovery and port/service checks within an operator-approved policy (active scanning), plus connectivity and performance measurements.
+>
+> **Network Monitor never** exploits a weakness, attempts credentials, sends vulnerability probes, manipulates application input, or blocks traffic or devices on its own.
+
 The app has three pieces, split by trust level: a privileged capture agent, an unprivileged relay, and a browser UI. Nothing in the web tier ever needs elevated permissions — only the agent does, and it's a small, narrowly-scoped process.
 
 ```

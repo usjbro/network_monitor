@@ -21,6 +21,8 @@ export const DELIVERY_STATUS_INTERVAL_MS = 1_000;
 export interface DeliveryCounts {
   stateTicksSkipped: number;
   streamEventsDropped: number;
+  /** KAN-414: the agent's dropped security findings, only with its SECURITY_FINDINGS=1. */
+  securityFindingsDropped?: number;
 }
 
 export interface DeliveryStatusEvent extends DeliveryCounts {
@@ -29,14 +31,19 @@ export interface DeliveryStatusEvent extends DeliveryCounts {
 }
 
 const ZERO: DeliveryCounts = { stateTicksSkipped: 0, streamEventsDropped: 0 };
+const sec = (c: DeliveryCounts) => c.securityFindingsDropped ?? 0;
 const plus = (a: DeliveryCounts, b: DeliveryCounts): DeliveryCounts => ({
   stateTicksSkipped: a.stateTicksSkipped + b.stateTicksSkipped,
   streamEventsDropped: a.streamEventsDropped + b.streamEventsDropped,
+  securityFindingsDropped: sec(a) + sec(b),
 });
 const minus = (a: DeliveryCounts, b: DeliveryCounts): DeliveryCounts => ({
   stateTicksSkipped: Math.max(0, a.stateTicksSkipped - b.stateTicksSkipped),
   streamEventsDropped: Math.max(0, a.streamEventsDropped - b.streamEventsDropped),
+  securityFindingsDropped: Math.max(0, sec(a) - sec(b)),
 });
+const same = (a: DeliveryCounts, b: DeliveryCounts) =>
+  a.stateTicksSkipped === b.stateTicksSkipped && a.streamEventsDropped === b.streamEventsDropped && sec(a) === sec(b);
 
 // A connection_status is never dropped, and no new tick goes out ahead of
 // one: a tab that missed a disconnect, or saw the new connection's tick
@@ -125,6 +132,9 @@ export class TabDelivery {
   private agentLast: DeliveryCounts;
   private agentOffset: DeliveryCounts = { ...ZERO };
   private sent: DeliveryCounts = { ...ZERO };
+  // KAN-414: whether the agent reports dropped security findings at all;
+  // a tab's status carries the count only then.
+  private securitySeen = false;
   private changed = false;
   private statusSentAt = -Infinity;
   // send() can offer and pump again before it returns (writing tick_end can
@@ -139,6 +149,7 @@ export class TabDelivery {
     this.sinceMs = now();
     this.agentBase = { ...agentBaseline };
     this.agentLast = { ...agentBaseline };
+    this.securitySeen = agentBaseline.securityFindingsDropped !== undefined;
   }
 
   /** A complete tick. Replaces, and counts as skipped, a held one not yet started. */
@@ -176,7 +187,8 @@ export class TabDelivery {
 
   /** The agent's delivery_status for the relay's connection: cumulative counts on that connection. */
   agentStatus(counts: DeliveryCounts): void {
-    this.agentLast = { stateTicksSkipped: counts.stateTicksSkipped, streamEventsDropped: counts.streamEventsDropped };
+    this.agentLast = { ...counts };
+    if (counts.securityFindingsDropped !== undefined) this.securitySeen = true;
     this.changed = true;
   }
 
@@ -194,7 +206,13 @@ export class TabDelivery {
 
   status(): DeliveryStatusEvent {
     const total = plus(this.own, plus(this.agentOffset, minus(this.agentLast, this.agentBase)));
-    return { type: 'delivery_status', ...total, sinceMs: this.sinceMs };
+    return {
+      type: 'delivery_status',
+      stateTicksSkipped: total.stateTicksSkipped,
+      streamEventsDropped: total.streamEventsDropped,
+      ...(this.securitySeen && { securityFindingsDropped: sec(total) }),
+      sinceMs: this.sinceMs,
+    };
   }
 
   /** Sends up to `room` events: the status if due, then stream events and tick events. */
@@ -212,7 +230,7 @@ export class TabDelivery {
     while (room > 0) {
       if (this.statusDue()) {
         const status = this.status();
-        this.sent = { stateTicksSkipped: status.stateTicksSkipped, streamEventsDropped: status.streamEventsDropped };
+        this.sent = { ...status };
         this.send(status);
         room--;
         continue;
@@ -266,7 +284,7 @@ export class TabDelivery {
   private statusDue(): boolean {
     if (!this.changed) return false;
     const status = this.status();
-    if (status.stateTicksSkipped === this.sent.stateTicksSkipped && status.streamEventsDropped === this.sent.streamEventsDropped) {
+    if (same(status, this.sent)) {
       this.changed = false;
       return false;
     }

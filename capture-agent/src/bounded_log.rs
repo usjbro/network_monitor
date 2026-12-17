@@ -1,12 +1,13 @@
-//! KAN-403: a bounded, append-only JSON-lines file under the scan directory,
-//! shared by the audit log (`audit.jsonl`) and the scan store
-//! (`store.jsonl`). Directory 0700, file 0600, owned by the agent's user,
-//! never a symlink. Each line is a JSON object with an `at` (epoch ms) that
+//! KAN-403: a bounded, append-only JSON-lines file, shared by the scan audit
+//! log (`audit.jsonl`), the scan store (`store.jsonl`) and, since KAN-414
+//! moved it to crate level, the security findings store (`findings.jsonl`).
+//! Directory 0700, file 0600, owned by the agent's user, never a symlink. Each line is a JSON object with an `at` (epoch ms) that
 //! pruning dates it by.
 //!
 //! Rejection rules are `<prefix>.dir`, `<prefix>.file`, `<prefix>.write` and
 //! `<prefix>.full`, so each log keeps its own rule names.
 
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::ops::ControlFlow;
@@ -21,6 +22,9 @@ use crate::scan_policy::load::{euid, fstat};
 use crate::scan_policy::Rejection;
 
 const DAY_MS: u64 = 86_400_000;
+/// A line read for [`BoundedLog::compact`]: its key and `at` if readable.
+type KeyedLine = (Option<(String, u64)>, Vec<u8>);
+
 /// A full log is pruned again only this long after the last attempt.
 const PRUNE_INTERVAL_MS: u64 = 60_000;
 
@@ -186,6 +190,72 @@ impl BoundedLog {
             }
         }
         Ok(())
+    }
+
+    /// Keeps only the latest line for each key: `key` returns a line's key
+    /// and its `at`, and the greatest `at` wins (ties go to the later line).
+    /// A line `key` can't read is kept, as pruning keeps what it can't
+    /// date. Rewrites the file, under the lock, only when something is
+    /// dropped; returns whether it did. KAN-414: a store of findings, where
+    /// each change appends a whole line, stays one line per finding.
+    pub fn compact(&self, key: impl Fn(&[u8]) -> Option<(String, u64)>) -> Result<bool, Rejection> {
+        let mut state = self.lock();
+        if self.is_broken() {
+            return Err(self.broken_error());
+        }
+        let Some(dir) = &self.dir else {
+            return Ok(false);
+        };
+        let mut lines: Vec<KeyedLine> = Vec::new();
+        {
+            let file = state.file.try_clone().map_err(|e| self.fail_read(&e))?;
+            let mut reader = BufReader::new(ReadAt { file, pos: 0 });
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                if reader
+                    .read_until(b'\n', &mut line)
+                    .map_err(|e| self.fail_read(&e))?
+                    == 0
+                {
+                    break;
+                }
+                if line.last() == Some(&b'\n') {
+                    line.pop();
+                }
+                if !line.is_empty() {
+                    lines.push((key(&line), line.clone()));
+                }
+            }
+        }
+        // The index of the line that wins for each key.
+        let mut winner: HashMap<&str, (u64, usize)> = HashMap::new();
+        for (i, (k, _)) in lines.iter().enumerate() {
+            if let Some((id, at)) = k {
+                let newer = winner.get(id.as_str()).is_none_or(|(best, _)| *at >= *best);
+                if newer {
+                    winner.insert(id, (*at, i));
+                }
+            }
+        }
+        let keep: HashSet<usize> = winner.values().map(|(_, i)| *i).collect();
+        let mut kept = Vec::new();
+        let mut dropped = false;
+        for (i, (k, line)) in lines.iter().enumerate() {
+            if k.is_some() && !keep.contains(&i) {
+                dropped = true;
+                continue;
+            }
+            kept.extend_from_slice(line);
+            kept.push(b'\n');
+        }
+        if !dropped {
+            return Ok(false);
+        }
+        let path = dir.join(self.file_name);
+        rewrite(dir, &path, self.file_name, self.prefix, &kept)?;
+        state.file = self.reopen(&path)?;
+        Ok(true)
     }
 
     /// Calls `f` with each non-empty line, oldest first, under the lock (so
@@ -522,6 +592,19 @@ fn prune(
     if !dropped {
         return Ok(false);
     }
+    rewrite(dir, path, file_name, prefix, &kept)?;
+    Ok(true)
+}
+
+/// Replaces the file with `kept` through a 0600 temporary file and a
+/// rename.
+fn rewrite(
+    dir: &Path,
+    path: &Path,
+    file_name: &str,
+    prefix: &str,
+    kept: &[u8],
+) -> Result<(), Rejection> {
     let tmp = dir.join(format!("{file_name}.tmp"));
     let _ = fs::remove_file(&tmp);
     let mut out = OpenOptions::new()
@@ -531,17 +614,18 @@ fn prune(
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(&tmp)
         .map_err(|e| io_file_error(prefix, &tmp, &e))?;
-    out.write_all(&kept)
+    out.write_all(kept)
         .and_then(|()| out.sync_all())
         .map_err(|e| io_file_error(prefix, &tmp, &e))?;
     fs::rename(&tmp, path).map_err(|e| io_file_error(prefix, path, &e))?;
-    Ok(true)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    use std::io::Write;
     use std::ops::ControlFlow;
     use std::path::PathBuf;
 
@@ -661,6 +745,60 @@ mod tests {
         assert_eq!(log.prune_now(NOW, 1).unwrap_err().rule, "t.write");
         let text = fs::read_to_string(dir.log_dir().join("t.jsonl")).unwrap();
         assert_eq!(text.lines().count(), 1);
+    }
+
+    #[derive(serde::Serialize)]
+    struct Keyed {
+        at: u64,
+        id: &'static str,
+    }
+
+    fn key_of(line: &[u8]) -> Option<(String, u64)> {
+        let v: serde_json::Value = serde_json::from_slice(line).ok()?;
+        Some((v["id"].as_str()?.to_string(), v["at"].as_u64()?))
+    }
+
+    #[test]
+    fn compact_keeps_the_latest_line_per_key_and_unreadable_lines() {
+        let dir = Dir::new("compact");
+        let log = open(&dir, 3);
+        for (at, id) in [(NOW, "a"), (NOW + 2, "b"), (NOW + 1, "a"), (NOW + 3, "a")] {
+            log.append(&Keyed { at, id }, at).unwrap();
+        }
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.log_dir().join("t.jsonl"))
+            .unwrap()
+            .write_all(b"not json\n")
+            .unwrap();
+        assert!(log.compact(key_of).unwrap());
+        let text = fs::read_to_string(dir.log_dir().join("t.jsonl")).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines.contains(&"not json"));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains(&format!("\"at\":{}", NOW + 3))));
+        assert!(!lines
+            .iter()
+            .any(|l| l.contains(&format!("\"at\":{}", NOW + 1))));
+        assert!(!log.compact(key_of).unwrap(), "nothing more to drop");
+        // Appends after a compaction go to the new file.
+        log.append(
+            &Keyed {
+                at: NOW + 9,
+                id: "c",
+            },
+            NOW + 9,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.log_dir().join("t.jsonl"))
+                .unwrap()
+                .lines()
+                .count(),
+            4
+        );
     }
 
     #[test]
