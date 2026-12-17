@@ -38,7 +38,7 @@ jobs:
       # Pin the action implementation from master history for durable SHA refs;
       # refresh it manually while keeping the compiler channel explicit.
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master (2026-10-09); toolchain selected below
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-10-09); toolchain selected below
         with:
           toolchain: stable
           components: clippy, rustfmt
@@ -202,7 +202,7 @@ jobs:
       # Use the same durable master-history action; select nightly via the input.
       - name: Install nightly Rust toolchain
         if: steps.filter.outputs.run_fuzz == 'true'
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master (2026-10-09); toolchain selected below
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-10-09); toolchain selected below
         with:
           toolchain: nightly
 
@@ -388,7 +388,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libpcap-dev pkg-config
 
       - name: Install Rust for Follow Stream acceptance
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
 
