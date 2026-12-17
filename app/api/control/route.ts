@@ -2,7 +2,16 @@ import { NextRequest, NextResponse } from 'next/server';
 import { AgentClient } from '@/lib/agent-client';
 import { rejectIfCrossSite } from '@/lib/same-origin';
 import { checkRelayCaller, rejectUnlessRelayCaller } from '@/lib/relay-auth/guard';
-import { SCAN_METHODS, type MeasurementControl, type ScanControl, type ScanMethod, type ScanRequestedBy } from '@/lib/types';
+import {
+  SCAN_METHODS,
+  SECURITY_FINDING_STATES,
+  type MeasurementControl,
+  type ScanControl,
+  type ScanMethod,
+  type ScanRequestedBy,
+  type SecurityControl,
+  type SecurityFindingState,
+} from '@/lib/types';
 
 declare global {
   var __agentClient: AgentClient | undefined;
@@ -229,6 +238,43 @@ function validateScanControl(body: Record<string, unknown>, requestedBy: ScanReq
   }
 }
 
+// KAN-414 security finding controls (docs/wire-protocol.md "Security
+// findings"). The agent checks the id against its findings; these bounds
+// keep malformed input off its control channel.
+const SECURITY_TYPES = ['ack_security_finding', 'resolve_security_finding', 'list_security_findings', 'get_security_finding'];
+const SECURITY_FINDING_ID = /^sf-\d{1,20}-\d{1,20}$/;
+
+/** The security control to forward, rebuilt from validated fields, or null. */
+function validateSecurityControl(body: Record<string, unknown>, requestedBy: ScanRequestedBy): SecurityControl | null {
+  switch (body.type) {
+    case 'ack_security_finding':
+    case 'resolve_security_finding':
+      if (typeof body.id !== 'string' || !SECURITY_FINDING_ID.test(body.id)) return null;
+      return { type: body.type, id: body.id, requestedBy };
+    case 'get_security_finding':
+      if (typeof body.id !== 'string' || !SECURITY_FINDING_ID.test(body.id)) return null;
+      return { type: 'get_security_finding', id: body.id };
+    case 'list_security_findings': {
+      const message: Extract<SecurityControl, { type: 'list_security_findings' }> = { type: 'list_security_findings' };
+      if (body.since !== undefined) {
+        if (!isCount(body.since, 0, Number.MAX_SAFE_INTEGER)) return null;
+        message.since = body.since;
+      }
+      if (body.limit !== undefined) {
+        if (!isCount(body.limit, 0, MAX_U32)) return null;
+        message.limit = body.limit;
+      }
+      if (body.state !== undefined) {
+        if (typeof body.state !== 'string' || !(SECURITY_FINDING_STATES as readonly string[]).includes(body.state)) return null;
+        message.state = body.state as SecurityFindingState;
+      }
+      return message;
+    }
+    default:
+      return null;
+  }
+}
+
 /**
  * Who is asking, for the agent's audit log. The certificate subject is read
  * only from a request that carried Caddy's proxy secret; Caddy overwrites
@@ -269,6 +315,7 @@ export async function POST(request: NextRequest) {
     'set_io_series',
     ...MEASUREMENT_TYPES,
     ...SCAN_TYPES,
+    ...SECURITY_TYPES,
   ];
   if (!allowedTypes.includes(body.type)) {
     return NextResponse.json({ error: 'invalid control message type' }, { status: 400 });
@@ -313,6 +360,24 @@ export async function POST(request: NextRequest) {
     const message = requestedBy && validateScanControl(body, requestedBy);
     if (!message) {
       return NextResponse.json({ error: 'invalid scan control' }, { status: 400 });
+    }
+    if (!global.__agentClient) {
+      return NextResponse.json({ error: 'agent not connected' }, { status: 503 });
+    }
+    global.__agentClient.sendControl(message);
+    return NextResponse.json({ ok: true });
+  }
+  if (SECURITY_TYPES.includes(body.type)) {
+    // KAN-414: as scan controls, security controls need caller
+    // authentication, and ack/resolve carry who asked.
+    const caller = checkRelayCaller(request.headers);
+    if (!caller.ok || caller.via === 'disabled') {
+      return NextResponse.json({ error: 'security findings require RELAY_CALLER_AUTH=1' }, { status: 403 });
+    }
+    const requestedBy = scanRequester(request, caller.via);
+    const message = requestedBy && validateSecurityControl(body, requestedBy);
+    if (!message) {
+      return NextResponse.json({ error: 'invalid security control' }, { status: 400 });
     }
     if (!global.__agentClient) {
       return NextResponse.json({ error: 'agent not connected' }, { status: 503 });

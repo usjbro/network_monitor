@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::jsonl::BoundedLog;
+use crate::bounded_log::BoundedLog;
 use crate::scan_policy::Rejection;
 
 pub const AUDIT_FILE: &str = "audit.jsonl";

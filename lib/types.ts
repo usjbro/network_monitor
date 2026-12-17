@@ -898,6 +898,85 @@ export type ScanControl =
   | { type: 'list_scan_jobs'; since?: number; limit?: number }
   | { type: 'get_scan_job'; id: string };
 
+// KAN-414: security findings (docs/wire-protocol.md "Security findings").
+// Sent only with the agent's SECURITY_FINDINGS=1.
+export const SECURITY_GRADES = [
+  'observed_weakness',
+  'potential_vulnerability',
+  'suspicious_activity',
+  'suspected_exploitation',
+  'evidence_of_compromise',
+  'unknown',
+] as const;
+export type SecurityGrade = (typeof SECURITY_GRADES)[number];
+export const SECURITY_CONFIDENCE_LEVELS = ['low', 'medium', 'high'] as const;
+export const SECURITY_VISIBILITY_GAPS = [
+  'encrypted_payload',
+  'capture_drops',
+  'partial_scan',
+  'no_baseline',
+  'single_source',
+  'log_source_missing',
+] as const;
+export const SECURITY_EVIDENCE_KINDS = ['frame', 'flow', 'scan_result', 'log', 'advisory', 'indicator'] as const;
+export const SECURITY_FINDING_STATES = ['open', 'acknowledged', 'resolved', 'expired'] as const;
+export type SecurityFindingState = (typeof SECURITY_FINDING_STATES)[number];
+
+export type SecuritySubject =
+  | { kind: 'device'; ip?: string; mac?: string }
+  | { kind: 'flow'; id: string }
+  | { kind: 'service'; ip: string; port: number; transport: string }
+  | { kind: 'external'; address?: string; name?: string };
+
+export interface SecurityEvidence {
+  kind: (typeof SECURITY_EVIDENCE_KINDS)[number];
+  id: string;
+  /** The detector that produced a frame or flow reference. */
+  source?: string;
+  /** The data has aged out; the reference is kept. */
+  expired?: true;
+}
+
+export interface SecurityFinding {
+  id: string;
+  schemaVersion: number;
+  grade: SecurityGrade;
+  code: string;
+  detector: { id: string; version: string };
+  subjects: SecuritySubject[];
+  evidence: SecurityEvidence[];
+  confidence: { level: (typeof SECURITY_CONFIDENCE_LEVELS)[number]; reason: string };
+  visibilityGaps: (typeof SECURITY_VISIBILITY_GAPS)[number][];
+  summary: string;
+  firstSeen: number;
+  lastSeen: number;
+  occurrences: number;
+  state: SecurityFindingState;
+  stateChangedAt?: number;
+  stateChangedBy?: ScanRequestedBy;
+}
+
+export const SECURITY_ERROR_REASONS = [
+  'findings_disabled',
+  'caller_auth_required',
+  'not_found',
+  'invalid',
+  'rate_limited',
+  'store_unavailable',
+] as const;
+export interface SecurityError {
+  request: string;
+  reason: (typeof SECURITY_ERROR_REASONS)[number];
+  detail: string;
+}
+
+/** KAN-414: security controls the relay forwards to the agent. */
+export type SecurityControl =
+  | { type: 'ack_security_finding'; id: string; requestedBy: ScanRequestedBy }
+  | { type: 'resolve_security_finding'; id: string; requestedBy: ScanRequestedBy }
+  | { type: 'list_security_findings'; since?: number; limit?: number; state?: SecurityFindingState }
+  | { type: 'get_security_finding'; id: string };
+
 /** KAN-226: measurement controls the relay forwards to the agent. */
 export type MeasurementControl =
   | {

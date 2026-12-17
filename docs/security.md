@@ -171,6 +171,14 @@ Active scanning (epic KAN-400; the flag, wire and audit log from KAN-402, no pro
 
 Reference: `docs/active-scanning-policy.md`. The full "Scanning" guidance (authorization to scan, fragile networks) comes with KAN-411.
 
+## Security findings (KAN-414)
+
+Behind `SECURITY_FINDINGS=1` (off by default) the agent keeps graded security findings (`docs/wire-protocol.md` "Security findings"). Network Monitor never exploits, attempts credentials, sends vulnerability probes, manipulates input or blocks (`docs/architecture.md` "Overview"); findings come only from passive observation and policy-approved scans.
+
+- **Who sees them:** findings are sent, and acknowledged, resolved, listed or read, only when **both** the relay and the agent run with `RELAY_CALLER_AUTH=1`. Without it the agent still records and stores them but sends nothing.
+- **Store:** `~/.network-monitor/security/findings.jsonl`, separate from the scan store, under the same checks (directory 0700, file 0600, owned by the agent's user, never a symlink, one link). 16 MiB and 3-day retention (Standing Rule 7), pruned hourly; when full, new findings are dropped and counted rather than anything inside retention deleted.
+- **Who changed what:** each acknowledge or resolve records the caller as the relay authenticated them (`stateChangedBy`, with the mTLS certificate subject through the front door).
+
 ## Dependency hygiene
 
 Given active, ongoing npm supply-chain attacks (compromised popular packages, credential-stealing worms propagating through maintainer accounts) are a real and current threat as of this writing, this repo enforces:

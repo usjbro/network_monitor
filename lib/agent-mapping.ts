@@ -1,4 +1,4 @@
-import { AgentStatus, SCAN_BACKOFF_ACTIONS, SCAN_CHANGE_KINDS, SCAN_ERROR_REASONS, SCAN_FAILURE_REASONS, SCAN_PORT_STATES, ScanBackoff, ScanChange, ScanError, ScanJob, ScanJobDetail, ScanJobList, ScanPolicyStatus, ScanPort, ScanResult, ScanRule, MEASUREMENT_ERROR_REASONS, MEASUREMENT_FAILURE_REASONS, MEASUREMENT_STATES, MeasurementError, MeasurementFailure, MeasurementListEntry, MeasurementSample, MeasurementSession, MeasurementState, MeasurementStateUpdate, MeasurementStoreStats, CaptureConfig, CaptureFileStatus, CaptureStats, Conversation, DecryptionDirection, DecryptionStatus, Endpoint, Finding, FOLLOW_LIMITS, FollowDirectionPage, FollowGap, FollowMask, FollowResponse, FollowTurn, IoAggregateBucket, IoAggregateFn, IoBucket, IoBuckets, IoPlainBucket, IoNotObserved, IoNotObservedReason, IoSeriesStatus, NetworkConnection, NetworkInterface, OSILayerInfo, OSILayerNumber, PacketFrame, ProtocolNode, RollupBounds, RollupTraffic, RollupUpdate, ServiceTimeSummary, SystemStats, TCP_LABEL_TEXT_MAX, TCP_SAMPLE_MARK, TcpSample, TcpSampleLabel, TcpSamplesPage, TcpSamplesRelativeTo, TracerouteHop } from './types';
+import { AgentStatus, SECURITY_CONFIDENCE_LEVELS, SECURITY_ERROR_REASONS, SECURITY_EVIDENCE_KINDS, SECURITY_FINDING_STATES, SECURITY_GRADES, SECURITY_VISIBILITY_GAPS, SecurityError, SecurityEvidence, SecurityFinding, SecuritySubject, SCAN_BACKOFF_ACTIONS, SCAN_CHANGE_KINDS, SCAN_ERROR_REASONS, SCAN_FAILURE_REASONS, SCAN_PORT_STATES, ScanBackoff, ScanChange, ScanError, ScanJob, ScanJobDetail, ScanJobList, ScanPolicyStatus, ScanPort, ScanResult, ScanRule, MEASUREMENT_ERROR_REASONS, MEASUREMENT_FAILURE_REASONS, MEASUREMENT_STATES, MeasurementError, MeasurementFailure, MeasurementListEntry, MeasurementSample, MeasurementSession, MeasurementState, MeasurementStateUpdate, MeasurementStoreStats, CaptureConfig, CaptureFileStatus, CaptureStats, Conversation, DecryptionDirection, DecryptionStatus, Endpoint, Finding, FOLLOW_LIMITS, FollowDirectionPage, FollowGap, FollowMask, FollowResponse, FollowTurn, IoAggregateBucket, IoAggregateFn, IoBucket, IoBuckets, IoPlainBucket, IoNotObserved, IoNotObservedReason, IoSeriesStatus, NetworkConnection, NetworkInterface, OSILayerInfo, OSILayerNumber, PacketFrame, ProtocolNode, RollupBounds, RollupTraffic, RollupUpdate, ServiceTimeSummary, SystemStats, TCP_LABEL_TEXT_MAX, TCP_SAMPLE_MARK, TcpSample, TcpSampleLabel, TcpSamplesPage, TcpSamplesRelativeTo, TracerouteHop } from './types';
 import { STATIC_LAYER_INFO } from './osi-engine';
 
 function requireField<T>(obj: Record<string, unknown>, key: string): T {
@@ -615,6 +615,8 @@ function tickCounter(value: unknown, field: string): number {
 export interface DeliveryLoss {
   stateTicksSkipped: number;
   streamEventsDropped: number;
+  /** KAN-414: present only with the agent's SECURITY_FINDINGS=1. */
+  securityFindingsDropped?: number;
   sinceMs: number;
 }
 
@@ -623,6 +625,9 @@ export function mapDeliveryStatusEvent(json: unknown): DeliveryLoss {
   return {
     stateTicksSkipped: tickCounter(w.stateTicksSkipped, 'stateTicksSkipped'),
     streamEventsDropped: tickCounter(w.streamEventsDropped, 'streamEventsDropped'),
+    ...(w.securityFindingsDropped !== undefined && {
+      securityFindingsDropped: tickCounter(w.securityFindingsDropped, 'securityFindingsDropped'),
+    }),
     sinceMs: tickCounter(w.sinceMs, 'sinceMs'),
   };
 }
@@ -1334,5 +1339,146 @@ export function mapScanBackoffEvent(json: unknown): ScanBackoff {
     action: scanOneOf(w.action, '"action"', SCAN_BACKOFF_ACTIONS),
     reason: scanText(w, 'reason'),
     at: scanCount(w, 'at'),
+  };
+}
+
+// KAN-414: security finding events (docs/wire-protocol.md "Security
+// findings"). Closed sets are checked; the agent enforces the closed code
+// set, so here a code is only checked for its shape.
+const SECURITY_CODE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+function securityFail(what: string): never {
+  throw new Error(`malformed security event: ${what}`);
+}
+
+function securityObject(value: unknown, what: string): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) securityFail(what);
+  return value as Record<string, unknown>;
+}
+
+function securityString(obj: Record<string, unknown>, key: string): string {
+  const v = obj[key];
+  if (typeof v !== 'string' || v.length === 0) securityFail(`"${key}"`);
+  return v;
+}
+
+function securityText(obj: Record<string, unknown>, key: string): string {
+  const v = obj[key];
+  if (typeof v !== 'string') securityFail(`"${key}"`);
+  return v;
+}
+
+function securityCount(obj: Record<string, unknown>, key: string, max = Number.MAX_SAFE_INTEGER): number {
+  const v = obj[key];
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > max) securityFail(`"${key}"`);
+  return v;
+}
+
+function securityOneOf<T extends string>(value: unknown, what: string, known: readonly T[]): T {
+  if (typeof value !== 'string' || !(known as readonly string[]).includes(value)) securityFail(what);
+  return value as T;
+}
+
+function securityArray(obj: Record<string, unknown>, key: string): unknown[] {
+  const v = obj[key];
+  if (!Array.isArray(v)) securityFail(`"${key}"`);
+  return v;
+}
+
+function securityOptional(obj: Record<string, unknown>, key: string): { [k: string]: string } {
+  if (obj[key] === undefined) return {};
+  if (typeof obj[key] !== 'string') securityFail(`"${key}"`);
+  return { [key]: obj[key] as string };
+}
+
+function securitySubject(value: unknown): SecuritySubject {
+  const s = securityObject(value, '"subjects[]"');
+  switch (s.kind) {
+    case 'device':
+      return { kind: 'device', ...securityOptional(s, 'ip'), ...securityOptional(s, 'mac') };
+    case 'flow':
+      return { kind: 'flow', id: securityString(s, 'id') };
+    case 'service':
+      return {
+        kind: 'service',
+        ip: securityString(s, 'ip'),
+        port: securityCount(s, 'port', 65535),
+        transport: securityString(s, 'transport'),
+      };
+    case 'external':
+      return { kind: 'external', ...securityOptional(s, 'address'), ...securityOptional(s, 'name') };
+    default:
+      return securityFail('"subjects[].kind"');
+  }
+}
+
+function securityEvidence(value: unknown): SecurityEvidence {
+  const e = securityObject(value, '"evidence[]"');
+  if (e.expired !== undefined && e.expired !== true) securityFail('"evidence[].expired"');
+  return {
+    kind: securityOneOf(e.kind, '"evidence[].kind"', SECURITY_EVIDENCE_KINDS),
+    id: securityString(e, 'id'),
+    ...securityOptional(e, 'source'),
+    ...(e.expired === true && { expired: true as const }),
+  };
+}
+
+function securityFinding(value: unknown): SecurityFinding {
+  const f = securityObject(value, '"finding"');
+  const detector = securityObject(f.detector, '"detector"');
+  const confidence = securityObject(f.confidence, '"confidence"');
+  const code = f.code;
+  if (typeof code !== 'string' || !SECURITY_CODE.test(code)) securityFail('"code"');
+  let changedBy: SecurityFinding['stateChangedBy'];
+  if (f.stateChangedBy !== undefined) {
+    const by = securityObject(f.stateChangedBy, '"stateChangedBy"');
+    changedBy = {
+      via: securityOneOf(by.via, '"stateChangedBy.via"', ['session', 'relay-token', 'proxy'] as const),
+      ...securityOptional(by, 'subject'),
+    };
+  }
+  return {
+    id: securityString(f, 'id'),
+    schemaVersion: securityCount(f, 'schemaVersion'),
+    grade: securityOneOf(f.grade, '"grade"', SECURITY_GRADES),
+    code,
+    detector: { id: securityString(detector, 'id'), version: securityString(detector, 'version') },
+    subjects: securityArray(f, 'subjects').map(securitySubject),
+    evidence: securityArray(f, 'evidence').map(securityEvidence),
+    confidence: {
+      level: securityOneOf(confidence.level, '"confidence.level"', SECURITY_CONFIDENCE_LEVELS),
+      reason: securityString(confidence, 'reason'),
+    },
+    visibilityGaps: securityArray(f, 'visibilityGaps').map((g) =>
+      securityOneOf(g, '"visibilityGaps[]"', SECURITY_VISIBILITY_GAPS),
+    ),
+    summary: securityText(f, 'summary'),
+    firstSeen: securityCount(f, 'firstSeen'),
+    lastSeen: securityCount(f, 'lastSeen'),
+    occurrences: securityCount(f, 'occurrences'),
+    state: securityOneOf(f.state, '"state"', SECURITY_FINDING_STATES),
+    ...(f.stateChangedAt !== undefined && { stateChangedAt: securityCount(f, 'stateChangedAt') }),
+    ...(changedBy && { stateChangedBy: changedBy }),
+  };
+}
+
+export function mapSecurityFindingEvent(json: unknown): { finding: SecurityFinding } {
+  return { finding: securityFinding(securityObject(json, 'event').finding) };
+}
+
+export function mapSecurityFindingDetailEvent(json: unknown): { finding: SecurityFinding } {
+  return { finding: securityFinding(securityObject(json, 'event').finding) };
+}
+
+export function mapSecurityFindingListEvent(json: unknown): { findings: SecurityFinding[] } {
+  return { findings: securityArray(securityObject(json, 'event'), 'findings').map(securityFinding) };
+}
+
+export function mapSecurityErrorEvent(json: unknown): SecurityError {
+  const w = securityObject(json, 'event');
+  return {
+    request: securityString(w, 'request'),
+    reason: securityOneOf(w.reason, '"reason"', SECURITY_ERROR_REASONS),
+    detail: securityText(w, 'detail'),
   };
 }

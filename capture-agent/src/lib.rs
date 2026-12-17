@@ -1,3 +1,4 @@
+pub mod bounded_log;
 pub mod control_auth;
 pub mod control_line;
 pub mod core_limits;
@@ -27,6 +28,7 @@ pub mod ring_buffer;
 pub mod rollup;
 pub mod scan;
 pub mod scan_policy;
+pub mod security;
 pub mod tcp_samples;
 pub mod tls_decrypt;
 pub mod tls_handshake;

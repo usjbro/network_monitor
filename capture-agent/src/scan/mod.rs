@@ -9,7 +9,7 @@ pub mod audit;
 pub mod config;
 pub mod dispatch;
 pub mod jobs;
-pub mod jsonl;
+pub use crate::bounded_log as jsonl;
 pub mod policy_state;
 pub mod store;
 pub mod worker;

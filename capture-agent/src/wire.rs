@@ -504,6 +504,10 @@ pub enum AgentEvent {
     DeliveryStatus {
         state_ticks_skipped: u64,
         stream_events_dropped: u64,
+        /// KAN-414: security findings this connection missed (rate limit,
+        /// full store or memory cap). Only with `SECURITY_FINDINGS=1`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        security_findings_dropped: Option<u64>,
         since_ms: u64,
     },
     /// KAN-226: sent to every client on each session transition.
@@ -564,6 +568,41 @@ pub enum AgentEvent {
     ScanJobList(ScanJobListJson),
     /// KAN-403: the reply to `get_scan_job`, to the requester only.
     ScanJobDetail(ScanJobDetailJson),
+    /// KAN-414, `SECURITY_FINDINGS=1`: a new or changed security finding,
+    /// to every client.
+    SecurityFinding {
+        finding: crate::security::model::FindingJson,
+    },
+    /// KAN-414: the reply to `list_security_findings`, to the requester.
+    SecurityFindingList {
+        findings: Vec<crate::security::model::FindingJson>,
+    },
+    /// KAN-414: the reply to `get_security_finding` (and to a lifecycle
+    /// control that changed nothing), to the requester.
+    SecurityFindingDetail {
+        finding: crate::security::model::FindingJson,
+    },
+    /// KAN-414: one refused security control, to the requester.
+    SecurityError(SecurityErrorJson),
+}
+
+/// Why a security control was refused (KAN-414). A closed set.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityErrorReason {
+    FindingsDisabled,
+    CallerAuthRequired,
+    NotFound,
+    Invalid,
+    RateLimited,
+    StoreUnavailable,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct SecurityErrorJson {
+    pub request: String,
+    pub reason: SecurityErrorReason,
+    pub detail: String,
 }
 
 /// KAN-402: the fields of a `start_scan` control.
@@ -1248,6 +1287,33 @@ pub enum ControlMessage {
     },
     /// KAN-403: one scan job and its stored results.
     GetScanJob {
+        id: String,
+    },
+    /// KAN-414: an open finding becomes `acknowledged`. `requestedBy`
+    /// comes from the relay.
+    AckSecurityFinding {
+        id: String,
+        #[serde(rename = "requestedBy", default)]
+        requested_by: Option<RequestedByJson>,
+    },
+    /// KAN-414: an open or acknowledged finding becomes `resolved`.
+    ResolveSecurityFinding {
+        id: String,
+        #[serde(rename = "requestedBy", default)]
+        requested_by: Option<RequestedByJson>,
+    },
+    /// KAN-414: findings seen at or after `since`, newest first; `limit`
+    /// defaults to and is clamped to 100; `state` filters by one state.
+    ListSecurityFindings {
+        #[serde(default)]
+        since: Option<u64>,
+        #[serde(default)]
+        limit: Option<u32>,
+        #[serde(default)]
+        state: Option<crate::security::model::FindingState>,
+    },
+    /// KAN-414: one finding.
+    GetSecurityFinding {
         id: String,
     },
 }
@@ -2407,6 +2473,7 @@ mod tests {
             encode_event(&AgentEvent::DeliveryStatus {
                 state_ticks_skipped: 3,
                 stream_events_dropped: 1840,
+                security_findings_dropped: None,
                 since_ms: 1_790_400_000_000,
             }),
             "{\"type\":\"delivery_status\",\"stateTicksSkipped\":3,\"streamEventsDropped\":1840,\"sinceMs\":1790400000000}\n"
@@ -4387,6 +4454,124 @@ mod scan_wire_tests {
                 at: 1_765_700_001_000,
             }),
             fixture!("scan_backoff.json"),
+        );
+    }
+}
+
+#[cfg(test)]
+mod security_wire_tests {
+    use super::*;
+    use crate::security::model::{FindingJson, FindingState};
+    use serde_json::Value;
+
+    macro_rules! fixture {
+        ($name:literal) => {
+            include_str!(concat!("../tests/fixtures/security-wire/", $name))
+        };
+    }
+
+    fn control(text: &str) -> ControlMessage {
+        serde_json::from_str(text).unwrap()
+    }
+
+    fn assert_encodes(event: AgentEvent, text: &str) {
+        let expected: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_value(&event).unwrap(), expected);
+    }
+
+    fn finding_of(text: &str) -> FindingJson {
+        let v: Value = serde_json::from_str(text).unwrap();
+        serde_json::from_value(v["finding"].clone()).unwrap()
+    }
+
+    #[test]
+    fn security_controls_decode_from_fixtures() {
+        match control(fixture!("ack_security_finding.json")) {
+            ControlMessage::AckSecurityFinding { id, requested_by } => {
+                assert_eq!(id, "sf-1765700000000-0");
+                assert_eq!(requested_by.unwrap().via, "session");
+            }
+            other => panic!("{other:?}"),
+        }
+        match control(fixture!("resolve_security_finding.json")) {
+            ControlMessage::ResolveSecurityFinding { id, requested_by } => {
+                assert_eq!(id, "sf-1765700000000-1");
+                assert_eq!(requested_by.unwrap().subject.as_deref(), Some("CN=ops"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            control(fixture!("list_security_findings.json")),
+            ControlMessage::ListSecurityFindings {
+                since: Some(1_765_700_000_000),
+                limit: Some(50),
+                state: Some(FindingState::Open)
+            }
+        ));
+        assert!(matches!(
+            control(r#"{"type":"list_security_findings"}"#),
+            ControlMessage::ListSecurityFindings {
+                since: None,
+                limit: None,
+                state: None
+            }
+        ));
+        assert!(matches!(
+            control(fixture!("get_security_finding.json")),
+            ControlMessage::GetSecurityFinding { id } if id == "sf-1765700000000-0"
+        ));
+        assert!(matches!(
+            control(r#"{"type":"ack_security_finding","id":"sf-1-0"}"#),
+            ControlMessage::AckSecurityFinding {
+                requested_by: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn security_events_encode_to_fixtures() {
+        let open = finding_of(fixture!("security_finding.open.json"));
+        let resolved = finding_of(fixture!("security_finding.resolved.json"));
+        assert_eq!(resolved.state, FindingState::Resolved);
+        assert_encodes(
+            AgentEvent::SecurityFinding {
+                finding: open.clone(),
+            },
+            fixture!("security_finding.open.json"),
+        );
+        assert_encodes(
+            AgentEvent::SecurityFinding {
+                finding: resolved.clone(),
+            },
+            fixture!("security_finding.resolved.json"),
+        );
+        assert_encodes(
+            AgentEvent::SecurityFindingList {
+                findings: vec![resolved, open.clone()],
+            },
+            fixture!("security_finding_list.json"),
+        );
+        assert_encodes(
+            AgentEvent::SecurityFindingDetail { finding: open },
+            fixture!("security_finding_detail.json"),
+        );
+        assert_encodes(
+            AgentEvent::SecurityError(SecurityErrorJson {
+                request: "ack_security_finding".into(),
+                reason: SecurityErrorReason::NotFound,
+                detail: "no security finding sf-1765700000000-9".into(),
+            }),
+            fixture!("security_error.not_found.json"),
+        );
+        assert_encodes(
+            AgentEvent::DeliveryStatus {
+                state_ticks_skipped: 3,
+                stream_events_dropped: 1840,
+                security_findings_dropped: Some(12),
+                since_ms: 1_790_400_000_000,
+            },
+            fixture!("delivery_status.with_security.json"),
         );
     }
 }

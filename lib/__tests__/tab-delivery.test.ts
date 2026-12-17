@@ -15,7 +15,7 @@ const packet = (n: number) => ({ type: 'packet', n });
 
 // The clock moves a second per read, so the once-a-second status limit
 // doesn't hide a status a test expects; the limit has its own test.
-function tab(baseline?: { stateTicksSkipped: number; streamEventsDropped: number }, clock = { now: 1_000, step: 1_000 }) {
+function tab(baseline?: { stateTicksSkipped: number; streamEventsDropped: number; securityFindingsDropped?: number }, clock = { now: 1_000, step: 1_000 }) {
   const sent: Array<{ type: string; [k: string]: unknown }> = [];
   let first = true;
   const now = () => {
@@ -237,5 +237,33 @@ describe('TabDelivery', () => {
     delivery.pump(Infinity);
     expect(sent.filter((e) => e.type === 'io_series_status')).toEqual([{ type: 'io_series_status', revision: 2 }]);
     expect(sent.filter((e) => e.type === 'capture_config')).toEqual([{ type: 'capture_config', config: { snaplen: 1 } }]);
+  });
+
+  it('carries the agent securityFindingsDropped since the tab opened, only once the agent sends it', () => {
+    const { sent, delivery } = tab({ stateTicksSkipped: 0, streamEventsDropped: 0, securityFindingsDropped: 5 });
+    delivery.agentStatus({ stateTicksSkipped: 0, streamEventsDropped: 0, securityFindingsDropped: 8 });
+    delivery.pump(Infinity);
+    expect(statuses(sent)).toEqual([
+      { type: 'delivery_status', stateTicksSkipped: 0, streamEventsDropped: 0, securityFindingsDropped: 3, sinceMs: 1_000 },
+    ]);
+    // Across a reconnect the count never goes down.
+    delivery.agentDisconnected();
+    delivery.agentStatus({ stateTicksSkipped: 0, streamEventsDropped: 0, securityFindingsDropped: 1 });
+    delivery.pump(Infinity);
+    expect(statuses(sent).at(-1)).toEqual({
+      type: 'delivery_status',
+      stateTicksSkipped: 0,
+      streamEventsDropped: 0,
+      securityFindingsDropped: 4,
+      sinceMs: 1_000,
+    });
+  });
+
+  it('sends a status when only securityFindingsDropped changed', () => {
+    const { sent, delivery } = tab();
+    delivery.agentStatus({ stateTicksSkipped: 0, streamEventsDropped: 0, securityFindingsDropped: 2 });
+    delivery.pump(Infinity);
+    expect(statuses(sent)).toHaveLength(1);
+    expect((statuses(sent)[0] as { securityFindingsDropped?: number }).securityFindingsDropped).toBe(2);
   });
 });
