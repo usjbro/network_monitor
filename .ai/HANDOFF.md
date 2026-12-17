@@ -1,3 +1,35 @@
+# KAN-414 done; KAN-210 started — 2026-12-16
+
+**Shipped:** #424 (`38d8bc8`): the security finding model behind `SECURITY_FINDINGS=1`. No detector produces findings yet (security spec 2 adds the first).
+- `capture-agent/src/security/`:
+  - `model` holds the six grades with minimum evidence enforced, and an empty code registry;
+  - `findings` holds de-duplication, the 20-per-second-per-detector limit, the lifecycle and a 4,096-finding cap;
+  - `store` is `~/.network-monitor/security/findings.jsonl` (16 MiB, 3 days). Repeats are coalesced, and it compacts when full;
+  - `dispatch` handles `ack_security_finding`, `resolve_security_finding`, `list_security_findings` and `get_security_finding`.
+- Findings are sent only when both the agent and the relay have caller auth.
+- `delivery_status` gains `securityFindingsDropped`.
+- `BoundedLog` moved to `capture-agent/src/bounded_log.rs` and gained `compact`.
+- The product definition is now in `docs/architecture.md` and `README.md`.
+- Plan: `docs/superpowers/plans/2026-12-16-security-findings.md`.
+
+**Checks:**
+- CI passed on `6aacea3`. SonarCloud: 0 issues, 0 hotspots.
+- Codex: no major issues on `6aacea3`, after 7 P2 points over three rounds, all fixed.
+- Reviews:
+  - Fresh whole-branch reviewer: 2 Important (evidence trimming; one noisy finding filling the store), fixed.
+  - The docs over-claimed that the relay gates findings. I re-graded that to Important and fixed it in code.
+  - `/code-review`: 2 Important (recompaction on every finding; a write error stopping new findings), fixed.
+  - `/security-review`: none.
+- Main CI on `38d8bc8` was still running when this was written.
+
+**Left open:**
+- KAN-443 holds security findings follow-ups 1–12. None can trigger until a detector exists.
+- KAN-442 holds the scan store follow-ups. Items 7 and 10 need James.
+- KAN-441 holds the scan hardening due before KAN-404.
+- The 5 known macOS `follow-replay-audit` failures remain.
+
+**Next:** KAN-210 (unified observability data model, XL). Wave 2, item 6; it blocks KAN-215 and the dashboard critical path. The issue says design spec first, so the spec goes to James before any code. Worktree `.worktrees/kan-210-data-model`, branch `KAN-210-data-model`. First step: brainstorm the spec with James.
+
 # KAN-403 done; KAN-414 started — 2026-12-16
 
 **Shipped:** #423 (`b95816a`): the scan store and the read controls.

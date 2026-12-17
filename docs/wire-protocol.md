@@ -1222,6 +1222,7 @@ The relay (`app/api/control/route.ts`) answers `403` to every scan control unles
 3. Add the matching field to `lib/types.ts`.
 4. Update the mapping function in `lib/agent-mapping.ts` to read it.
 5. Update this document.
+6. Add the event's row to "Events mapped onto the model" in `docs/data-model.md`, and use its shared types (`capture_agent::model`, `lib/model.ts`) for any subject, evidence reference, device key or retention class.
 
 Field name mismatches between steps 1 and 4 are the single most common way this pipeline breaks silently — there's no compiler to catch it.
 

@@ -11,14 +11,7 @@ use crate::transaction::nearest_rank;
 /// A kind may raise this, never lower it.
 pub const MIN_SAMPLES: usize = 3;
 
-/// Shared with KAN-210/KAN-215: how complete a summary is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Completeness {
-    Complete,
-    Partial,
-    InsufficientSamples,
-}
+pub use crate::model::Completeness;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

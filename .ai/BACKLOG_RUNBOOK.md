@@ -158,3 +158,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-15: KAN-402 merged (#421) and Done. Review findings deferred to KAN-441 (lands with or before KAN-404). KAN-403 started.
 - 2026-12-15: KAN-186 (flaky control_auth fixture, Codex's unfinished work) taken by Claude at James's request; merged (#422) and Done.
 - 2026-12-16: KAN-403 merged (#423) and Done. Follow-ups filed as KAN-442. KAN-414 (security finding model, wave 1) started; plan goes to James first (wire change, new flag).
+- 2026-12-16: KAN-414 merged (#424) and Done; follow-ups in KAN-443. KAN-210 (data model, wave 2) started: spec first, to James.

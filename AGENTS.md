@@ -57,6 +57,7 @@ Component map and data flow: `docs/architecture.md` (its "Connection flow and tr
 | Dashboard modernization runbook (KAN-325) | `.ai/DASHBOARD_RUNBOOK.md` | exists |
 | Dashboard catalog: visualizations, gadget categories, templates, configuration | `docs/dashboard-catalog.md` | exists |
 | Protocol registry snapshot, refresh script and coverage catalog | `docs/protocols/README.md`, `scripts/protocols/`, `lib/data/iana-*.json` | exists |
+| Canonical data model, event-to-model table | `docs/data-model.md` (code: `capture-agent/src/model/`, `lib/model.ts`) | exists |
 
 ## 4. Before You Finish
 

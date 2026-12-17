@@ -17,6 +17,9 @@ use crate::bounded_log::BoundedLog;
 use crate::scan_policy::Rejection;
 use crate::wire::{ScanJobJson, ScanResultJson};
 
+/// KAN-210 retention class (`docs/data-model.md`).
+pub const RETENTION: crate::model::RetentionClass = crate::model::RetentionClass::Short;
+
 pub const STORE_FILE: &str = "store.jsonl";
 /// Over this size new jobs are refused (Standing Rule 7: raising it needs
 /// an approved plan).

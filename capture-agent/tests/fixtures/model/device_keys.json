@@ -1,0 +1,9 @@
+[
+  {"ip":"192.0.2.20","mac":"A8:BB:CC:DD:EE:FF","interfaceEpoch":0,"expected":{"mac":"a8:bb:cc:dd:ee:ff"}},
+  {"ip":null,"mac":"02:00:00:00:00:01","interfaceEpoch":0,"expected":{"mac":"02:00:00:00:00:01","macRandomized":true}},
+  {"ip":"192.0.2.20","mac":"not-a-mac","interfaceEpoch":2,"expected":{"ip":"192.0.2.20","interfaceEpoch":2}},
+  {"ip":"2001:DB8::1","mac":null,"interfaceEpoch":3,"expected":{"ip":"2001:db8::1","interfaceEpoch":3}},
+  {"ip":"::ffff:192.0.2.20","mac":"","interfaceEpoch":1,"expected":{"ip":"192.0.2.20","interfaceEpoch":1}},
+  {"ip":"bogus","mac":"bogus","interfaceEpoch":0,"expected":null},
+  {"ip":null,"mac":null,"interfaceEpoch":0,"expected":null}
+]
