@@ -1,3 +1,14 @@
+# KAN-210 unified data model — 2026-12-17
+
+Branch `KAN-210-data-model` at f011389, macOS, local:
+- Rust: `cargo fmt --check` (agent and fuzz), `cargo test --locked` (1,329 passed across all targets), `cargo clippy --all-targets --locked -- -D warnings`: pass. No existing wire fixture changed.
+- Web: `npx vitest run` 2,676 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit` and `npm run lint`: pass.
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing.
+- Fresh whole-branch review (Opus): 0 Critical, 0 Important, 4 Minor deferred. Its Rust-vs-TypeScript differential test of `canonicalIp`/`canonicalMac` over 450,103 inputs had 0 mismatches.
+- Not run: Playwright (no UI, route or relay change), `deploy/test-mtls-rejection.sh` (no deploy change).
+
+---
+
 # PR #363 current-main reconciliation — 2026-11-30
 
 Merged origin/main c6e799a (PR #362, enrichment test teardown) into the existing Follow Stream branch. The only conflicts were CURRENT_TASK, HANDOFF and TEST_STATUS; both branches' added records and the identical historical tails were preserved. Imported source/test files exactly match main; Follow Stream source remains byte-identical to bd1d6d4. Validation: 120 enrichment tests, TypeScript, Standing Rules sync and diff checks passed.
