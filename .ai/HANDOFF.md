@@ -1,3 +1,18 @@
+# KAN-215 phase 1 merged; phase 2 started — 2026-12-19
+
+**Shipped:** #427 (`b3576ac`): per-field provenance (`fieldProvenance`) behind `PROVENANCE=1`, off by default; flag-off output byte-identical.
+- Labelled: `connections_snapshot`, `measurement_session`/`state`/`sample`/`summary`, `traceroute_hop` (agent); `connection_enrichment`, `geo_hop_update` (relay).
+- Core: Rust `capture-agent/src/model/provenance.rs`, `measurement/labels.rs`; TS `lib/model.ts` (`readFieldProvenance`, `uncovered`). Reference: `docs/data-model.md` "Field provenance".
+- Checks: CI 10/10 on `0006bed`, SonarCloud gate passed (0 issues), CodeQL/Snyk passed. Opus whole-branch review, `/security-review`, `/code-review` and two Codex rounds addressed; see PR body.
+
+**Follow-ups:** KAN-445: Codex's open P2 (a failed GeoIP lookup's `lookup_failed` entry never reaches traceroute state in `app/page.tsx`) and the 7 deferred review minors.
+
+**Now:** phase 2 (rollups and series: `endpoint_rollup`, `conversation_rollup`, `protocol_hierarchy_update`, `service_time_update`, `io_buckets`, `tcp_samples`), worktree `.worktrees/provenance-phase2`. Phases 3–4 after.
+
+**After all four phases (James, 2026-12-17/19):** reorder the backlog dashboard-first (show James first); KAN-354 folds into that order.
+
+---
+
 # KAN-215 phase 1 in review — 2026-12-17
 
 **Branch** `KAN-215-provenance` (worktree `.worktrees/provenance`): per-field provenance behind `PROVENANCE=1` (agent and relay), off by default; flag-off output byte-identical.
