@@ -1,0 +1,98 @@
+[
+ {
+  "name": "cached hit",
+  "nowMs": 1797508800000,
+  "retrievedAtMs": 1797508795000,
+  "args": {
+   "hopIp": "203.0.113.9",
+   "hopNumber": 5,
+   "targetIp": "192.0.2.7",
+   "location": {
+    "city": "Paris",
+    "country": "FR",
+    "lat": 48.85,
+    "lon": 2.35,
+    "source": "cache"
+   }
+  },
+  "expected": {
+   "type": "geo_hop_update",
+   "targetIp": "192.0.2.7",
+   "hopNumber": 5,
+   "hopIp": "203.0.113.9",
+   "location": {
+    "city": "Paris",
+    "country": "FR",
+    "lat": 48.85,
+    "lon": 2.35,
+    "source": "cache",
+    "fieldProvenance": {
+     "city": {
+      "label": "geolocated",
+      "confidence": "medium",
+      "source": "geoip:example-geoip-provider.invalid",
+      "atMs": 1797508795000
+     },
+     "country": {
+      "label": "geolocated",
+      "confidence": "medium",
+      "source": "geoip:example-geoip-provider.invalid",
+      "atMs": 1797508795000
+     },
+     "lat": {
+      "label": "geolocated",
+      "confidence": "medium",
+      "source": "geoip:example-geoip-provider.invalid",
+      "atMs": 1797508795000
+     },
+     "lon": {
+      "label": "geolocated",
+      "confidence": "medium",
+      "source": "geoip:example-geoip-provider.invalid",
+      "atMs": 1797508795000
+     }
+    }
+   },
+   "fieldProvenance": {
+    "hopIp": {
+     "label": "measured",
+     "confidence": "high",
+     "source": "trace_route"
+    }
+   }
+  }
+ },
+ {
+  "name": "failed lookup",
+  "nowMs": 1797508800000,
+  "retrievedAtMs": 1797508800000,
+  "args": {
+   "hopIp": "203.0.113.10",
+   "hopNumber": 6,
+   "targetIp": "192.0.2.7",
+   "location": null
+  },
+  "expected": {
+   "type": "geo_hop_update",
+   "targetIp": "192.0.2.7",
+   "hopNumber": 6,
+   "hopIp": "203.0.113.10",
+   "location": null,
+   "fieldProvenance": {
+    "hopIp": {
+     "label": "measured",
+     "confidence": "high",
+     "source": "trace_route"
+    },
+    "location": {
+     "label": "unknown",
+     "confidence": "unknown",
+     "source": "geoip",
+     "reasons": [
+      "lookup_failed"
+     ]
+    }
+   }
+  }
+ }
+]

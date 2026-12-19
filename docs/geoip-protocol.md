@@ -59,6 +59,14 @@ Field notes:
   multicast — see `lib/enrichment/scope-filter.ts`'s `isPrivateOrReserved`)
   never trigger a provider request; `GeoIpClient.lookup` no-ops for them
   even when geoIP is enabled.
+- `fieldProvenance` (KAN-215, additive): only when the relay runs with
+  `PROVENANCE=1`. The `location` object's map labels `city`, `country`, `lat`
+  and `lon` (those present) as `geolocated`, source `geoip:<provider host>`,
+  `atMs` the lookup time (for a cache hit, the original lookup). Past 30 days
+  (the cache TTL) the entry gains `stale` and drops to `low`. The event's map
+  labels `hopIp` `measured`/`trace_route`; when `location` is `null` it also
+  labels `location` `{"label":"unknown","confidence":"unknown","source":"geoip","reasons":["lookup_failed"]}`.
+  Examples: `lib/__tests__/fixtures/provenance/geo_hop_update.json`.
 
 ## Control: `POST /api/geoip/control`
 

@@ -1,0 +1,5 @@
+[
+  {"type":"traceroute_hop","hop":{"targetIp":"192.0.2.7","hopNumber":1,"hopIp":"192.0.2.1","rttMs":1.5,"sessionId":"ms-1765700000000-0",
+    "fieldProvenance":{"hopIp":{"label":"measured","confidence":"high","source":"trace_route"},"rttMs":{"label":"measured","confidence":"high","source":"trace_route"}}}},
+  {"type":"traceroute_hop","hop":{"targetIp":"192.0.2.7","hopNumber":2,"sessionId":"ms-1765700000000-0"}}
+]

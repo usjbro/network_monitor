@@ -1,3 +1,4 @@
+import { type FieldProvenance, readFieldProvenance } from './model';
 import { AgentStatus, SECURITY_CONFIDENCE_LEVELS, SECURITY_ERROR_REASONS, SECURITY_EVIDENCE_KINDS, SECURITY_FINDING_STATES, SECURITY_GRADES, SECURITY_VISIBILITY_GAPS, SecurityError, SecurityEvidence, SecurityFinding, SecuritySubject, SCAN_BACKOFF_ACTIONS, SCAN_CHANGE_KINDS, SCAN_ERROR_REASONS, SCAN_FAILURE_REASONS, SCAN_PORT_STATES, ScanBackoff, ScanChange, ScanError, ScanJob, ScanJobDetail, ScanJobList, ScanPolicyStatus, ScanPort, ScanResult, ScanRule, MEASUREMENT_ERROR_REASONS, MEASUREMENT_FAILURE_REASONS, MEASUREMENT_STATES, MeasurementError, MeasurementFailure, MeasurementListEntry, MeasurementSample, MeasurementSession, MeasurementState, MeasurementStateUpdate, MeasurementStoreStats, CaptureConfig, CaptureFileStatus, CaptureStats, Conversation, DecryptionDirection, DecryptionStatus, Endpoint, Finding, FOLLOW_LIMITS, FollowDirectionPage, FollowGap, FollowMask, FollowResponse, FollowTurn, IoAggregateBucket, IoAggregateFn, IoBucket, IoBuckets, IoPlainBucket, IoNotObserved, IoNotObservedReason, IoSeriesStatus, NetworkConnection, NetworkInterface, OSILayerInfo, OSILayerNumber, PacketFrame, ProtocolNode, RollupBounds, RollupTraffic, RollupUpdate, ServiceTimeSummary, SystemStats, TCP_LABEL_TEXT_MAX, TCP_SAMPLE_MARK, TcpSample, TcpSampleLabel, TcpSamplesPage, TcpSamplesRelativeTo, TracerouteHop } from './types';
 import { STATIC_LAYER_INFO } from './osi-engine';
 
@@ -45,7 +46,15 @@ export function mapConnectionEvent(json: unknown): NetworkConnection {
     sparkline: requireField(w, 'sparkline'),
     ja3Fingerprint: w.ja3Fingerprint as string | undefined,
     ja3Label: w.ja3Label as string | undefined,
+    ...withFieldProvenance(w),
   };
+}
+
+// KAN-215, PROVENANCE=1: the row's per-field map, read defensively. With
+// the flag off the agent sends none and the key is left out entirely.
+function withFieldProvenance(w: Record<string, unknown>): { fieldProvenance?: FieldProvenance } {
+  const fp = readFieldProvenance(w.fieldProvenance);
+  return fp ? { fieldProvenance: fp } : {};
 }
 
 // Accepts the full `traceroute_hop` event envelope, not just its payload —
@@ -69,6 +78,7 @@ export function mapTracerouteHopEvent(json: unknown): TracerouteHop {
     location: undefined,
     // Additive (KAN-226); a malformed one is dropped rather than losing the hop.
     sessionId: typeof w.sessionId === 'string' ? w.sessionId : undefined,
+    ...withFieldProvenance(w),
   };
 }
 
@@ -1031,13 +1041,19 @@ function measurementFailure(obj: Record<string, unknown>, state: MeasurementStat
   return {
     reason: measurementOneOf(f.reason, '"failure.reason"', MEASUREMENT_FAILURE_REASONS),
     detail: measurementString(f, 'detail'),
+    ...withFieldProvenance(f),
   };
 }
 
 function measurementSample(value: unknown): MeasurementSample {
   const s = measurementObject(value, '"sample"');
   if (!('value' in s)) measurementFail('"sample.value"');
-  return { seq: measurementNumber(s, 'seq'), atMs: measurementNumber(s, 'atMs'), value: s.value };
+  return {
+    seq: measurementNumber(s, 'seq'),
+    atMs: measurementNumber(s, 'atMs'),
+    value: s.value,
+    ...withFieldProvenance(s),
+  };
 }
 
 /** An optional opaque string (`clientRef`, `requestedBy`): empty is valid. */
@@ -1057,6 +1073,7 @@ export function mapMeasurementStateEvent(json: unknown): MeasurementStateUpdate 
     state,
     failure: measurementFailure(w, state),
     clientRef: optionalString(w, 'clientRef'),
+    ...withFieldProvenance(w),
   };
 }
 
@@ -1071,7 +1088,11 @@ export function mapMeasurementSummaryEvent(json: unknown): { id: string; summary
   return { id: measurementString(w, 'id'), summary: w.summary };
 }
 
-export function mapMeasurementSessionEvent(json: unknown): { session: MeasurementSession; samplesTruncated: boolean } {
+export function mapMeasurementSessionEvent(json: unknown): {
+  session: MeasurementSession;
+  samplesTruncated: boolean;
+  fieldProvenance?: FieldProvenance;
+} {
   const w = measurementObject(json, 'event');
   if (typeof w.samplesTruncated !== 'boolean') measurementFail('"samplesTruncated"');
   const s = measurementObject(w.session, '"session"');
@@ -1086,6 +1107,7 @@ export function mapMeasurementSessionEvent(json: unknown): { session: Measuremen
   if (!Array.isArray(s.samples)) measurementFail('"samples"');
   return {
     samplesTruncated: w.samplesTruncated,
+    ...withFieldProvenance(w),
     session: {
       id: measurementString(s, 'id'),
       kind: measurementString(s, 'kind'),
@@ -1093,12 +1115,17 @@ export function mapMeasurementSessionEvent(json: unknown): { session: Measuremen
       target: {
         requested: typeof target.requested === 'string' ? target.requested : measurementFail('"target.requested"'),
         resolved: typeof target.resolved === 'string' ? target.resolved : null,
+        ...withFieldProvenance(target),
       },
       addressFamily: s.addressFamily === null || s.addressFamily === undefined
         ? null
         : measurementOneOf(s.addressFamily, '"addressFamily"', ['ipv4', 'ipv6'] as const),
       interface: measurementString(s, 'interface'),
-      captureInterface: capture && { name: measurementString(capture, 'name'), epoch: measurementNumber(capture, 'epoch') },
+      captureInterface: capture && {
+        name: measurementString(capture, 'name'),
+        epoch: measurementNumber(capture, 'epoch'),
+        ...withFieldProvenance(capture),
+      },
       params: { requested: params.requested, effective: params.effective },
       queuedAtMs: measurementNumber(s, 'queuedAtMs'),
       startedAtMs: measurementNullableNumber(s, 'startedAtMs'),
@@ -1121,6 +1148,7 @@ export function mapMeasurementSessionEvent(json: unknown): { session: Measuremen
           endedAtMs: measurementNullableNumber(correlation, 'endedAtMs'),
         },
       },
+      ...withFieldProvenance(s),
     },
   };
 }
