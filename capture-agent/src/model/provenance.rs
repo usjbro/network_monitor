@@ -332,6 +332,22 @@ fn walk(v: &serde_json::Value, path: &str, structural: &[&str], out: &mut Vec<St
     }
 }
 
+/// Test helper: `v` with every `fieldProvenance` removed, the flag-off form.
+#[cfg(test)]
+pub(crate) fn stripped(v: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .filter(|(k, _)| k.as_str() != MAP_KEY)
+                .map(|(k, v)| (k.clone(), stripped(v)))
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.iter().map(stripped).collect()),
+        other => other.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

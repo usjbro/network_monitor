@@ -4308,6 +4308,7 @@ async fn main() -> std::io::Result<()> {
                         if_dropped: iface.saturating_sub(io_reported.1),
                         unparseable: unparseable.saturating_sub(io_reported.2),
                         evaluation_skipped: io_loss.evaluation_skipped.swap(0, Ordering::Relaxed),
+                        field_provenance: None,
                     };
                     io_reported = (kernel, iface, unparseable);
                     let (lines, rest) = capture_agent::io_series::build_lines(
@@ -4315,6 +4316,7 @@ async fn main() -> std::io::Result<()> {
                         io_pieces,
                         loss,
                         io_loss.take_backlog(),
+                        provenance_on,
                     );
                     io_carry = rest;
                     for line in lines {
@@ -5013,7 +5015,7 @@ where
                                 // next control line is read only after this write
                                 // returns, so a connection holds at most one unflushed
                                 // reply.
-                                if let Some(reply) = wire::answer_tcp_samples(flow_table, &request, wire::TCP_SAMPLES_MAX_LINE_BYTES) {
+                                if let Some(reply) = wire::answer_tcp_samples(flow_table, &request, wire::TCP_SAMPLES_MAX_LINE_BYTES, capture_agent::model::provenance::enabled_from_env()) {
                                     if write_half.write_all(reply.as_bytes()).await.is_err() {
                                         break;
                                     }
@@ -7721,6 +7723,7 @@ mod tcp_samples_reply_path_tests {
                 _ => unreachable!(),
             },
             wire::TCP_SAMPLES_MAX_LINE_BYTES,
+            false,
         )
         .unwrap();
         let buffer = 1024;

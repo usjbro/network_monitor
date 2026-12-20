@@ -1,0 +1,26 @@
+{"type":"io_buckets","revision":1,"epoch":"4be1a07c","bucketMs":100,"coveredFromMs":1000,"coveredToMs":2000,
+ "notObserved":[{"fromMs":1200,"toMs":1300,"reason":"backlog",
+  "fieldProvenance":{
+   "fromMs":{"label":"observed","confidence":"high","source":"agent"},
+   "reason":{"label":"observed","confidence":"high","source":"agent"},
+   "toMs":{"label":"observed","confidence":"high","source":"agent"}}}],
+ "loss":{"kernelDropped":3,"ifDropped":0,"unparseable":0,"evaluationSkipped":0,
+  "fieldProvenance":{
+   "evaluationSkipped":{"label":"observed","confidence":"high","source":"agent"},
+   "ifDropped":{"label":"observed","confidence":"high","source":"os"},
+   "kernelDropped":{"label":"observed","confidence":"high","source":"os"},
+   "unparseable":"observed"}},
+ "series":[
+  {"id":"all","late":0,"lateBuckets":[[900,1,60]],"buckets":[[1000,2,120]],
+   "fieldProvenance":{
+    "buckets":{"label":"calculated","confidence":"medium","method":"bucket/1","reasons":["capture_drops"]},
+    "late":{"label":"observed","confidence":"high","source":"agent"},
+    "lateBuckets":{"label":"calculated","confidence":"medium","method":"bucket/1","reasons":["capture_drops"]}}},
+  {"id":"win","late":0,"lateBuckets":[],"buckets":[[1000,1,60,1,7,7,7]],
+   "fieldProvenance":{
+    "buckets":{"label":"calculated","confidence":"medium","method":"bucket/1","reasons":["capture_drops"]},
+    "late":{"label":"observed","confidence":"high","source":"agent"},
+    "lateBuckets":{"label":"calculated","confidence":"medium","method":"bucket/1","reasons":["capture_drops"]}}}],
+ "fieldProvenance":{
+  "coveredFromMs":{"label":"observed","confidence":"high","source":"agent"},
+  "coveredToMs":{"label":"observed","confidence":"high","source":"agent"}}}
