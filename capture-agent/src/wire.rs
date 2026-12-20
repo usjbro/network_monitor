@@ -519,6 +519,42 @@ pub struct ProtocolNodeJson {
     pub bytes: u64,
     pub packets: u64,
     pub children: Vec<ProtocolNodeJson>,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
+}
+
+/// KAN-215: `protocol_hierarchy_update` has no structural field but its name.
+pub const HIERARCHY_STRUCTURAL: &[&str] = &["type"];
+
+/// The tree's app layer: root 0, Ethernet 1, IP 2, transport 3.
+const APP_LAYER_DEPTH: u8 = 4;
+
+/// Labels `node` and its subtree; the root is `depth` 0. App-layer names
+/// mix decoded and port-guessed protocols, so they get the weaker label.
+pub fn label_protocol_tree(node: &mut ProtocolNodeJson, depth: u8) {
+    use crate::model::{Label, ProvenanceEntry as E, Reason};
+    let mut m = FieldProvenance::new();
+    m.insert(
+        "name",
+        if depth == APP_LAYER_DEPTH {
+            E::new(Label::Inferred, "capture")
+                .method("app_protocol/1")
+                .reason(Reason::Heuristic)
+        } else {
+            E::new(Label::Observed, "capture")
+        },
+    );
+    m.insert("bytes", E::calculated("sum/1", &[]));
+    m.insert("packets", E::calculated("sum/1", &[]));
+    if node.children.is_empty() {
+        // No deeper layer was seen.
+        m.insert("children", E::new(Label::Observed, "capture"));
+    }
+    node.field_provenance = Some(m);
+    for child in &mut node.children {
+        label_protocol_tree(child, depth.saturating_add(1));
+    }
 }
 
 #[derive(Serialize)]
@@ -618,7 +654,7 @@ pub enum FindingCode {
 /// nearest-rank percentiles over the most recent `sampleCount` answered
 /// requests only. The timing fields are absent, not zero, until the first
 /// response is matched.
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceTimeSummaryJson {
     pub protocol: &'static str,
@@ -634,6 +670,55 @@ pub struct ServiceTimeSummaryJson {
     pub median_us: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub p95_us: Option<u64>,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
+}
+
+/// KAN-215: `service_time_update` has no structural field but its name.
+pub const SERVICE_TIME_STRUCTURAL: &[&str] = &["type"];
+
+/// The per-field provenance of one service-time row. A timing field is
+/// labelled only when present. `minUs`/`maxUs` cover the whole capture;
+/// the percentiles cover the last `sampleCount` answers only. No minimum
+/// sample count is defined for service time, so no `insufficient_samples`.
+pub fn service_time_provenance(s: &ServiceTimeSummaryJson) -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let mut m = FieldProvenance::new();
+    m.insert("protocol", E::new(Label::Observed, "capture"));
+    for f in ["answered", "unanswered", "untracked", "sampleCount"] {
+        m.insert(f, E::calculated("count/1", &[]));
+    }
+    if s.min_us.is_some() {
+        m.insert("minUs", E::calculated("min/1", &[]));
+    }
+    if s.max_us.is_some() {
+        m.insert("maxUs", E::calculated("max/1", &[]));
+    }
+    let samples = m["sampleCount"].clone();
+    if s.median_us.is_some() {
+        m.insert(
+            "medianUs",
+            E::calculated("median/1", &[("sampleCount", &samples)]),
+        );
+    }
+    if s.p95_us.is_some() {
+        m.insert(
+            "p95Us",
+            E::calculated("p95/1", &[("sampleCount", &samples)]),
+        );
+    }
+    m
+}
+
+impl ServiceTimeSummaryJson {
+    /// Attaches the row's provenance when `on`.
+    pub fn with_provenance(mut self, on: bool) -> Self {
+        if on {
+            self.field_provenance = Some(service_time_provenance(&self));
+        }
+        self
+    }
 }
 
 /// See docs/superpowers/specs/2026-09-26-expert-info-findings-design.md.
@@ -2611,6 +2696,114 @@ mod tests {
         assert_eq!(map["durationMs"]["reasons"], json!(["partial_flow"]));
     }
 
+    fn node(
+        name: &str,
+        bytes: u64,
+        packets: u64,
+        children: Vec<ProtocolNodeJson>,
+    ) -> ProtocolNodeJson {
+        ProtocolNodeJson {
+            name: name.to_string(),
+            bytes,
+            packets,
+            children,
+            field_provenance: None,
+        }
+    }
+
+    fn hierarchy_event(on: bool) -> AgentEvent {
+        let tcp = node("TCP", 100, 1, vec![node("HTTPS/TLS", 100, 1, vec![])]);
+        let icmp = node("ICMP", 40, 1, vec![]);
+        let ip = node("IP", 140, 2, vec![tcp, icmp]);
+        let mut root = node("Capture", 140, 2, vec![node("Ethernet", 140, 2, vec![ip])]);
+        if on {
+            label_protocol_tree(&mut root, 0);
+        }
+        AgentEvent::ProtocolHierarchyUpdate {
+            hierarchy: Box::new(root),
+        }
+    }
+
+    fn service_time_event(on: bool) -> AgentEvent {
+        let label = |s: ServiceTimeSummaryJson| s.with_provenance(on);
+        AgentEvent::ServiceTimeUpdate {
+            summaries: vec![
+                label(ServiceTimeSummaryJson {
+                    protocol: "DNS",
+                    answered: 2,
+                    unanswered: 1,
+                    untracked: 0,
+                    min_us: Some(800),
+                    max_us: Some(12_000),
+                    sample_count: 2,
+                    median_us: Some(800),
+                    p95_us: Some(12_000),
+                    field_provenance: None,
+                }),
+                label(ServiceTimeSummaryJson {
+                    protocol: "HTTP",
+                    answered: 0,
+                    unanswered: 0,
+                    untracked: 0,
+                    min_us: None,
+                    max_us: None,
+                    sample_count: 0,
+                    median_us: None,
+                    p95_us: None,
+                    field_provenance: None,
+                }),
+            ],
+        }
+    }
+
+    #[test]
+    fn protocol_hierarchy_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/protocol_hierarchy_update.json"),
+            &hierarchy_event(true),
+            &hierarchy_event(false),
+            HIERARCHY_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn service_time_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/service_time_update.json"),
+            &service_time_event(true),
+            &service_time_event(false),
+            SERVICE_TIME_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn app_layer_name_is_heuristic() {
+        let event = encoded(&hierarchy_event(true));
+        let tcp = &event["hierarchy"]["children"][0]["children"][0]["children"][0];
+        assert_eq!(tcp["fieldProvenance"]["name"], "observed");
+        let app = &tcp["children"][0]["fieldProvenance"]["name"];
+        assert_eq!(app["label"], "inferred");
+        assert_eq!(app["confidence"], "low");
+        assert_eq!(app["reasons"], json!(["heuristic"]));
+    }
+
+    #[test]
+    fn leaf_children_get_an_entry() {
+        fn leaves(v: &Value, out: &mut usize) {
+            let children = v["children"].as_array().unwrap();
+            if children.is_empty() {
+                assert_eq!(v["fieldProvenance"]["children"], "observed", "{v}");
+                *out += 1;
+            }
+            for c in children {
+                leaves(c, out);
+            }
+        }
+        let mut n = 0;
+        leaves(&encoded(&hierarchy_event(true))["hierarchy"], &mut n);
+        assert_eq!(n, 2);
+    }
+
     #[test]
     fn omits_latency_ms_when_not_measured() {
         // JAM-156: unmeasured latency is absent on the wire, not 0.
@@ -3659,6 +3852,7 @@ mod tests {
                     sample_count: 2,
                     median_us: Some(800),
                     p95_us: Some(12_000),
+                    field_provenance: None,
                 },
                 ServiceTimeSummaryJson {
                     protocol: "HTTP",
@@ -3670,6 +3864,7 @@ mod tests {
                     sample_count: 0,
                     median_us: None,
                     p95_us: None,
+                    field_provenance: None,
                 },
             ],
         });

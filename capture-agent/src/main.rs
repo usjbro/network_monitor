@@ -2643,6 +2643,7 @@ fn protocol_node_to_json(name: &str, node: &flow::ProtocolNode) -> wire::Protoco
             .children()
             .map(|(child_name, child)| protocol_node_to_json(child_name, child))
             .collect(),
+        field_provenance: None,
     }
 }
 
@@ -4079,7 +4080,13 @@ async fn main() -> std::io::Result<()> {
                     endpoints,
                     bounds: wire::BoundsJson::from(endpoint_bounds).with_provenance(provenance_on),
                 });
-                let summaries = service_time_stats.lock().unwrap().snapshot();
+                let summaries = service_time_stats
+                    .lock()
+                    .unwrap()
+                    .snapshot()
+                    .into_iter()
+                    .map(|s| s.with_provenance(provenance_on))
+                    .collect();
                 state.push(wire::encode_event(&wire::AgentEvent::ServiceTimeUpdate {
                     summaries,
                 }));
@@ -4252,7 +4259,10 @@ async fn main() -> std::io::Result<()> {
                 // JAM-13: measured protocol hierarchy, cumulative since
                 // capture start — see flow::ProtocolNode's doc comment for
                 // why this is never derived from `snapshots` above.
-                let hierarchy_json = protocol_node_to_json("Capture", &protocol_hierarchy);
+                let mut hierarchy_json = protocol_node_to_json("Capture", &protocol_hierarchy);
+                if provenance_on {
+                    wire::label_protocol_tree(&mut hierarchy_json, 0);
+                }
                 state.push(wire::encode_event(
                     &wire::AgentEvent::ProtocolHierarchyUpdate {
                         hierarchy: Box::new(hierarchy_json),

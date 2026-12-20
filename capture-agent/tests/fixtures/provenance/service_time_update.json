@@ -1,0 +1,19 @@
+{"type":"service_time_update","summaries":[
+ {"protocol":"DNS","answered":2,"unanswered":1,"untracked":0,"minUs":800,"maxUs":12000,"sampleCount":2,"medianUs":800,"p95Us":12000,
+  "fieldProvenance":{
+   "answered":{"label":"calculated","confidence":"high","method":"count/1"},
+   "maxUs":{"label":"calculated","confidence":"high","method":"max/1"},
+   "medianUs":{"label":"calculated","confidence":"high","method":"median/1","from":["sampleCount"]},
+   "minUs":{"label":"calculated","confidence":"high","method":"min/1"},
+   "p95Us":{"label":"calculated","confidence":"high","method":"p95/1","from":["sampleCount"]},
+   "protocol":"observed",
+   "sampleCount":{"label":"calculated","confidence":"high","method":"count/1"},
+   "unanswered":{"label":"calculated","confidence":"high","method":"count/1"},
+   "untracked":{"label":"calculated","confidence":"high","method":"count/1"}}},
+ {"protocol":"HTTP","answered":0,"unanswered":0,"untracked":0,"sampleCount":0,
+  "fieldProvenance":{
+   "answered":{"label":"calculated","confidence":"high","method":"count/1"},
+   "protocol":"observed",
+   "sampleCount":{"label":"calculated","confidence":"high","method":"count/1"},
+   "unanswered":{"label":"calculated","confidence":"high","method":"count/1"},
+   "untracked":{"label":"calculated","confidence":"high","method":"count/1"}}}]}
