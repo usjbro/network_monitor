@@ -1934,10 +1934,11 @@ pub fn io_series_provenance(drops: bool) -> FieldProvenance {
     m
 }
 
-/// Labels one `io_buckets` line. Drop counts travel on the first line of
-/// a batch only, so `capture_drops` marks that line's series only.
-pub fn label_io_buckets(b: &mut IoBucketsJson) {
-    let drops = b.loss.kernel_dropped.saturating_add(b.loss.if_dropped) > 0;
+/// Labels one `io_buckets` line. `drops`: the batch this line belongs to
+/// reported capture drops. The counts travel on the batch's first line
+/// only, but they cover the whole batch, so every line's buckets carry
+/// `capture_drops` (the weaker label when the basis is unclear).
+pub fn label_io_buckets(b: &mut IoBucketsJson, drops: bool) {
     b.field_provenance = Some(io_buckets_provenance(b));
     b.loss.field_provenance = Some(io_loss_provenance());
     for gap in &mut b.not_observed {

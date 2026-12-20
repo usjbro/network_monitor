@@ -718,10 +718,12 @@ struct LineBuilder {
     late_maps: Vec<BTreeMap<u64, (u64, u64)>>,
     estimate: usize,
     provenance: bool,
+    /// The batch reported capture drops (KAN-215 `capture_drops`).
+    drops: bool,
 }
 
 impl LineBuilder {
-    fn new(epoch: &str, piece: &Piece, loss: IoLossJson, provenance: bool) -> Self {
+    fn new(epoch: &str, piece: &Piece, loss: IoLossJson, provenance: bool, drops: bool) -> Self {
         let set_ids = piece.ids.as_slice();
         LineBuilder {
             msg: IoBucketsJson {
@@ -754,6 +756,7 @@ impl LineBuilder {
                     0
                 },
             provenance,
+            drops,
         }
     }
 
@@ -820,7 +823,7 @@ impl LineBuilder {
             s.late = self.late_scalar[i];
         }
         if self.provenance {
-            crate::wire::label_io_buckets(&mut self.msg);
+            crate::wire::label_io_buckets(&mut self.msg, self.drops);
         }
         let line = crate::wire::encode_event(&crate::wire::AgentEvent::IoBuckets {
             buckets: Box::new(self.msg),
@@ -846,6 +849,7 @@ pub fn build_lines(
     backlog: Vec<(u64, u64)>,
     provenance: bool,
 ) -> (Vec<String>, Vec<Piece>) {
+    let drops = loss.kernel_dropped.saturating_add(loss.if_dropped) > 0;
     let mut lines = Vec::new();
     let mut current: Option<LineBuilder> = None;
     let mut backlog = Some(backlog);
@@ -880,6 +884,7 @@ pub fn build_lines(
                 &piece,
                 std::mem::take(&mut loss),
                 provenance,
+                drops,
             ));
         }
         current.as_mut().unwrap().push(piece);
@@ -1492,6 +1497,36 @@ mod tests {
         }
         let gaps = crate::model::provenance::uncovered(&v, crate::wire::IO_BUCKETS_STRUCTURAL);
         assert!(gaps.is_empty(), "{gaps:?}");
+    }
+
+    /// Drop counts travel on a batch's first line only, but they cover the
+    /// whole batch's interval: every line's buckets carry `capture_drops`.
+    #[test]
+    fn io_buckets_drops_mark_every_line_of_the_batch() {
+        let mut second = provenance_piece();
+        second.revision = 2; // a new revision starts a new line
+        second.covered_from_ms = 2_000;
+        second.covered_to_ms = 3_000;
+        second.not_observed.clear();
+        let (lines, rest) = build_lines(
+            "4be1a07c",
+            vec![provenance_piece(), second],
+            provenance_loss(),
+            Vec::new(),
+            true,
+        );
+        assert!(rest.is_empty());
+        assert_eq!(lines.len(), 2);
+        for line in &lines {
+            let v: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+            for s in v["series"].as_array().unwrap() {
+                assert_eq!(
+                    s["fieldProvenance"]["buckets"]["reasons"],
+                    serde_json::json!(["capture_drops"]),
+                    "{line}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -177,7 +177,7 @@ Each object with evidence fields gains a `fieldProvenance` map, keyed by field n
 Two phase 2 rulings:
 
 - **The hierarchy's app layer is `heuristic`.** The tree merges decoded protocols with ones guessed from the port, and a node can't say which, so every app-layer name gets the weaker label.
-- **`io_buckets` `capture_drops` is per line.** A series' buckets add `capture_drops` when its own line reports `loss.kernelDropped + loss.ifDropped > 0`. The counters travel on the first line of a batch only, so later lines in the same batch are not flagged.
+- **`io_buckets` `capture_drops` covers the whole batch.** When a batch's `loss` reports `kernelDropped + ifDropped > 0`, every line of that batch flags its series' buckets `capture_drops`. The counters travel on the batch's first line only, but the drops may fall in any of its buckets, so later lines take the weaker label too.
 
 With the flag on, an `io_buckets` line still stays within 64 KiB and a `tcp_samples` reply within its ceiling: the agent counts the maps when it sizes a line.
 
