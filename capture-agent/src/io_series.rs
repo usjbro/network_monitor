@@ -323,6 +323,9 @@ pub struct Piece {
     pub frames: u64,
     /// Indexed like the set's series.
     pub series: Vec<SeriesPiece>,
+    /// KAN-215: the batch this piece was first emitted in reported capture
+    /// drops. Kept when the piece is carried to a later tick.
+    pub drops: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -571,6 +574,7 @@ impl Accumulator {
             not_observed: std::mem::take(&mut self.not_observed),
             frames,
             series,
+            drops: false,
         }
     }
 }
@@ -723,7 +727,7 @@ struct LineBuilder {
 }
 
 impl LineBuilder {
-    fn new(epoch: &str, piece: &Piece, loss: IoLossJson, provenance: bool, drops: bool) -> Self {
+    fn new(epoch: &str, piece: &Piece, loss: IoLossJson, provenance: bool) -> Self {
         let set_ids = piece.ids.as_slice();
         LineBuilder {
             msg: IoBucketsJson {
@@ -756,7 +760,7 @@ impl LineBuilder {
                     0
                 },
             provenance,
-            drops,
+            drops: false,
         }
     }
 
@@ -786,6 +790,7 @@ impl LineBuilder {
     }
 
     fn push(&mut self, piece: Piece) {
+        self.drops |= piece.drops;
         self.estimate += self.piece_cost(&piece);
         self.msg.covered_to_ms = piece.covered_to_ms;
         self.msg.not_observed.extend(piece.not_observed);
@@ -849,12 +854,14 @@ pub fn build_lines(
     backlog: Vec<(u64, u64)>,
     provenance: bool,
 ) -> (Vec<String>, Vec<Piece>) {
+    // The batch's drops cover every piece in it; a carried piece keeps its own.
     let drops = loss.kernel_dropped.saturating_add(loss.if_dropped) > 0;
     let mut lines = Vec::new();
     let mut current: Option<LineBuilder> = None;
     let mut backlog = Some(backlog);
     let mut iter = pieces.into_iter();
     while let Some(mut piece) = iter.next() {
+        piece.drops |= drops;
         if let Some(spans) = backlog.take() {
             piece
                 .not_observed
@@ -875,7 +882,10 @@ pub fn build_lines(
                 lines.push(done.finish());
                 if lines.len() == MAX_LINES_PER_TICK {
                     let mut rest = vec![piece];
-                    rest.extend(iter);
+                    rest.extend(iter.map(|mut p| {
+                        p.drops |= drops;
+                        p
+                    }));
                     return (lines, rest);
                 }
             }
@@ -884,7 +894,6 @@ pub fn build_lines(
                 &piece,
                 std::mem::take(&mut loss),
                 provenance,
-                drops,
             ));
         }
         current.as_mut().unwrap().push(piece);
@@ -1390,6 +1399,7 @@ mod tests {
                     aggregates: vec![max; 10],
                     late_buckets: BTreeMap::new(),
                 }],
+                drops: false,
             })
             .collect();
         let (mut lines, mut rest) =
@@ -1441,6 +1451,7 @@ mod tests {
                     late_buckets: BTreeMap::new(),
                 },
             ],
+            drops: false,
         }
     }
 
@@ -1485,6 +1496,7 @@ mod tests {
             not_observed: Vec::new(),
             frames: 0,
             series: Vec::new(),
+            drops: false,
         };
         let v = one_line(piece, IoLossJson::default(), true);
         for f in ["series", "notObserved"] {
@@ -1518,6 +1530,34 @@ mod tests {
         assert!(rest.is_empty());
         assert_eq!(lines.len(), 2);
         for line in &lines {
+            let v: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+            for s in v["series"].as_array().unwrap() {
+                assert_eq!(
+                    s["fieldProvenance"]["buckets"]["reasons"],
+                    serde_json::json!(["capture_drops"]),
+                    "{line}"
+                );
+            }
+        }
+    }
+
+    /// Pieces carried to the next tick keep the drops of the batch they
+    /// were counted in, even when the next tick reports none.
+    #[test]
+    fn io_buckets_carried_pieces_keep_their_batch_drops() {
+        let pieces: Vec<Piece> = (0..(MAX_LINES_PER_TICK as u32 + 2))
+            .map(|i| {
+                let mut p = provenance_piece();
+                p.revision = i + 1; // one line per piece
+                p.covered_from_ms = 1_000 * (i as u64 + 1);
+                p.covered_to_ms = 1_000 * (i as u64 + 2);
+                p
+            })
+            .collect();
+        let (_, rest) = build_lines("4be1a07c", pieces, provenance_loss(), Vec::new(), true);
+        assert!(!rest.is_empty());
+        let (carried, _) = build_lines("4be1a07c", rest, IoLossJson::default(), Vec::new(), true);
+        for line in &carried {
             let v: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
             for s in v["series"].as_array().unwrap() {
                 assert_eq!(
@@ -1576,6 +1616,7 @@ mod tests {
                         late_buckets: BTreeMap::from([(u64::MAX - i, (u64::MAX, u64::MAX))]),
                     })
                     .collect(),
+                drops: false,
             })
             .collect();
         let loss = IoLossJson {
@@ -1908,6 +1949,7 @@ mod tests {
             not_observed: Vec::new(),
             frames: 0,
             series: vec![SeriesPiece::default()],
+            drops: false,
         };
         let loss = IoLossJson {
             kernel_dropped: 3,
@@ -1956,6 +1998,7 @@ mod tests {
                 aggregates: Vec::new(),
                 late_buckets: late,
             }],
+            drops: false,
         };
         let (lines, _) = build_lines(
             "4be1a07c",
@@ -1988,6 +2031,7 @@ mod tests {
                     aggregates: Vec::new(),
                     late_buckets: BTreeMap::new(),
                 }],
+                drops: false,
             };
             loss.record_backlog(&piece);
         }
