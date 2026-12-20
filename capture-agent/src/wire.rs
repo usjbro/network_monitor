@@ -178,6 +178,9 @@ pub struct EndpointJson {
     /// still live. Separate from any reverse-lookup hostname.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed_name: Option<String>,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
 /// One (local, remote) pair's cumulative traffic rollup (JAM-14) — see
@@ -203,6 +206,9 @@ pub struct ConversationJson {
     pub pid: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ja3_label: Option<String>,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
 impl EndpointJson {
@@ -229,6 +235,7 @@ impl EndpointJson {
             pid,
             ja3_label: snapshot.ja3_label.map(|s| s.to_string()),
             observed_name: snapshot.observed_name,
+            field_provenance: None,
         }
     }
 }
@@ -257,6 +264,7 @@ impl ConversationJson {
             process_name,
             pid,
             ja3_label: snapshot.ja3_label.map(|s| s.to_string()),
+            field_provenance: None,
         }
     }
 }
@@ -269,6 +277,9 @@ pub struct TrafficJson {
     pub tx_bytes: u64,
     pub rx_packets: u64,
     pub tx_packets: u64,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
 impl From<Traffic> for TrafficJson {
@@ -278,6 +289,7 @@ impl From<Traffic> for TrafficJson {
             tx_bytes: t.tx_bytes,
             rx_packets: t.rx_packets,
             tx_packets: t.tx_packets,
+            field_provenance: None,
         }
     }
 }
@@ -297,6 +309,9 @@ pub struct BoundsJson {
     pub horizon_ms: Option<u64>,
     pub totals: TrafficJson,
     pub evicted: TrafficJson,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
 impl From<Bounds> for BoundsJson {
@@ -311,7 +326,172 @@ impl From<Bounds> for BoundsJson {
             horizon_ms: b.horizon_ms,
             totals: b.totals.into(),
             evicted: b.evicted.into(),
+            field_provenance: None,
         }
+    }
+}
+
+/// KAN-215: rollup fields that are the agent's own configured bounds or
+/// the event's name, so they carry no provenance entry.
+pub const ROLLUP_STRUCTURAL: &[&str] = &["type", "cap", "topN"];
+
+/// The fields `endpoint_rollup` and `conversation_rollup` rows share.
+struct RollupRow<'a> {
+    history_complete: bool,
+    process_name: &'a str,
+    pid: u32,
+    ja3_label: bool,
+}
+
+fn rollup_row_provenance(r: RollupRow<'_>) -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E, Reason};
+    // Evicted history means the totals may be missing earlier flows.
+    let partial = |e: E| {
+        if r.history_complete {
+            e
+        } else {
+            e.reason(Reason::PartialFlow)
+        }
+    };
+    let mut m = FieldProvenance::new();
+    for f in [
+        "rxBytesTotal",
+        "txBytesTotal",
+        "rxPacketsTotal",
+        "txPacketsTotal",
+    ] {
+        m.insert(f, partial(E::calculated("sum/1", &[])));
+    }
+    m.insert("flowCount", partial(E::calculated("count/1", &[])));
+    m.insert(
+        "rxSpeed",
+        E::calculated("rate/1", &[("rxBytesTotal", &m["rxBytesTotal"])]),
+    );
+    m.insert(
+        "txSpeed",
+        E::calculated("rate/1", &[("txBytesTotal", &m["txBytesTotal"])]),
+    );
+    m.insert("historyComplete", E::new(Label::Observed, "agent"));
+    m.insert("firstSeenMs", partial(E::new(Label::Observed, "capture")));
+    m.insert("lastSeenMs", E::new(Label::Observed, "capture"));
+    let process = if r.process_name == "unknown" || r.pid == 0 {
+        E::unknown()
+    } else {
+        E::new(Label::Inferred, "process_lookup")
+    };
+    m.insert("processName", process.clone());
+    m.insert("pid", process);
+    if r.ja3_label {
+        m.insert(
+            "ja3Label",
+            E::new(Label::Inferred, "capture").method("ja3_labels/1"),
+        );
+    }
+    m
+}
+
+/// The per-field provenance of one `endpoint_rollup` row.
+pub fn endpoint_provenance(e: &EndpointJson) -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let mut m = rollup_row_provenance(RollupRow {
+        history_complete: e.history_complete,
+        process_name: &e.process_name,
+        pid: e.pid,
+        ja3_label: e.ja3_label.is_some(),
+    });
+    m.insert("host", E::new(Label::Observed, "capture"));
+    if e.observed_name.is_some() {
+        // An address can have many names; this is one DNS answer's.
+        m.insert(
+            "observedName",
+            E::new(Label::Inferred, "capture").method("dns_answer/1"),
+        );
+    }
+    m
+}
+
+/// The per-field provenance of one `conversation_rollup` row.
+pub fn conversation_provenance(c: &ConversationJson) -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let mut m = rollup_row_provenance(RollupRow {
+        history_complete: c.history_complete,
+        process_name: &c.process_name,
+        pid: c.pid,
+        ja3_label: c.ja3_label.is_some(),
+    });
+    m.insert("localAddr", E::new(Label::Observed, "capture"));
+    m.insert("remoteAddr", E::new(Label::Observed, "capture"));
+    m.insert(
+        "durationMs",
+        E::calculated(
+            "duration/1",
+            &[
+                ("firstSeenMs", &m["firstSeenMs"]),
+                ("lastSeenMs", &m["lastSeenMs"]),
+            ],
+        ),
+    );
+    m
+}
+
+/// The per-field provenance of a `bounds` object's own counters.
+pub fn bounds_provenance(b: &BoundsJson) -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let agent = |present: bool| {
+        if present {
+            E::new(Label::Observed, "agent")
+        } else {
+            E::unknown()
+        }
+    };
+    let mut m = FieldProvenance::new();
+    for f in ["tracked", "evictions", "unkeyed"] {
+        m.insert(f, agent(true));
+    }
+    m.insert("sinceMs", agent(b.since_ms.is_some()));
+    m.insert("horizonMs", agent(b.horizon_ms.is_some()));
+    m
+}
+
+/// The per-field provenance of `bounds.totals` and `bounds.evicted`.
+pub fn traffic_provenance() -> FieldProvenance {
+    use crate::model::ProvenanceEntry as E;
+    ["rxBytes", "txBytes", "rxPackets", "txPackets"]
+        .into_iter()
+        .map(|f| (f, E::calculated("sum/1", &[])))
+        .collect()
+}
+
+impl EndpointJson {
+    /// Attaches the row's provenance when `on`.
+    pub fn with_provenance(mut self, on: bool) -> Self {
+        if on {
+            self.field_provenance = Some(endpoint_provenance(&self));
+        }
+        self
+    }
+}
+
+impl ConversationJson {
+    /// Attaches the row's provenance when `on`.
+    pub fn with_provenance(mut self, on: bool) -> Self {
+        if on {
+            self.field_provenance = Some(conversation_provenance(&self));
+        }
+        self
+    }
+}
+
+impl BoundsJson {
+    /// Attaches provenance to the bounds and their two counter objects
+    /// when `on`.
+    pub fn with_provenance(mut self, on: bool) -> Self {
+        if on {
+            self.field_provenance = Some(bounds_provenance(&self));
+            self.totals.field_provenance = Some(traffic_provenance());
+            self.evicted.field_provenance = Some(traffic_provenance());
+        }
+        self
     }
 }
 
@@ -2278,6 +2458,157 @@ mod tests {
         let off = fixture_connection_json().with_provenance(false, AppProtocolBasis::Decoded, 1);
         assert_eq!(serde_json::to_string(&off).unwrap(), plain);
         assert!(!plain.contains("fieldProvenance"));
+    }
+
+    /// The fixture with every `fieldProvenance` removed: the flag-off event.
+    pub(crate) fn strip_provenance(v: &Value) -> Value {
+        match v {
+            Value::Object(o) => Value::Object(
+                o.iter()
+                    .filter(|(k, _)| k.as_str() != crate::model::provenance::MAP_KEY)
+                    .map(|(k, v)| (k.clone(), strip_provenance(v)))
+                    .collect(),
+            ),
+            Value::Array(a) => Value::Array(a.iter().map(strip_provenance).collect()),
+            other => other.clone(),
+        }
+    }
+
+    fn incomplete_endpoint() -> crate::flow::EndpointSnapshot {
+        crate::flow::EndpointSnapshot {
+            host: "10.0.0.5".to_string(),
+            rx_bytes_total: 700,
+            tx_bytes_total: 300,
+            rx_packets_total: 7,
+            tx_packets_total: 3,
+            rx_speed: 0.0,
+            tx_speed: 0.0,
+            flow_count: 1,
+            first_seen_ms: 20,
+            last_seen_ms: 900,
+            ja3_label: None,
+            history_complete: false,
+            observed_name: None,
+        }
+    }
+
+    fn endpoint_rollup_event(on: bool) -> AgentEvent {
+        AgentEvent::EndpointRollup {
+            endpoints: vec![
+                EndpointJson::from_snapshot(
+                    sample_endpoint(Some("matches Chrome 12x"), Some("example.com".to_string())),
+                    "Safari".to_string(),
+                    1234,
+                )
+                .with_provenance(on),
+                EndpointJson::from_snapshot(incomplete_endpoint(), "unknown".to_string(), 0)
+                    .with_provenance(on),
+            ],
+            bounds: BoundsJson::from(sample_bounds(None, Some(41_200))).with_provenance(on),
+        }
+    }
+
+    fn conversation(
+        remote: &str,
+        complete: bool,
+        process: &str,
+        pid: u32,
+        on: bool,
+    ) -> ConversationJson {
+        let snapshot = if complete {
+            crate::flow::ConversationSnapshot {
+                local_addr: "192.168.1.10".to_string(),
+                remote_addr: remote.to_string(),
+                rx_bytes_total: 4096,
+                tx_bytes_total: 2048,
+                rx_packets_total: 12,
+                tx_packets_total: 8,
+                rx_speed: 1024.0,
+                tx_speed: 512.0,
+                flow_count: 2,
+                first_seen_ms: 10,
+                last_seen_ms: 310,
+                duration_ms: 300,
+                ja3_label: Some("matches Chrome 12x"),
+                history_complete: true,
+            }
+        } else {
+            crate::flow::ConversationSnapshot {
+                local_addr: "192.168.1.10".to_string(),
+                remote_addr: remote.to_string(),
+                rx_bytes_total: 700,
+                tx_bytes_total: 300,
+                rx_packets_total: 7,
+                tx_packets_total: 3,
+                rx_speed: 0.0,
+                tx_speed: 0.0,
+                flow_count: 1,
+                first_seen_ms: 20,
+                last_seen_ms: 900,
+                duration_ms: 880,
+                ja3_label: None,
+                history_complete: false,
+            }
+        };
+        ConversationJson::from_snapshot(snapshot, process.to_string(), pid).with_provenance(on)
+    }
+
+    fn conversation_rollup_event(on: bool) -> AgentEvent {
+        AgentEvent::ConversationRollup {
+            conversations: vec![
+                conversation("93.184.216.34", true, "Safari", 1234, on),
+                conversation("10.0.0.5", false, "unknown", 0, on),
+            ],
+            bounds: BoundsJson::from(sample_bounds(Some(1200), None)).with_provenance(on),
+        }
+    }
+
+    fn encoded(event: &AgentEvent) -> Value {
+        serde_json::from_str(encode_event(event).trim_end()).unwrap()
+    }
+
+    /// Flag on equals the fixture, flag off equals it without its maps,
+    /// and every field is labelled.
+    fn check_fixture(fixture: &str, on: &AgentEvent, off: &AgentEvent, structural: &[&str]) {
+        let fixture: Value = serde_json::from_str(fixture).unwrap();
+        assert_eq!(encoded(on), fixture);
+        assert_eq!(encoded(off), strip_provenance(&fixture));
+        assert!(!encode_event(off).contains("fieldProvenance"));
+        let gaps = crate::model::provenance::uncovered(&fixture, structural);
+        assert!(gaps.is_empty(), "{gaps:?}");
+    }
+
+    #[test]
+    fn endpoint_rollup_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/endpoint_rollup.json"),
+            &endpoint_rollup_event(true),
+            &endpoint_rollup_event(false),
+            ROLLUP_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn conversation_rollup_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/conversation_rollup.json"),
+            &conversation_rollup_event(true),
+            &conversation_rollup_event(false),
+            ROLLUP_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn evicted_history_marks_rollup_totals_partial() {
+        let event = encoded(&endpoint_rollup_event(true));
+        let map = &event["endpoints"][1]["fieldProvenance"];
+        for f in ["rxBytesTotal", "flowCount", "firstSeenMs", "rxSpeed"] {
+            assert_eq!(map[f]["reasons"], json!(["partial_flow"]), "{f}");
+            assert_eq!(map[f]["confidence"], "medium", "{f}");
+        }
+        let event = encoded(&conversation_rollup_event(true));
+        let map = &event["conversations"][1]["fieldProvenance"];
+        assert_eq!(map["durationMs"]["reasons"], json!(["partial_flow"]));
     }
 
     #[test]

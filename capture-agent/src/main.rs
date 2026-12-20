@@ -4071,12 +4071,13 @@ async fn main() -> std::io::Result<()> {
                             .cloned()
                             .unwrap_or_else(|| ("unknown".to_string(), 0, 0));
                         wire::EndpointJson::from_snapshot(endpoint, process_name, pid)
+                            .with_provenance(provenance_on)
                     })
                     .collect();
                 // Sent last in the tick, below.
                 let endpoint_rollup = wire::encode_event(&wire::AgentEvent::EndpointRollup {
                     endpoints,
-                    bounds: endpoint_bounds.into(),
+                    bounds: wire::BoundsJson::from(endpoint_bounds).with_provenance(provenance_on),
                 });
                 let summaries = service_time_stats.lock().unwrap().snapshot();
                 state.push(wire::encode_event(&wire::AgentEvent::ServiceTimeUpdate {
@@ -4094,12 +4095,14 @@ async fn main() -> std::io::Result<()> {
                             .cloned()
                             .unwrap_or_else(|| ("unknown".to_string(), 0, 0));
                         wire::ConversationJson::from_snapshot(conversation, process_name, pid)
+                            .with_provenance(provenance_on)
                     })
                     .collect();
                 let conversation_rollup =
                     wire::encode_event(&wire::AgentEvent::ConversationRollup {
                         conversations,
-                        bounds: conversation_bounds.into(),
+                        bounds: wire::BoundsJson::from(conversation_bounds)
+                            .with_provenance(provenance_on),
                     });
 
                 // Per-layer aggregates for the layer_update event, accumulated
