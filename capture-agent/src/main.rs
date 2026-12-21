@@ -4320,7 +4320,11 @@ async fn main() -> std::io::Result<()> {
                 stats_json.replay_waiting = io_shared.replay_waiting();
                 stats_json.tcp_sample_cost = tcp_sample_cost;
                 if provenance_on {
-                    wire::label_capture_stats(&mut stats_json, stat.is_some());
+                    wire::label_capture_stats(
+                        &mut stats_json,
+                        stat.is_some(),
+                        wire::IF_DROPPED_REPORTED,
+                    );
                 }
                 state.push(wire::encode_event(&wire::AgentEvent::CaptureStats {
                     stats: stats_json,

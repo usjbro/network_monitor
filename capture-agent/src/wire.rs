@@ -1551,14 +1551,24 @@ pub fn delivery_status_provenance(security_findings_dropped: bool) -> FieldProve
     m
 }
 
+/// libpcap fills `ps_ifdrop` only on Linux. Elsewhere (BPF on macOS and
+/// the BSDs, Npcap on Windows) `ifDropped` is always a placeholder 0.
+pub const IF_DROPPED_REPORTED: bool = cfg!(target_os = "linux");
+
 /// KAN-215: labels `capture_stats`. `os_counters_known` is false before the
 /// first `pcap::Stat` poll and throughout a file replay, when `received`,
-/// `dropped` and `ifDropped` are placeholder zeros.
-pub fn label_capture_stats(s: &mut CaptureStatsJson, os_counters_known: bool) {
+/// `dropped` and `ifDropped` are placeholder zeros. `if_dropped_reported`
+/// is false where the OS never reports `ifDropped` (`IF_DROPPED_REPORTED`).
+pub fn label_capture_stats(
+    s: &mut CaptureStatsJson,
+    os_counters_known: bool,
+    if_dropped_reported: bool,
+) {
     use crate::model::{Label, ProvenanceEntry as E};
     let mut m = FieldProvenance::new();
     for f in ["received", "dropped", "ifDropped"] {
-        let e = if os_counters_known {
+        let known = os_counters_known && (f != "ifDropped" || if_dropped_reported);
+        let e = if known {
             E::new(Label::Observed, "os")
         } else {
             E::unknown()
@@ -4605,7 +4615,7 @@ mod tests {
     fn capture_stats_event(on: bool, os_counters_known: bool) -> AgentEvent {
         let mut stats = replay_stats();
         if on {
-            label_capture_stats(&mut stats, os_counters_known);
+            label_capture_stats(&mut stats, os_counters_known, true);
         }
         AgentEvent::CaptureStats { stats }
     }
@@ -4715,6 +4725,23 @@ mod tests {
             unpolled["stats"]["fieldProvenance"]["unparseableFrames"],
             "observed"
         );
+    }
+
+    // Final review: libpcap fills ps_ifdrop only on Linux; elsewhere the
+    // polled 0 is a placeholder, not a count.
+    #[test]
+    fn if_dropped_is_unknown_where_the_os_never_reports_it() {
+        let mut stats = replay_stats();
+        label_capture_stats(&mut stats, true, false);
+        let v = encoded(&AgentEvent::CaptureStats { stats });
+        let m = &v["stats"]["fieldProvenance"];
+        assert_eq!(
+            m["ifDropped"],
+            json!({"label": "unknown", "confidence": "unknown"})
+        );
+        assert_eq!(m["received"]["source"], "os");
+        assert_eq!(m["dropped"]["source"], "os");
+        assert_eq!(IF_DROPPED_REPORTED, cfg!(target_os = "linux"));
     }
 
     #[test]

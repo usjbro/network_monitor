@@ -496,7 +496,7 @@ Sent once per tick (~1 second), immediately after that tick's `protocol_hierarch
 
 Note the nesting: fields sit under a `stats` key, not flat on the event — same shape as `traceroute_hop`'s `hop` key (`capture-agent/src/wire.rs`'s `CaptureStats { stats: CaptureStatsJson }`). `mapCaptureStatsEvent` (`lib/agent-mapping.ts`) owns this unwrap; pass it the full event, not `event.stats`.
 
-**`fieldProvenance` (KAN-215, additive, `PROVENANCE=1`).** Inside `stats`, one entry per field. `received`, `dropped` and `ifDropped` are `observed`/`os`, or `unknown` until the first poll and throughout a file replay, when they are placeholder zeros. Absent with the flag off. Example: `capture-agent/tests/fixtures/provenance/capture_stats.json`.
+**`fieldProvenance` (KAN-215, additive, `PROVENANCE=1`).** Inside `stats`, one entry per field. `received`, `dropped` and `ifDropped` are `observed`/`os`, or `unknown` until the first poll and throughout a file replay, when they are placeholder zeros. `ifDropped` is `unknown` on every platform but Linux, whose libpcap is the only one that reports it. Absent with the flag off. Example: `capture-agent/tests/fixtures/provenance/capture_stats.json`.
 
 Field notes:
 - `received`, `dropped`, `if_dropped` come straight from `pcap::Capture::stats()` (`ps_recv`/`ps_drop`/`ps_ifdrop`) — cumulative since the capture handle opened, not per-tick deltas. `dropped` is the kernel/driver's capture buffer filling up before the agent could read from it; `if_dropped` is the network interface driver dropping frames upstream of that buffer (`0` on platforms that don't report it separately). Both are `0` until the capture thread's first successful poll (roughly one second after the agent starts).

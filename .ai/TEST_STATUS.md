@@ -1,6 +1,12 @@
 # KAN-215 provenance phase 3 — 2026-12-21
 
-Branch `KAN-215-provenance-phase3`, macOS, local. In progress; the full check list is added when the branch is done.
+Branch `KAN-215-provenance-phase3`, macOS, local, after the review fix:
+- Rust: `cargo fmt --check` (agent and fuzz), `cargo test --locked` (lib 1,148 passed, 2 ignored; every binary passes), `cargo clippy --all-targets --locked -- -D warnings`: pass. Existing wire fixtures unchanged; flag-off output equals each new fixture with its maps stripped.
+- Web: `npx vitest run` 2,762 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `npx tsc --noEmit`, `npm run lint`: pass.
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing.
+- Fuzz: only the `display_filter` target was checked (it builds `Field`); the `follow_store` target fails `cargo check` on a missing `audit()` (needs the fuzzing cfg), untouched by this branch.
+- Fresh whole-branch review (Opus): 0 Critical, 1 Important (`ifDropped` labelled `observed`/`os` where libpcap never reports it, i.e. everywhere but Linux) fixed test-first; 4 Minor deferred.
+- Not run: `/security-review`, `/code-review`, Playwright (no UI change), `deploy/test-mtls-rejection.sh` (no deploy change).
 
 **Packet cost with `PROVENANCE=1`** (spec "Costs"; for James before merge). `cargo test --locked packet_provenance_size_report -- --ignored --nocapture` builds each packet with the real field builders (`build_packet_fields`, `transaction_fields`) and encodes it with the flag off and on:
 
