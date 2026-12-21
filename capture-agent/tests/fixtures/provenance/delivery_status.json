@@ -1,0 +1,6 @@
+{"type":"delivery_status","stateTicksSkipped":3,"streamEventsDropped":1840,"securityFindingsDropped":2,"sinceMs":1765700000000,
+ "fieldProvenance":{
+  "securityFindingsDropped":{"label":"observed","confidence":"high","source":"agent"},
+  "sinceMs":{"label":"observed","confidence":"high","source":"agent"},
+  "stateTicksSkipped":{"label":"observed","confidence":"high","source":"agent"},
+  "streamEventsDropped":{"label":"observed","confidence":"high","source":"agent"}}}

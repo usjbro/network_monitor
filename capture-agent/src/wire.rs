@@ -572,6 +572,77 @@ pub struct PacketJson {
     pub hex_dump: String,
     pub header_hex_dump: String,
     pub fields: Vec<crate::fields::Field>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
+}
+
+/// A packet's own identifier and the field registry's naming keys carry no
+/// entry (KAN-215 phase 3).
+pub const PACKET_STRUCTURAL: &[&str] = &["type", "id", "path", "label", "group", "region"];
+
+/// KAN-215: labels a packet and every row of its field registry.
+pub fn label_packet(p: &mut PacketJson) {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let observed = || E::new(Label::Observed, "capture");
+    let mut m = FieldProvenance::new();
+    for f in [
+        "timestamp",
+        "protocol",
+        "src",
+        "dst",
+        "length",
+        "hexDump",
+        "headerHexDump",
+    ] {
+        m.insert(f, observed());
+    }
+    m.insert("relativeTimeMs", agent_observed());
+    m.insert("layer", E::calculated("osi_layer/1", &[]));
+    let obs = observed();
+    m.insert(
+        "summary",
+        E::calculated(
+            "summary/1",
+            &[("protocol", &obs), ("src", &obs), ("dst", &obs)],
+        ),
+    );
+    if p.fields.is_empty() {
+        m.insert("fields", observed());
+    }
+    for f in &mut p.fields {
+        f.field_provenance = Some(field_row_provenance(f));
+    }
+    p.field_provenance = Some(m);
+}
+
+/// One field-registry row: its value by path, and its byte range, which is
+/// `unknown` when the row has none in this frame (`len == 0`: a derived
+/// field or a reassembled DNS message).
+fn field_row_provenance(f: &crate::fields::Field) -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let mut m = FieldProvenance::new();
+    if f.value.is_some() {
+        let value = match f.path.as_str() {
+            "dns.time_us" | "http.time_us" => E::calculated("service_time/1", &[]),
+            "dns.response_to" | "http.response_to" | "dns.response.duplicate" => {
+                E::new(Label::Inferred, "capture").method("transaction_match/1")
+            }
+            "tls.ja3" => E::calculated("ja3/1", &[]),
+            "tls.ja3_label" => E::new(Label::Inferred, "capture").method("ja3_labels/1"),
+            _ => E::new(Label::Observed, "capture"),
+        };
+        m.insert("value", value);
+    }
+    let range = || {
+        if f.len == 0 {
+            E::unknown()
+        } else {
+            E::new(Label::Observed, "capture")
+        }
+    };
+    m.insert("offset", range());
+    m.insert("len", range());
+    m
 }
 
 #[derive(Serialize)]
@@ -725,7 +796,7 @@ impl ServiceTimeSummaryJson {
 /// `frame_id`/`flow_id` are independently optional — a `malformed-frame`
 /// finding has neither (no `ParsedPacket`, and therefore no flow, was ever
 /// produced for a frame that failed to decode).
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FindingJson {
     pub id: String,
@@ -737,6 +808,62 @@ pub struct FindingJson {
     pub frame_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flow_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
+}
+
+/// A finding's own id and its references carry no entry.
+pub const FINDING_STRUCTURAL: &[&str] = &["type", "id", "frameId", "flowId"];
+
+/// `capture_stats`, `delivery_status` and `capture_config` hold only data
+/// fields under their envelope.
+pub const COVERAGE_STRUCTURAL: &[&str] = &["type"];
+
+impl FindingJson {
+    /// KAN-215: labels the finding when `on`. Its timestamp is the
+    /// triggering frame's capture time.
+    pub fn with_provenance(self, on: bool) -> Self {
+        self.with_provenance_at_expiry(on, true)
+    }
+
+    /// KAN-215: an `unanswered-request` is stamped when it expires: with a
+    /// later packet's capture time (`capture_clock`), or with the agent's
+    /// own clock on an idle tick.
+    pub fn with_provenance_at_expiry(mut self, on: bool, capture_clock: bool) -> Self {
+        if on {
+            self.field_provenance = Some(finding_provenance(&self, capture_clock));
+        }
+        self
+    }
+}
+
+/// A code from a heuristic (`retransmission`, `unanswered-request`) is
+/// `inferred`; severity and summary follow from the code.
+fn finding_provenance(f: &FindingJson, capture_clock: bool) -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let code = match f.code {
+        FindingCode::ConnectionReset | FindingCode::MalformedFrame => {
+            E::new(Label::Observed, "capture")
+        }
+        FindingCode::Retransmission => E::new(Label::Inferred, "capture").method("tcp_analysis/1"),
+        FindingCode::UnansweredRequest => {
+            E::new(Label::Inferred, "capture").method("transaction_match/1")
+        }
+    };
+    let timestamp = if capture_clock {
+        E::new(Label::Observed, "capture")
+    } else {
+        agent_observed()
+    };
+    let mut m = FieldProvenance::new();
+    m.insert("severity", E::calculated("severity/1", &[("code", &code)]));
+    m.insert(
+        "summary",
+        E::calculated("finding_summary/1", &[("code", &code)]),
+    );
+    m.insert("code", code);
+    m.insert("timestamp", timestamp);
+    m
 }
 
 #[derive(Serialize)]
@@ -885,6 +1012,9 @@ pub enum AgentEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         security_findings_dropped: Option<u64>,
         since_ms: u64,
+        /// KAN-215: only with `PROVENANCE=1`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        field_provenance: Option<FieldProvenance>,
     },
     /// KAN-226: sent to every client on each session transition.
     #[serde(rename_all = "camelCase")]
@@ -1397,6 +1527,79 @@ pub struct CaptureConfigJson {
     /// (the agent's startup default) is effectively "full frame" for any
     /// real interface's MTU.
     pub snaplen: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
+}
+
+impl CaptureConfigJson {
+    /// KAN-215: the agent's own settings, `observed`/`agent`. A `null`
+    /// filter means "no filter", a real value.
+    pub fn with_provenance(mut self, on: bool) -> Self {
+        if on {
+            self.field_provenance = Some(
+                ["filter", "snaplen"]
+                    .into_iter()
+                    .map(|f| (f, agent_observed()))
+                    .collect(),
+            );
+        }
+        self
+    }
+}
+
+/// KAN-215: this connection's own delivery losses, counted by the agent.
+pub fn delivery_status_provenance(security_findings_dropped: bool) -> FieldProvenance {
+    let mut m: FieldProvenance = ["stateTicksSkipped", "streamEventsDropped", "sinceMs"]
+        .into_iter()
+        .map(|f| (f, agent_observed()))
+        .collect();
+    if security_findings_dropped {
+        m.insert("securityFindingsDropped", agent_observed());
+    }
+    m
+}
+
+/// libpcap fills `ps_ifdrop` only on Linux. Elsewhere (BPF on macOS and
+/// the BSDs, Npcap on Windows) `ifDropped` is always a placeholder 0.
+pub const IF_DROPPED_REPORTED: bool = cfg!(target_os = "linux");
+
+/// KAN-215: labels `capture_stats`. `os_counters_known` is false before the
+/// first `pcap::Stat` poll and throughout a file replay, when `received`,
+/// `dropped` and `ifDropped` are placeholder zeros. `if_dropped_reported`
+/// is false where the OS never reports `ifDropped` (`IF_DROPPED_REPORTED`).
+pub fn label_capture_stats(
+    s: &mut CaptureStatsJson,
+    os_counters_known: bool,
+    if_dropped_reported: bool,
+) {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let mut m = FieldProvenance::new();
+    for f in ["received", "dropped", "ifDropped"] {
+        let known = os_counters_known && (f != "ifDropped" || if_dropped_reported);
+        let e = if known {
+            E::new(Label::Observed, "os")
+        } else {
+            E::unknown()
+        };
+        m.insert(f, e);
+    }
+    m.insert("unparseableFrames", E::new(Label::Observed, "capture"));
+    for f in [
+        "relayLaggedEvents",
+        "totalConnectionsObserved",
+        "capacityEvictions",
+        "idleEvictions",
+        "observedNameEvictions",
+        "tcpSampleRings",
+        "tcpSampleRingBytes",
+        "tcpSampleRingsRecycled",
+    ] {
+        m.insert(f, agent_observed());
+    }
+    if s.replay_waiting {
+        m.insert("replayWaiting", agent_observed());
+    }
+    s.field_provenance = Some(m);
 }
 
 /// Capture health, sent once per tick (~1s) alongside `layer_update`. Three
@@ -1465,6 +1668,8 @@ pub struct CaptureStatsJson {
     /// KAN-129 (spec D1): the TCP sample rings' cost.
     #[serde(flatten)]
     pub tcp_sample_cost: TcpSampleCostJson,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
 /// `tcpSampleRings` (live rings), `tcpSampleRingBytes` (their reserved
@@ -3040,6 +3245,7 @@ mod tests {
                 summary: "retransmitted segment".to_string(),
                 frame_id: Some("pkt-1000-1".to_string()),
                 flow_id: Some("Tcp-192.168.1.10:51000-93.184.216.34:443".to_string()),
+                field_provenance: None,
             }),
         };
         let line = encode_event(&event);
@@ -3085,6 +3291,7 @@ mod tests {
             summary: "58-byte frame did not decode as Ethernet framing".to_string(),
             frame_id: None,
             flow_id: None,
+            field_provenance: None,
         };
         let s = serde_json::to_string(&json).unwrap();
         assert!(!s.contains("frameId"));
@@ -3215,6 +3422,7 @@ mod tests {
             config: CaptureConfigJson {
                 filter: Some("tcp port 443".to_string()),
                 snaplen: 96,
+                field_provenance: None,
             },
         };
         let line = encode_event(&with_filter);
@@ -3226,6 +3434,7 @@ mod tests {
             config: CaptureConfigJson {
                 filter: None,
                 snaplen: 65535,
+                field_provenance: None,
             },
         };
         let line = encode_event(&without_filter);
@@ -3361,6 +3570,7 @@ mod tests {
                 stream_events_dropped: 1840,
                 security_findings_dropped: None,
                 since_ms: 1_790_400_000_000,
+                field_provenance: None,
             }),
             "{\"type\":\"delivery_status\",\"stateTicksSkipped\":3,\"streamEventsDropped\":1840,\"sinceMs\":1790400000000}\n"
         );
@@ -3746,6 +3956,7 @@ mod tests {
                     34,
                     2,
                 )],
+                field_provenance: None,
             }),
         };
 
@@ -3777,6 +3988,7 @@ mod tests {
                     tcp_sample_ring_bytes: 405_000,
                     tcp_sample_rings_recycled: 11,
                 },
+                field_provenance: None,
             },
         };
         let line = encode_event(&event);
@@ -4043,6 +4255,525 @@ mod tests {
                 ]
             })
         );
+    }
+
+    fn packet_row(
+        path: &str,
+        label: &str,
+        group: Option<&str>,
+        value: Option<crate::fields::FieldValue>,
+        region: crate::fields::ByteRegion,
+        offset: u32,
+        len: u32,
+    ) -> crate::fields::Field {
+        use crate::fields::{Field, FieldType, FieldValue};
+        let field_type = match &value {
+            None => FieldType::Group,
+            Some(FieldValue::Uint(_)) => FieldType::Uint,
+            Some(_) if path.ends_with(".src") => FieldType::Addr,
+            Some(_) => FieldType::Str,
+        };
+        let mut f = match value {
+            None => Field::group(path, label, group, region, offset, len),
+            Some(v) => Field::leaf(
+                path,
+                label,
+                group.unwrap(),
+                field_type,
+                v,
+                region,
+                offset,
+                len,
+            ),
+        };
+        f.field_type = field_type;
+        f
+    }
+
+    fn packet_event(on: bool, fields: Vec<crate::fields::Field>) -> AgentEvent {
+        let mut packet = PacketJson {
+            id: "pkt-1765700000123-2".into(),
+            timestamp: "1765700000123".into(),
+            relative_time_ms: 2243,
+            layer: 7,
+            protocol: "UDP".into(),
+            src: "192.168.1.1:53".into(),
+            dst: "192.168.1.10:51000".into(),
+            length: 90,
+            summary: "Udp 192.168.1.1 -> 192.168.1.10".into(),
+            hex_dump: "12 34 81 80".into(),
+            header_hex_dump: "06 07 08 09 0a 0b".into(),
+            fields,
+            field_provenance: None,
+        };
+        if on {
+            label_packet(&mut packet);
+        }
+        AgentEvent::Packet {
+            packet: Box::new(packet),
+        }
+    }
+
+    fn dns_response_rows() -> Vec<crate::fields::Field> {
+        use crate::fields::{ByteRegion::*, FieldValue::*};
+        vec![
+            packet_row("eth", "Ethernet II", None, None, Header, 0, 14),
+            packet_row(
+                "eth.src",
+                "Source MAC",
+                Some("eth"),
+                Some(Str("00:01:02:03:04:05".into())),
+                Header,
+                6,
+                6,
+            ),
+            packet_row(
+                "dns.qry.name",
+                "Query Name",
+                Some("dns"),
+                Some(Str("example.com".into())),
+                Payload,
+                12,
+                13,
+            ),
+            packet_row(
+                "dns.time_us",
+                "Service Time (us)",
+                Some("dns"),
+                Some(Uint(800)),
+                Payload,
+                0,
+                0,
+            ),
+            packet_row(
+                "dns.response_to",
+                "Response To",
+                Some("dns"),
+                Some(Str("pkt-1765700000122-1".into())),
+                Payload,
+                0,
+                0,
+            ),
+        ]
+    }
+
+    #[test]
+    fn packet_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/packet.json"),
+            &packet_event(true, dns_response_rows()),
+            &packet_event(false, dns_response_rows()),
+            PACKET_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn packet_zero_range_rows_are_unknown() {
+        let v = encoded(&packet_event(true, dns_response_rows()));
+        let unknown = json!({"label": "unknown", "confidence": "unknown"});
+        let time = &v["packet"]["fields"][3]["fieldProvenance"];
+        assert_eq!(time["offset"], unknown);
+        assert_eq!(time["len"], unknown);
+        assert_eq!(time["value"]["label"], "calculated");
+        assert_eq!(time["value"]["method"], "service_time/1");
+        let link = &v["packet"]["fields"][4]["fieldProvenance"]["value"];
+        assert_eq!(link["label"], "inferred");
+        assert_eq!(link["confidence"], "medium");
+        assert_eq!(link["method"], "transaction_match/1");
+    }
+
+    #[test]
+    fn packet_ja3_is_calculated_and_its_label_inferred() {
+        use crate::fields::{ByteRegion::Payload, FieldValue::Str};
+        let rows = vec![
+            packet_row(
+                "tls.ja3",
+                "JA3",
+                Some("tls"),
+                Some(Str("abc".into())),
+                Payload,
+                0,
+                40,
+            ),
+            packet_row(
+                "tls.ja3_label",
+                "JA3 Label",
+                Some("tls"),
+                Some(Str("curl".into())),
+                Payload,
+                0,
+                40,
+            ),
+        ];
+        let v = encoded(&packet_event(true, rows));
+        let ja3 = &v["packet"]["fields"][0]["fieldProvenance"]["value"];
+        assert_eq!(
+            *ja3,
+            json!({"label": "calculated", "confidence": "high", "method": "ja3/1"})
+        );
+        let label = &v["packet"]["fields"][1]["fieldProvenance"]["value"];
+        assert_eq!(label["label"], "inferred");
+        assert_eq!(label["method"], "ja3_labels/1");
+    }
+
+    #[test]
+    fn packet_with_no_fields_labels_the_empty_array() {
+        let v = encoded(&packet_event(true, Vec::new()));
+        assert_eq!(v["packet"]["fieldProvenance"]["fields"], "observed");
+        let gaps = crate::model::provenance::uncovered(&v, PACKET_STRUCTURAL);
+        assert!(gaps.is_empty(), "{gaps:?}");
+    }
+
+    #[test]
+    fn packet_group_row_has_no_value_entry() {
+        let v = encoded(&packet_event(true, dns_response_rows()));
+        assert_eq!(
+            v["packet"]["fields"][0]["fieldProvenance"],
+            json!({"offset": "observed", "len": "observed"})
+        );
+    }
+
+    /// KAN-215 phase 3: what labelling costs a `packet` (spec "Costs").
+    /// Run with `cargo test --locked packet_provenance_size_report --
+    /// --ignored --nocapture`; the table goes to James before merge.
+    #[test]
+    #[ignore]
+    fn packet_provenance_size_report() {
+        use crate::fields::{build_packet_fields, transaction_fields};
+        use crate::l7::{build_client_hello, dns_test_support::response, sniff_l7};
+        use crate::parse::{LinkType, ParsedPacket, TcpFlags, TransportProtocol};
+        use crate::transaction::{TxnEvent, TxnProtocol};
+
+        let hex = |b: &[u8]| {
+            b.iter()
+                .map(|x| format!("{x:02x}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let parsed = |protocol, sport, dport, flags: Option<TcpFlags>, payload: Vec<u8>| {
+            let transport = if protocol == TransportProtocol::Udp {
+                8
+            } else {
+                20
+            };
+            ParsedPacket {
+                src_mac: "00:01:02:03:04:05".into(),
+                dst_mac: "06:07:08:09:0a:0b".into(),
+                src_ip: "192.168.1.10".into(),
+                dst_ip: "93.184.216.34".into(),
+                protocol,
+                src_port: Some(sport),
+                dst_port: Some(dport),
+                tcp_flags: flags,
+                seq: flags.map(|_| 1000),
+                ttl: 64,
+                total_len: (14 + 20 + transport + payload.len()) as u16,
+                header_bytes: vec![0; 14 + 20 + transport],
+                payload,
+                ip_header_len: 20,
+                transport_header_len: transport as u32,
+                ip_version: 4,
+                ip_checksum: Some(0xbeef),
+                vlan_tag: None,
+                ip_declared_payload_len: 0,
+                ip_fragment: None,
+            }
+        };
+        let answered = |protocol| TxnEvent::Answered {
+            protocol,
+            service_time_us: 800,
+            request_frame_id: Some("pkt-1765700000122-1".into()),
+        };
+        let tcp = |ack: bool| {
+            Some(TcpFlags {
+                syn: !ack,
+                ack,
+                window_size: 65535,
+                ..TcpFlags::default()
+            })
+        };
+        let answers: Vec<(u16, u32, Vec<u8>)> =
+            (0..16).map(|i| (1, 300, vec![93, 184, 216, i])).collect();
+        let http = b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 1234\r\n\r\n".to_vec();
+        let cases = [
+            (
+                "TCP SYN",
+                parsed(TransportProtocol::Tcp, 51000, 443, tcp(false), vec![]),
+                TxnEvent::None,
+                443,
+            ),
+            (
+                "DNS response, 16 answers",
+                parsed(
+                    TransportProtocol::Udp,
+                    53,
+                    51000,
+                    None,
+                    response(0x42, "example.com", 1, 0, &answers),
+                ),
+                answered(TxnProtocol::Dns),
+                53,
+            ),
+            (
+                "HTTP response",
+                parsed(TransportProtocol::Tcp, 80, 51000, tcp(true), http),
+                answered(TxnProtocol::Http),
+                80,
+            ),
+            (
+                "TLS ClientHello",
+                parsed(
+                    TransportProtocol::Tcp,
+                    51000,
+                    443,
+                    tcp(true),
+                    build_client_hello("www.example.com"),
+                ),
+                TxnEvent::None,
+                443,
+            ),
+        ];
+        let mut largest = 0;
+        println!("| packet | fields | off (bytes) | on (bytes) | on/off |");
+        println!("|---|---|---|---|---|");
+        for (name, p, txn, port) in cases {
+            let l7 = sniff_l7(&p.payload, Some(port));
+            let mut fields = build_packet_fields(&p, &l7, LinkType::Ethernet, false);
+            fields.extend(transaction_fields(&txn));
+            let packet = |on| {
+                let mut json = PacketJson {
+                    id: "pkt-1765700000123-2".into(),
+                    timestamp: "1765700000123".into(),
+                    relative_time_ms: 2243,
+                    layer: 7,
+                    protocol: format!("{:?}", p.protocol).to_uppercase(),
+                    src: format!("{}:{}", p.src_ip, p.src_port.unwrap()),
+                    dst: format!("{}:{}", p.dst_ip, p.dst_port.unwrap()),
+                    length: p.total_len as u32,
+                    summary: format!("{:?} {} -> {}", p.protocol, p.src_ip, p.dst_ip),
+                    hex_dump: hex(&p.payload[..p.payload.len().min(64)]),
+                    header_hex_dump: hex(&p.header_bytes),
+                    fields: fields.clone(),
+                    field_provenance: None,
+                };
+                if on {
+                    label_packet(&mut json);
+                }
+                encode_event(&AgentEvent::Packet {
+                    packet: Box::new(json),
+                })
+                .len()
+            };
+            let (off, on) = (packet(false), packet(true));
+            assert!(on < 16 * 1024 * 1024, "{name}: {on} bytes");
+            largest = largest.max(on);
+            println!(
+                "| {name} | {} | {off} | {on} | {:.2} |",
+                fields.len(),
+                on as f64 / off as f64
+            );
+        }
+        println!(
+            "largest flag-on packet {largest} B: {} KB/s at 100 packets/s; a full 1,024-event queue {} KiB",
+            largest * 100 / 1000,
+            largest * 1024 / 1024
+        );
+    }
+
+    fn finding_json(code: FindingCode) -> FindingJson {
+        FindingJson {
+            id: "finding-1765700000123-1".into(),
+            timestamp: "1765700000123".into(),
+            severity: Severity::Warning,
+            code,
+            summary: "retransmitted segment".into(),
+            frame_id: Some("pkt-1765700000123-2".into()),
+            flow_id: None,
+            field_provenance: None,
+        }
+    }
+
+    fn finding_event(on: bool, code: FindingCode) -> AgentEvent {
+        AgentEvent::Finding {
+            finding: Box::new(finding_json(code).with_provenance(on)),
+        }
+    }
+
+    fn replay_stats() -> CaptureStatsJson {
+        CaptureStatsJson {
+            received: 0,
+            dropped: 0,
+            if_dropped: 0,
+            relay_lagged_events: 0,
+            unparseable_frames: 1,
+            total_connections_observed: 812,
+            capacity_evictions: 0,
+            idle_evictions: 47,
+            observed_name_evictions: 0,
+            replay_waiting: true,
+            tcp_sample_cost: TcpSampleCostJson {
+                tcp_sample_rings: 12,
+                tcp_sample_ring_bytes: 1_648_608,
+                tcp_sample_rings_recycled: 0,
+            },
+            field_provenance: None,
+        }
+    }
+
+    fn capture_stats_event(on: bool, os_counters_known: bool) -> AgentEvent {
+        let mut stats = replay_stats();
+        if on {
+            label_capture_stats(&mut stats, os_counters_known, true);
+        }
+        AgentEvent::CaptureStats { stats }
+    }
+
+    fn delivery_status_event(on: bool, security: Option<u64>) -> AgentEvent {
+        AgentEvent::DeliveryStatus {
+            state_ticks_skipped: 3,
+            stream_events_dropped: 1840,
+            security_findings_dropped: security,
+            since_ms: 1_765_700_000_000,
+            field_provenance: on.then(|| delivery_status_provenance(security.is_some())),
+        }
+    }
+
+    fn capture_config_event(on: bool) -> AgentEvent {
+        AgentEvent::CaptureConfig {
+            config: CaptureConfigJson {
+                filter: None,
+                snaplen: 65535,
+                field_provenance: None,
+            }
+            .with_provenance(on),
+        }
+    }
+
+    #[test]
+    fn finding_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/finding.json"),
+            &finding_event(true, FindingCode::Retransmission),
+            &finding_event(false, FindingCode::Retransmission),
+            FINDING_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn capture_stats_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/capture_stats.json"),
+            &capture_stats_event(true, false),
+            &capture_stats_event(false, false),
+            COVERAGE_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn delivery_status_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/delivery_status.json"),
+            &delivery_status_event(true, Some(2)),
+            &delivery_status_event(false, Some(2)),
+            COVERAGE_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn capture_config_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/capture_config.json"),
+            &capture_config_event(true),
+            &capture_config_event(false),
+            COVERAGE_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn finding_codes_from_heuristics_are_inferred() {
+        for code in [FindingCode::Retransmission, FindingCode::UnansweredRequest] {
+            let v = encoded(&finding_event(true, code));
+            let m = &v["finding"]["fieldProvenance"];
+            assert_eq!(m["code"]["label"], "inferred", "{code:?}");
+            assert_eq!(m["code"]["confidence"], "medium", "{code:?}");
+        }
+        for code in [FindingCode::ConnectionReset, FindingCode::MalformedFrame] {
+            let v = encoded(&finding_event(true, code));
+            assert_eq!(
+                v["finding"]["fieldProvenance"]["code"], "observed",
+                "{code:?}"
+            );
+            assert_eq!(
+                v["finding"]["fieldProvenance"]["severity"]["confidence"],
+                "high"
+            );
+        }
+        let at_expiry = |capture_clock| {
+            let f = finding_json(FindingCode::UnansweredRequest)
+                .with_provenance_at_expiry(true, capture_clock);
+            encoded(&AgentEvent::Finding {
+                finding: Box::new(f),
+            })
+        };
+        // /code-review: expiry on a later packet stamps that packet's capture
+        // time; only the idle path uses the agent's clock.
+        assert_eq!(
+            at_expiry(true)["finding"]["fieldProvenance"]["timestamp"],
+            "observed"
+        );
+        assert_eq!(
+            at_expiry(false)["finding"]["fieldProvenance"]["timestamp"],
+            json!({"label": "observed", "confidence": "high", "source": "agent"})
+        );
+        let v = encoded(&finding_event(true, FindingCode::UnansweredRequest));
+        assert_eq!(
+            v["finding"]["fieldProvenance"]["code"]["method"],
+            "transaction_match/1"
+        );
+    }
+
+    #[test]
+    fn capture_stats_unpolled_os_counters_are_unknown() {
+        let unknown = json!({"label": "unknown", "confidence": "unknown"});
+        let os = json!({"label": "observed", "confidence": "high", "source": "os"});
+        let unpolled = encoded(&capture_stats_event(true, false));
+        let polled = encoded(&capture_stats_event(true, true));
+        for f in ["received", "dropped", "ifDropped"] {
+            assert_eq!(unpolled["stats"]["fieldProvenance"][f], unknown, "{f}");
+            assert_eq!(polled["stats"]["fieldProvenance"][f], os, "{f}");
+        }
+        assert_eq!(
+            unpolled["stats"]["fieldProvenance"]["unparseableFrames"],
+            "observed"
+        );
+    }
+
+    // Final review: libpcap fills ps_ifdrop only on Linux; elsewhere the
+    // polled 0 is a placeholder, not a count.
+    #[test]
+    fn if_dropped_is_unknown_where_the_os_never_reports_it() {
+        let mut stats = replay_stats();
+        label_capture_stats(&mut stats, true, false);
+        let v = encoded(&AgentEvent::CaptureStats { stats });
+        let m = &v["stats"]["fieldProvenance"];
+        assert_eq!(
+            m["ifDropped"],
+            json!({"label": "unknown", "confidence": "unknown"})
+        );
+        assert_eq!(m["received"]["source"], "os");
+        assert_eq!(m["dropped"]["source"], "os");
+        assert_eq!(IF_DROPPED_REPORTED, cfg!(target_os = "linux"));
+    }
+
+    #[test]
+    fn delivery_status_without_security_count_has_no_entry_for_it() {
+        let v = encoded(&delivery_status_event(true, None));
+        assert!(v.get("securityFindingsDropped").is_none());
+        assert!(v["fieldProvenance"]
+            .get("securityFindingsDropped")
+            .is_none());
+        let gaps = crate::model::provenance::uncovered(&v, COVERAGE_STRUCTURAL);
+        assert!(gaps.is_empty(), "{gaps:?}");
     }
 }
 
@@ -5555,6 +6286,7 @@ mod security_wire_tests {
                 stream_events_dropped: 1840,
                 security_findings_dropped: Some(12),
                 since_ms: 1_790_400_000_000,
+                field_provenance: None,
             },
             fixture!("delivery_status.with_security.json"),
         );

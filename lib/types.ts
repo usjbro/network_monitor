@@ -94,6 +94,8 @@ export interface WireField {
   region: 'header' | 'payload';
   offset: number;
   len: number;
+  // KAN-215, PROVENANCE=1: this row's labels.
+  fieldProvenance?: FieldProvenance;
 }
 
 export interface PacketFrame {
@@ -114,6 +116,8 @@ export interface PacketFrame {
   // Flat per-packet field list; components/FieldTree.ts groups entries
   // into a tree by each field's `group`.
   fields: WireField[];
+  // KAN-215, PROVENANCE=1.
+  fieldProvenance?: FieldProvenance;
 }
 
 // Tier B (opt-in, per-process decrypted TLS content via `osi-inspect` /
@@ -201,6 +205,8 @@ export interface CaptureStats {
   tcpSampleRings?: number;
   tcpSampleRingBytes?: number;
   tcpSampleRingsRecycled?: number;
+  // KAN-215, PROVENANCE=1.
+  fieldProvenance?: FieldProvenance;
 }
 
 // KAN-129 TCP stream graphs (docs/wire-protocol.md "tcp_samples"): one page
@@ -474,6 +480,8 @@ export interface Finding {
   summary: string;
   frameId?: string;
   flowId?: string;
+  // KAN-215, PROVENANCE=1.
+  fieldProvenance?: FieldProvenance;
 }
 
 // Service response time for one protocol (JAM-15), from the agent's
@@ -580,6 +588,8 @@ export interface SystemStats {
 export interface CaptureConfig {
   filter: string | null;
   snaplen: number;
+  // KAN-215, PROVENANCE=1.
+  fieldProvenance?: FieldProvenance;
 }
 
 // One capturable network interface, from the agent's `interface_list` wire

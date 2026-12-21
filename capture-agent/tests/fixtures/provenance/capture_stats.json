@@ -1,0 +1,18 @@
+{"type":"capture_stats","stats":{
+ "received":0,"dropped":0,"ifDropped":0,"relayLaggedEvents":0,"unparseableFrames":1,
+ "totalConnectionsObserved":812,"capacityEvictions":0,"idleEvictions":47,"observedNameEvictions":0,
+ "replayWaiting":true,"tcpSampleRings":12,"tcpSampleRingBytes":1648608,"tcpSampleRingsRecycled":0,
+ "fieldProvenance":{
+  "capacityEvictions":{"label":"observed","confidence":"high","source":"agent"},
+  "dropped":{"label":"unknown","confidence":"unknown"},
+  "idleEvictions":{"label":"observed","confidence":"high","source":"agent"},
+  "ifDropped":{"label":"unknown","confidence":"unknown"},
+  "observedNameEvictions":{"label":"observed","confidence":"high","source":"agent"},
+  "received":{"label":"unknown","confidence":"unknown"},
+  "relayLaggedEvents":{"label":"observed","confidence":"high","source":"agent"},
+  "replayWaiting":{"label":"observed","confidence":"high","source":"agent"},
+  "tcpSampleRingBytes":{"label":"observed","confidence":"high","source":"agent"},
+  "tcpSampleRings":{"label":"observed","confidence":"high","source":"agent"},
+  "tcpSampleRingsRecycled":{"label":"observed","confidence":"high","source":"agent"},
+  "totalConnectionsObserved":{"label":"observed","confidence":"high","source":"agent"},
+  "unparseableFrames":"observed"}}}

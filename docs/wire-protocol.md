@@ -77,6 +77,8 @@ This client's own losses, written only to it. Counts are cumulative since `since
 
 The agent's client is the relay, so the relay never forwards the agent's `delivery_status` as is. Each browser tab gets its own, with the same fields: the tab's own skips and drops in the relay, plus the agent's increase since the tab opened (the relay keeps the agent's latest one as the starting point for a new tab). When the relay reconnects to the agent, whose counts restart at 0, the tab carries the old connection's increase forward, so its counts never go down. `sinceMs` is when the tab opened. The relay sends one when either count has changed and the tab has room, at most once a second. The starting point is only as fresh as the agent's last `delivery_status`, which it sends at most once a second, so a new tab can count agent losses from up to a second before it opened.
 
+**`fieldProvenance` (KAN-215, additive, `PROVENANCE=1`).** The agent's event labels every field `observed`/`agent` (example: `capture-agent/tests/fixtures/provenance/delivery_status.json`). The relay labels each tab's own `delivery_status` itself when its `PROVENANCE=1` is set: the counts `calculated` `sum/1`, `sinceMs` `observed`/`relay`. Absent with the flag off.
+
 The page shows a rise in either count as an amber "this tab fell behind" banner naming what was lost (skipped updates, dropped live packets/findings). It clears 10 s after the last rise. Separately, a tab with no complete tick for over 5 s marks Connections, Hosts and Dashboard "not updating — last update N s ago" until the next one. After `interface_changed`, Connections and Hosts show "Loading the new interface…" until a tick with the new `interfaceEpoch` is applied. The bandwidth chart leaves one empty slot per skipped tick (at most 59); the tick count restarts at a switch or an agent reconnect, so a restarted agent adds no slot.
 
 ### `connections_snapshot` (KAN-314)
@@ -185,6 +187,8 @@ Sent once per captured packet, immediately (not batched).
 
 Maps to `PacketFrame` via `mapPacketEvent`, which requires `fields` to be present (including when empty). `PacketJson` (`capture-agent/src/wire.rs`) carries `fields: Vec<Field>` from `fields::build_fields` and `headerHexDump` from `ParsedPacket.header_bytes`. `timestamp` is epoch milliseconds as a string, not ISO-8601. It is the packet's capture timestamp: the live capture clock in live mode, and the timestamp recorded in the file during replay. `relativeTimeMs` remains elapsed agent time, so replay speed affects that relative value but not `timestamp`.
 
+**`fieldProvenance` (KAN-215, additive, `PROVENANCE=1`).** The packet and each `fields[]` row carry a map. A row's map labels `value` (when present), `offset` and `len`; `path`, `label`, `group`, `type` and `region` are structural. A row with `len: 0` (a derived field, or a reassembled DNS message) labels its `offset` and `len` `unknown`. Service times are `calculated`, request links and JA3 labels `inferred`. Labels add 56–66% to a packet line. Absent with the flag off. Example: `capture-agent/tests/fixtures/provenance/packet.json`.
+
 `layer`, `protocol`, `src`, and `dst` describe the captured physical frame. An IPv4 fragment stays at layer 3 with its parsed protocol and addresses (and `:0` endpoints when its own frame has no decoded ports), even when completing the fragment group lets the agent decode application data from the reconstructed datagram. Reassembled application fields are also omitted from that physical frame's byte fields because their offsets refer to bytes across multiple frames. The one exception is DNS over TCP: a message decoded through the TCP stream reassembler still carries its `dns.*` fields on the packet event, with `offset` 0 and `len` 0 (no byte range, as for the service-time fields) because the message is not contained in this frame's bytes. Reassembled HTTP fields are not attached to the packet event. If the frame that completes a TCP message is itself an IP fragment, that physical frame parses as `Other` (layer 3, no transport), so it carries no `dns.*` fields either.
 
 `hexDump` contains at most the first 64 payload bytes. `headerHexDump` contains all parsed Ethernet/IP/transport header bytes and has no artificial cap. Field `offset` and `len` are relative to the pane named by `region`: `"header"` for `headerHexDump`, `"payload"` for `hexDump`. A payload field can extend beyond the 64 visible bytes; its full range is retained for data consumers while the UI highlights only visible bytes.
@@ -240,6 +244,8 @@ Sent immediately (like `packet`, not batched) — Expert Info (JAM-12): an annot
 ```
 
 Maps to `Finding` via `mapFindingEvent` (`lib/agent-mapping.ts`), which owns the `finding` envelope unwrap the same way `mapCaptureStatsEvent`/`mapTracerouteHopEvent` do.
+
+**`fieldProvenance` (KAN-215, additive, `PROVENANCE=1`).** Inside `finding`: `timestamp`, `code`, `severity` and `summary`; `id`, `frameId` and `flowId` are structural. A `retransmission` or `unanswered-request` code is `inferred`, and `severity` and `summary` follow from the code. Absent with the flag off. Example: `capture-agent/tests/fixtures/provenance/finding.json`.
 
 `timestamp` is epoch milliseconds as a string. A packet-triggered finding uses the triggering frame's capture timestamp, including during replay. An `unanswered-request` finding has no triggering packet; its timestamp is the capture/live time when the request expires. Replay expiry is evaluated as packets advance through capture time, while live idle expiry continues on wall time.
 
@@ -490,6 +496,8 @@ Sent once per tick (~1 second), immediately after that tick's `protocol_hierarch
 
 Note the nesting: fields sit under a `stats` key, not flat on the event — same shape as `traceroute_hop`'s `hop` key (`capture-agent/src/wire.rs`'s `CaptureStats { stats: CaptureStatsJson }`). `mapCaptureStatsEvent` (`lib/agent-mapping.ts`) owns this unwrap; pass it the full event, not `event.stats`.
 
+**`fieldProvenance` (KAN-215, additive, `PROVENANCE=1`).** Inside `stats`, one entry per field. `received`, `dropped` and `ifDropped` are `observed`/`os`, or `unknown` until the first poll and throughout a file replay, when they are placeholder zeros. `ifDropped` is `unknown` on every platform but Linux, whose libpcap is the only one that reports it. Absent with the flag off. Example: `capture-agent/tests/fixtures/provenance/capture_stats.json`.
+
 Field notes:
 - `received`, `dropped`, `if_dropped` come straight from `pcap::Capture::stats()` (`ps_recv`/`ps_drop`/`ps_ifdrop`) — cumulative since the capture handle opened, not per-tick deltas. `dropped` is the kernel/driver's capture buffer filling up before the agent could read from it; `if_dropped` is the network interface driver dropping frames upstream of that buffer (`0` on platforms that don't report it separately). Both are `0` until the capture thread's first successful poll (roughly one second after the agent starts).
 - `relayLaggedEvents` is unrelated to the three fields above: it's the **agent's** own outbound backlog — a cumulative count (since agent start, not per-tick) of **stream** events dropped for a connected client (normally the Next.js relay) that fell behind its 1,024-event broadcast queue, oldest first (see `RecvError::Lagged` in `main.rs`), summed over every connected client. The agent does the counting. Any stream event can be dropped, not only `packet`/`decrypted_payload`. Since KAN-314, a tick's state events never go through that queue, so a large tick no longer overflows it; each client's own count, and the ticks it skipped, are in its `delivery_status`. A capture can have `dropped: 0` and still have a nonzero `relayLaggedEvents`.
@@ -664,6 +672,8 @@ It is no longer repeated every tick: a tick built before a filter change but del
 ```
 
 Note the nesting: fields sit under a `config` key, same shape as `capture_stats`'s `stats`/`traceroute_hop`'s `hop` — not flat on the event. `mapCaptureConfigEvent` (`lib/agent-mapping.ts`) owns this unwrap.
+
+**`fieldProvenance` (KAN-215, additive, `PROVENANCE=1`).** Inside `config`: `filter` and `snaplen`, `observed`/`agent` (a `null` filter included). Absent with the flag off. Example: `capture-agent/tests/fixtures/provenance/capture_config.json`.
 
 Field notes:
 - `filter` — the active BPF capture filter expression, or **explicit `null`** (not omitted) when no filter is active, the default. `requireField`'s undefined-only check lets `null` through as a real, present value rather than throwing.

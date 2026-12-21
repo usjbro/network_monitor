@@ -23,6 +23,7 @@ fn field(path: &str, field_type: FieldType, value: Option<FieldValue>) -> Field 
         region: ByteRegion::Header,
         offset: 0,
         len: 0,
+        field_provenance: None,
     }
 }
 

@@ -46,6 +46,7 @@ fn field_from_json(v: &Value) -> Field {
         region: ByteRegion::Header,
         offset: 0,
         len: 0,
+        field_provenance: None,
     }
 }
 

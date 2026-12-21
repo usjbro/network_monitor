@@ -1,0 +1,4 @@
+{"type":"capture_config","config":{"filter":null,"snaplen":65535,
+ "fieldProvenance":{
+  "filter":{"label":"observed","confidence":"high","source":"agent"},
+  "snaplen":{"label":"observed","confidence":"high","source":"agent"}}}}

@@ -540,12 +540,13 @@ fn build_packet_json(
     link_type: parse::LinkType,
     l7_from_reassembly: bool,
     txn_event: &TxnEvent,
+    provenance: bool,
 ) -> wire::PacketJson {
     let mut packet_fields =
         fields::build_packet_fields(parsed, l7_info, link_type, l7_from_reassembly);
     packet_fields.extend(fields::transaction_fields(txn_event));
 
-    wire::PacketJson {
+    let mut packet = wire::PacketJson {
         id: metadata.id,
         timestamp: metadata.epoch_ms.to_string(),
         relative_time_ms: metadata.relative_time_ms,
@@ -574,7 +575,12 @@ fn build_packet_json(
             .collect::<Vec<_>>()
             .join(" "),
         fields: packet_fields,
+        field_provenance: None,
+    };
+    if provenance {
+        wire::label_packet(&mut packet);
     }
+    packet
 }
 
 /// Returns this packet's local-side port (the process-attribution key used
@@ -1786,6 +1792,7 @@ fn system_time_us(timestamp: std::time::SystemTime) -> u64 {
 /// the same `finding_event_limiter` as every other finding so a burst can't
 /// flood the broadcast channel. A finding the limiter drops is still counted
 /// in `service_time_update`'s `unanswered` total.
+#[allow(clippy::too_many_arguments)]
 fn emit_unanswered_findings(
     expired: Vec<Unanswered>,
     now_ms: u64,
@@ -1793,6 +1800,10 @@ fn emit_unanswered_findings(
     finding_event_limiter: &mut PacketEventLimiter,
     finding_seq_counter: &AtomicU64,
     tx: &broadcast::Sender<String>,
+    provenance_on: bool,
+    // KAN-215: `expiration_time_us` is a packet's capture time (true) or
+    // the agent's own clock on an idle tick (false).
+    capture_clock: bool,
 ) {
     for unanswered in expired {
         if !finding_event_limiter.allow(now_ms) {
@@ -1803,15 +1814,19 @@ fn emit_unanswered_findings(
         let finding_epoch_ms = expiration_time_us / 1000;
         let finding_seq = finding_seq_counter.fetch_add(1, Ordering::Relaxed);
         let _ = tx.send(wire::encode_event(&wire::AgentEvent::Finding {
-            finding: Box::new(wire::FindingJson {
-                id: format!("finding-{finding_epoch_ms}-{finding_seq}"),
-                timestamp: finding_epoch_ms.to_string(),
-                severity: wire::Severity::Warning,
-                code: wire::FindingCode::UnansweredRequest,
-                summary: unanswered.summary(),
-                frame_id: unanswered.request_frame_id,
-                flow_id: Some(unanswered.flow_id),
-            }),
+            finding: Box::new(
+                wire::FindingJson {
+                    id: format!("finding-{finding_epoch_ms}-{finding_seq}"),
+                    timestamp: finding_epoch_ms.to_string(),
+                    severity: wire::Severity::Warning,
+                    code: wire::FindingCode::UnansweredRequest,
+                    summary: unanswered.summary(),
+                    frame_id: unanswered.request_frame_id,
+                    flow_id: Some(unanswered.flow_id),
+                    field_provenance: None,
+                }
+                .with_provenance_at_expiry(provenance_on, capture_clock),
+            ),
         }));
     }
 }
@@ -2607,11 +2622,13 @@ fn reset_capture_config_for_switch(
     capture_config_state: &Mutex<wire::CaptureConfigJson>,
     tx: &broadcast::Sender<String>,
 ) {
-    let config = wire::CaptureConfigJson {
-        filter: None,
-        snaplen: DEFAULT_SNAPLEN as u32,
+    // In place, so the labels set once at startup (KAN-215) are kept.
+    let config = {
+        let mut s = capture_config_state.lock().unwrap();
+        s.filter = None;
+        s.snaplen = DEFAULT_SNAPLEN as u32;
+        s.clone()
     };
-    *capture_config_state.lock().unwrap() = config.clone();
     let _ = tx.send(wire::encode_event(&wire::AgentEvent::CaptureConfig {
         config,
     }));
@@ -2672,6 +2689,7 @@ fn build_capture_stats_json(
         observed_name_evictions,
         replay_waiting: false,
         tcp_sample_cost: wire::TcpSampleCostJson::default(),
+        field_provenance: None,
     }
 }
 
@@ -2891,6 +2909,7 @@ async fn main() -> std::io::Result<()> {
     let capture_config_state = Arc::new(Mutex::new(wire::CaptureConfigJson {
         filter: None,
         snaplen: DEFAULT_SNAPLEN as u32,
+        field_provenance: None,
     }));
     // The open `pcap::Capture` handle only ever lives on the capture
     // thread, so a capture-config change requested from the async
@@ -2918,6 +2937,12 @@ async fn main() -> std::io::Result<()> {
 
     // KAN-215: per-field provenance on data events, only with `PROVENANCE=1`.
     let provenance_on = capture_agent::model::provenance::enabled_from_env();
+    // KAN-215: labelled once; every capture_config send clones this state,
+    // and changes edit its values in place.
+    {
+        let mut config = capture_config_state.lock().unwrap();
+        *config = config.clone().with_provenance(provenance_on);
+    }
     let (tx, _rx) = broadcast::channel::<String>(1024);
     // KAN-226: the measurement framework, only with `MEASUREMENTS=1`. One
     // runner and store for the process; its events go to every client
@@ -3518,15 +3543,19 @@ async fn main() -> std::io::Result<()> {
                                 let finding_seq =
                                     finding_seq_counter.fetch_add(1, Ordering::Relaxed);
                                 let _ = tx.send(wire::encode_event(&wire::AgentEvent::Finding {
-                                    finding: Box::new(wire::FindingJson {
-                                        id: format!("finding-{finding_epoch_ms}-{finding_seq}"),
-                                        timestamp: finding_epoch_ms.to_string(),
-                                        severity: wire::Severity::Warning,
-                                        code: wire::FindingCode::MalformedFrame,
-                                        summary: malformed_frame_summary(link_type, data.len()),
-                                        frame_id: None,
-                                        flow_id: None,
-                                    }),
+                                    finding: Box::new(
+                                        wire::FindingJson {
+                                            id: format!("finding-{finding_epoch_ms}-{finding_seq}"),
+                                            timestamp: finding_epoch_ms.to_string(),
+                                            severity: wire::Severity::Warning,
+                                            code: wire::FindingCode::MalformedFrame,
+                                            summary: malformed_frame_summary(link_type, data.len()),
+                                            frame_id: None,
+                                            flow_id: None,
+                                            field_provenance: None,
+                                        }
+                                        .with_provenance(provenance_on),
+                                    ),
                                 }));
                             }
                             continue;
@@ -3634,6 +3663,8 @@ async fn main() -> std::io::Result<()> {
                             &mut finding_event_limiter,
                             &finding_seq_counter,
                             &tx,
+                            provenance_on,
+                            true,
                         );
 
                         // Aggregate throughput counters (issue #64) — driven
@@ -3672,15 +3703,19 @@ async fn main() -> std::io::Result<()> {
                                 let finding_seq =
                                     finding_seq_counter.fetch_add(1, Ordering::Relaxed);
                                 let _ = tx.send(wire::encode_event(&wire::AgentEvent::Finding {
-                                    finding: Box::new(wire::FindingJson {
-                                        id: format!("finding-{finding_epoch_ms}-{finding_seq}"),
-                                        timestamp: finding_epoch_ms.to_string(),
-                                        severity: wire::Severity::Note,
-                                        code: wire::FindingCode::ConnectionReset,
-                                        summary: "connection reset".to_string(),
-                                        frame_id: None,
-                                        flow_id: result.connection_id.clone(),
-                                    }),
+                                    finding: Box::new(
+                                        wire::FindingJson {
+                                            id: format!("finding-{finding_epoch_ms}-{finding_seq}"),
+                                            timestamp: finding_epoch_ms.to_string(),
+                                            severity: wire::Severity::Note,
+                                            code: wire::FindingCode::ConnectionReset,
+                                            summary: "connection reset".to_string(),
+                                            frame_id: None,
+                                            flow_id: result.connection_id.clone(),
+                                            field_provenance: None,
+                                        }
+                                        .with_provenance(provenance_on),
+                                    ),
                                 }));
                             }
                         }
@@ -3787,6 +3822,7 @@ async fn main() -> std::io::Result<()> {
                             link_type,
                             sniff_outcome.status.is_some(),
                             &txn_event,
+                            provenance_on,
                         );
                         let _ = tx.send(wire::encode_event(&wire::AgentEvent::Packet {
                             packet: Box::new(packet_json),
@@ -3802,15 +3838,19 @@ async fn main() -> std::io::Result<()> {
                         if observe_result.as_ref().is_some_and(|r| r.is_retransmit) {
                             let finding_seq = finding_seq_counter.fetch_add(1, Ordering::Relaxed);
                             let _ = tx.send(wire::encode_event(&wire::AgentEvent::Finding {
-                                finding: Box::new(wire::FindingJson {
-                                    id: format!("finding-{epoch_ms}-{finding_seq}"),
-                                    timestamp: epoch_ms.to_string(),
-                                    severity: wire::Severity::Warning,
-                                    code: wire::FindingCode::Retransmission,
-                                    summary: "retransmitted segment".to_string(),
-                                    frame_id: Some(frame_id),
-                                    flow_id: None,
-                                }),
+                                finding: Box::new(
+                                    wire::FindingJson {
+                                        id: format!("finding-{epoch_ms}-{finding_seq}"),
+                                        timestamp: epoch_ms.to_string(),
+                                        severity: wire::Severity::Warning,
+                                        code: wire::FindingCode::Retransmission,
+                                        summary: "retransmitted segment".to_string(),
+                                        frame_id: Some(frame_id),
+                                        flow_id: None,
+                                        field_provenance: None,
+                                    }
+                                    .with_provenance(provenance_on),
+                                ),
                             }));
                         }
                     }
@@ -3844,6 +3884,8 @@ async fn main() -> std::io::Result<()> {
                                 &mut finding_event_limiter,
                                 &finding_seq_counter,
                                 &tx,
+                                provenance_on,
+                                false,
                             );
                         }
                         continue;
@@ -4283,6 +4325,13 @@ async fn main() -> std::io::Result<()> {
                 );
                 stats_json.replay_waiting = io_shared.replay_waiting();
                 stats_json.tcp_sample_cost = tcp_sample_cost;
+                if provenance_on {
+                    wire::label_capture_stats(
+                        &mut stats_json,
+                        stat.is_some(),
+                        wire::IF_DROPPED_REPORTED,
+                    );
+                }
                 state.push(wire::encode_event(&wire::AgentEvent::CaptureStats {
                     stats: stats_json,
                 }));
@@ -4511,6 +4560,7 @@ async fn main() -> std::io::Result<()> {
                 measurements,
                 scanning,
                 security,
+                provenance: provenance_on,
                 #[cfg(test)]
                 observe_stream_wipe: None,
             };
@@ -4622,6 +4672,8 @@ struct ConnectionShared {
     scanning: Option<capture_agent::scan::ScanContext>,
     /// KAN-414: `None` unless the agent started with `SECURITY_FINDINGS=1`.
     security: Option<Arc<capture_agent::security::dispatch::SecurityFindings>>,
+    /// KAN-215: `PROVENANCE=1`, read once at startup.
+    provenance: bool,
     #[cfg(test)]
     observe_stream_wipe: Option<Box<StreamWipeObserver>>,
 }
@@ -4706,6 +4758,7 @@ where
         measurements,
         scanning,
         security,
+        provenance,
         #[cfg(test)]
         observe_stream_wipe,
     } = shared;
@@ -5154,6 +5207,8 @@ where
                         stream_events_dropped: stream_dropped,
                         security_findings_dropped: reported.2,
                         since_ms,
+                        field_provenance: provenance
+                            .then(|| wire::delivery_status_provenance(reported.2.is_some())),
                     });
                     if write_half.write_all(status.as_bytes()).await.is_err() {
                         break;
@@ -5291,6 +5346,8 @@ mod tests {
             &mut limiter,
             &seq,
             &tx,
+            false,
+            true,
         );
 
         let event: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
@@ -5579,6 +5636,7 @@ mod tests {
             LinkType::Ethernet,
             completed.status.is_some(),
             &TxnEvent::None,
+            false,
         );
         assert_eq!(packet.layer, 3);
         assert_eq!(packet.protocol, "OTHER");
@@ -7520,6 +7578,7 @@ mod tcp_samples_reply_path_tests {
             capture_config_state: Arc::new(Mutex::new(wire::CaptureConfigJson {
                 filter: None,
                 snaplen: 65535,
+                field_provenance: None,
             })),
             current_interface: Arc::new(Mutex::new(("en0".into(), LOCAL.into()))),
             current_link_type: Arc::new(Mutex::new(parse::LinkType::Ethernet)),
@@ -7531,6 +7590,7 @@ mod tcp_samples_reply_path_tests {
             measurements: None,
             scanning: None,
             security: None,
+            provenance: false,
             observe_stream_wipe: None,
         }
     }
@@ -8557,6 +8617,7 @@ mod delivery_tests {
         let state = Mutex::new(wire::CaptureConfigJson {
             filter: Some("tcp port 443".into()),
             snaplen: 128,
+            field_provenance: None,
         });
         reset_capture_config_for_switch(&state, &tx);
         let line = rx.try_recv().expect("capture_config sent");
@@ -8565,6 +8626,27 @@ mod delivery_tests {
         assert!(event["config"]["filter"].is_null());
         assert_eq!(event["config"]["snaplen"], DEFAULT_SNAPLEN);
         assert_eq!(state.lock().unwrap().filter, None);
+    }
+
+    // KAN-215: the labels set once at startup survive an interface switch.
+    #[test]
+    fn an_interface_switch_keeps_capture_config_labels() {
+        let (tx, mut rx) = broadcast::channel::<String>(8);
+        let state = Mutex::new(
+            wire::CaptureConfigJson {
+                filter: Some("tcp port 443".into()),
+                snaplen: 128,
+                field_provenance: None,
+            }
+            .with_provenance(true),
+        );
+        reset_capture_config_for_switch(&state, &tx);
+        let event = json(&rx.try_recv().expect("capture_config sent"));
+        assert_eq!(
+            event["config"]["fieldProvenance"]["filter"]["source"],
+            "agent"
+        );
+        assert!(state.lock().unwrap().field_provenance.is_some());
     }
 
     #[test]
@@ -8774,6 +8856,7 @@ mod delivery_tests {
             config: wire::CaptureConfigJson {
                 filter: Some("tcp port 443".into()),
                 snaplen: 65535,
+                field_provenance: None,
             },
         }));
         wait_for(&lines, |l| saw_tick_end(l, 1)).await;

@@ -9,6 +9,7 @@
 // Its losses are its own: every held tick a newer one replaces is skipped,
 // every stream event over the cap is dropped (oldest first), and its
 // delivery_status adds the agent's losses since the tab opened.
+import { calculated, entry, type FieldProvenance, serializeFieldProvenance, type WireFieldProvenance } from './model';
 import { CompleteTick } from './tick-assembler';
 
 export const MAX_TAB_STREAM_EVENTS = 1024;
@@ -28,6 +29,18 @@ export interface DeliveryCounts {
 export interface DeliveryStatusEvent extends DeliveryCounts {
   type: 'delivery_status';
   sinceMs: number;
+  /** KAN-215: the relay's labels, only with its PROVENANCE=1. */
+  fieldProvenance?: WireFieldProvenance;
+}
+
+// KAN-215: a tab's counts add its own losses to the agent's increase, so they
+// are calculated; sinceMs is the relay's own clock.
+function statusProvenance(security: boolean): WireFieldProvenance {
+  const sum = calculated('sum/1', {});
+  const map: FieldProvenance = { stateTicksSkipped: sum, streamEventsDropped: sum };
+  if (security) map.securityFindingsDropped = sum;
+  map.sinceMs = entry('observed', 'relay');
+  return serializeFieldProvenance(map);
 }
 
 const ZERO: DeliveryCounts = { stateTicksSkipped: 0, streamEventsDropped: 0 };
@@ -114,6 +127,7 @@ class Queue {
 export class TabDelivery {
   private readonly sinceMs: number;
   private readonly now: () => number;
+  private readonly provenance: boolean;
   private stream = new Queue();
   private held: CompleteTick | null = null;
   private sending: { events: unknown[]; next: number; id: number } | null = null;
@@ -143,9 +157,14 @@ export class TabDelivery {
 
   constructor(
     private readonly send: (event: unknown) => void,
-    { agentBaseline = ZERO, now = Date.now }: { agentBaseline?: DeliveryCounts; now?: () => number } = {},
+    {
+      agentBaseline = ZERO,
+      now = Date.now,
+      provenance = false,
+    }: { agentBaseline?: DeliveryCounts; now?: () => number; provenance?: boolean } = {},
   ) {
     this.now = now;
+    this.provenance = provenance;
     this.sinceMs = now();
     this.agentBase = { ...agentBaseline };
     this.agentLast = { ...agentBaseline };
@@ -212,6 +231,7 @@ export class TabDelivery {
       streamEventsDropped: total.streamEventsDropped,
       ...(this.securitySeen && { securityFindingsDropped: sec(total) }),
       sinceMs: this.sinceMs,
+      ...(this.provenance && { fieldProvenance: statusProvenance(this.securitySeen) }),
     };
   }
 

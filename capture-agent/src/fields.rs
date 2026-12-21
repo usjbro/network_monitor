@@ -96,6 +96,9 @@ pub struct Field {
     pub region: ByteRegion,
     pub offset: u32,
     pub len: u32,
+    /// KAN-215: this row's labels, only with `PROVENANCE=1`.
+    #[serde(rename = "fieldProvenance", skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<crate::model::FieldProvenance>,
 }
 
 impl Field {
@@ -116,6 +119,7 @@ impl Field {
             region,
             offset,
             len,
+            field_provenance: None,
         }
     }
 
@@ -139,6 +143,7 @@ impl Field {
             region,
             offset,
             len,
+            field_provenance: None,
         }
     }
 }
