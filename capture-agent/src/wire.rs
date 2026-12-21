@@ -820,10 +820,18 @@ pub const FINDING_STRUCTURAL: &[&str] = &["type", "id", "frameId", "flowId"];
 pub const COVERAGE_STRUCTURAL: &[&str] = &["type"];
 
 impl FindingJson {
-    /// KAN-215: labels the finding when `on`.
-    pub fn with_provenance(mut self, on: bool) -> Self {
+    /// KAN-215: labels the finding when `on`. Its timestamp is the
+    /// triggering frame's capture time.
+    pub fn with_provenance(self, on: bool) -> Self {
+        self.with_provenance_at_expiry(on, true)
+    }
+
+    /// KAN-215: an `unanswered-request` is stamped when it expires: with a
+    /// later packet's capture time (`capture_clock`), or with the agent's
+    /// own clock on an idle tick.
+    pub fn with_provenance_at_expiry(mut self, on: bool, capture_clock: bool) -> Self {
         if on {
-            self.field_provenance = Some(finding_provenance(&self));
+            self.field_provenance = Some(finding_provenance(&self, capture_clock));
         }
         self
     }
@@ -831,21 +839,21 @@ impl FindingJson {
 
 /// A code from a heuristic (`retransmission`, `unanswered-request`) is
 /// `inferred`; severity and summary follow from the code.
-fn finding_provenance(f: &FindingJson) -> FieldProvenance {
+fn finding_provenance(f: &FindingJson, capture_clock: bool) -> FieldProvenance {
     use crate::model::{Label, ProvenanceEntry as E};
-    let (code, timestamp) = match f.code {
-        FindingCode::ConnectionReset | FindingCode::MalformedFrame => (
-            E::new(Label::Observed, "capture"),
-            E::new(Label::Observed, "capture"),
-        ),
-        FindingCode::Retransmission => (
-            E::new(Label::Inferred, "capture").method("tcp_analysis/1"),
-            E::new(Label::Observed, "capture"),
-        ),
-        FindingCode::UnansweredRequest => (
-            E::new(Label::Inferred, "capture").method("transaction_match/1"),
-            agent_observed(),
-        ),
+    let code = match f.code {
+        FindingCode::ConnectionReset | FindingCode::MalformedFrame => {
+            E::new(Label::Observed, "capture")
+        }
+        FindingCode::Retransmission => E::new(Label::Inferred, "capture").method("tcp_analysis/1"),
+        FindingCode::UnansweredRequest => {
+            E::new(Label::Inferred, "capture").method("transaction_match/1")
+        }
+    };
+    let timestamp = if capture_clock {
+        E::new(Label::Observed, "capture")
+    } else {
+        agent_observed()
     };
     let mut m = FieldProvenance::new();
     m.insert("severity", E::calculated("severity/1", &[("code", &code)]));
@@ -4700,11 +4708,24 @@ mod tests {
                 "high"
             );
         }
-        let v = encoded(&finding_event(true, FindingCode::UnansweredRequest));
+        let at_expiry = |capture_clock| {
+            let f = finding_json(FindingCode::UnansweredRequest)
+                .with_provenance_at_expiry(true, capture_clock);
+            encoded(&AgentEvent::Finding {
+                finding: Box::new(f),
+            })
+        };
+        // /code-review: expiry on a later packet stamps that packet's capture
+        // time; only the idle path uses the agent's clock.
         assert_eq!(
-            v["finding"]["fieldProvenance"]["timestamp"],
+            at_expiry(true)["finding"]["fieldProvenance"]["timestamp"],
+            "observed"
+        );
+        assert_eq!(
+            at_expiry(false)["finding"]["fieldProvenance"]["timestamp"],
             json!({"label": "observed", "confidence": "high", "source": "agent"})
         );
+        let v = encoded(&finding_event(true, FindingCode::UnansweredRequest));
         assert_eq!(
             v["finding"]["fieldProvenance"]["code"]["method"],
             "transaction_match/1"

@@ -1792,6 +1792,7 @@ fn system_time_us(timestamp: std::time::SystemTime) -> u64 {
 /// the same `finding_event_limiter` as every other finding so a burst can't
 /// flood the broadcast channel. A finding the limiter drops is still counted
 /// in `service_time_update`'s `unanswered` total.
+#[allow(clippy::too_many_arguments)]
 fn emit_unanswered_findings(
     expired: Vec<Unanswered>,
     now_ms: u64,
@@ -1800,6 +1801,9 @@ fn emit_unanswered_findings(
     finding_seq_counter: &AtomicU64,
     tx: &broadcast::Sender<String>,
     provenance_on: bool,
+    // KAN-215: `expiration_time_us` is a packet's capture time (true) or
+    // the agent's own clock on an idle tick (false).
+    capture_clock: bool,
 ) {
     for unanswered in expired {
         if !finding_event_limiter.allow(now_ms) {
@@ -1821,7 +1825,7 @@ fn emit_unanswered_findings(
                     flow_id: Some(unanswered.flow_id),
                     field_provenance: None,
                 }
-                .with_provenance(provenance_on),
+                .with_provenance_at_expiry(provenance_on, capture_clock),
             ),
         }));
     }
@@ -3660,6 +3664,7 @@ async fn main() -> std::io::Result<()> {
                             &finding_seq_counter,
                             &tx,
                             provenance_on,
+                            true,
                         );
 
                         // Aggregate throughput counters (issue #64) — driven
@@ -3880,6 +3885,7 @@ async fn main() -> std::io::Result<()> {
                                 &finding_seq_counter,
                                 &tx,
                                 provenance_on,
+                                false,
                             );
                         }
                         continue;
@@ -5341,6 +5347,7 @@ mod tests {
             &seq,
             &tx,
             false,
+            true,
         );
 
         let event: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
