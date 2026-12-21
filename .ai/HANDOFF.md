@@ -1,3 +1,15 @@
+# KAN-215 phase 4 merged; provenance shipped, off by default — 2026-12-21
+
+**Shipped:** #430 (`c83c7e5`): `fieldProvenance` on `scan_job`, `scan_result`, `scan_change` and `security_finding` (and in the list and detail replies), behind `PROVENANCE=1`. The scan and findings stores stay bare. With all four phases merged (#427–#430), `docs/feature-flags.md` now says "shipped, off by default"; turning it on by default is James's call.
+
+**Checks:** CI 10/10 on `13b91cb`, main CI green on `c83c7e5`; SonarCloud gate passed (0% new duplication), CodeQL 0 alerts. Opus whole-branch review (1 Important: finding `summary` label, fixed), `/security-review` (no findings), `/code-review` (1 Important: `get_scan_job` reply can exceed the relay's 16 MiB line cap; flag-independent and unreachable today, so deferred to KAN-406, comment 10318), Codex clean.
+
+**Left open:** KAN-445 (deferred minors from phases 1–4). James to decide: io_buckets `capture_drops` on every line of a batch (phase 2).
+
+**Now:** the dashboard-first backlog reorder (KAN-418 → KAN-422/KAN-424 → KAN-327 → KAN-328 → KAN-421 → KAN-423, KAN-354 folded in), shown to James before it is written.
+
+---
+
 # KAN-215 phase 3 merged; phase 4 started — 2026-12-21
 
 **Shipped:** #429 (`a925e9d`): `fieldProvenance` on `packet` (and every field row), `finding`, `capture_stats`, `delivery_status` (agent, and the relay's per-tab one) and `capture_config`, behind `PROVENANCE=1` (off by default; flag-off output byte-identical). Packet cost: labels add 56–66% to a packet line (`.ai/TEST_STATUS.md`).
