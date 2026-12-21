@@ -1,3 +1,15 @@
+# KAN-418 dashboard configuration model — 2026-12-21
+
+Branch `KAN-418-dashboard-config-model`, macOS, local:
+
+- New tests: schema 11, migrations 9, store 15, routes 13 (plus the repo-wide unauthenticated-caller coverage, which now walks the two new routes), draft 5, hook 6.
+- Web: `npx vitest run` 2,836 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass (main checkout's `node_modules`).
+- Playwright: default suite 10 passed, 1 skipped; `playwright.relay-auth.config.ts` 5 passed (required: new API routes).
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing. No Rust change.
+- Not run yet: final review, `/security-review`, `/code-review`.
+
+---
+
 # KAN-215 provenance phase 4 — 2026-12-21
 
 Branch `KAN-215-provenance-phase4`, macOS, local:
