@@ -1,0 +1,43 @@
+{
+  "after": "open",
+  "at": 1765700001000,
+  "before": "closed",
+  "fieldProvenance": {
+    "after": {
+      "confidence": "high",
+      "label": "measured",
+      "source": "scan"
+    },
+    "at": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+    },
+    "before": {
+      "confidence": "high",
+      "label": "measured",
+      "source": "scan"
+    },
+    "host": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+    },
+    "kind": {
+      "confidence": "medium",
+      "label": "inferred",
+      "method": "scan_diff/1",
+      "source": "scan"
+    },
+    "port": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+    }
+  },
+  "host": "192.0.2.7",
+  "jobId": "sj-1765700000000-0",
+  "kind": "port_opened",
+  "port": 22,
+  "type": "scan_change"
+}

@@ -1,0 +1,78 @@
+{
+  "at": 1765700001000,
+  "fieldProvenance": {
+    "at": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+    },
+    "host": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+    }
+  },
+  "host": "192.0.2.7",
+  "jobId": "sj-1765700000000-0",
+  "ports": [
+    {
+      "evidence": "connected",
+      "fieldProvenance": {
+        "evidence": {
+          "confidence": "high",
+          "label": "measured",
+          "source": "scan"
+        },
+        "port": {
+          "confidence": "high",
+          "label": "observed",
+          "source": "agent"
+        },
+        "state": {
+          "confidence": "medium",
+          "label": "inferred",
+          "method": "port_state/1",
+          "source": "scan"
+        },
+        "transport": {
+          "confidence": "high",
+          "label": "observed",
+          "source": "agent"
+        }
+      },
+      "port": 22,
+      "state": "open",
+      "transport": "tcp"
+    },
+    {
+      "evidence": "no_reply",
+      "fieldProvenance": {
+        "evidence": {
+          "confidence": "high",
+          "label": "measured",
+          "source": "scan"
+        },
+        "port": {
+          "confidence": "high",
+          "label": "observed",
+          "source": "agent"
+        },
+        "state": {
+          "confidence": "medium",
+          "label": "inferred",
+          "method": "port_state/1",
+          "source": "scan"
+        },
+        "transport": {
+          "confidence": "high",
+          "label": "observed",
+          "source": "agent"
+        }
+      },
+      "port": 53,
+      "state": "unknown",
+      "transport": "udp"
+    }
+  ],
+  "type": "scan_result"
+}

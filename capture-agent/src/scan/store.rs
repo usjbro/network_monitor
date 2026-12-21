@@ -27,8 +27,11 @@ pub const MAX_STORE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// One store line, tagged `kind`. `at` (epoch ms) is what pruning dates it
 /// by. KAN-410's baselines will be another `kind` in the same file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+// KAN-215: the job's (always empty) provenance slot widens it; a record
+// lives for one line read or written.
+#[allow(clippy::large_enum_variant)]
 pub enum StoreRecord {
     Job { at: u64, job: ScanJobJson },
     Result { at: u64, result: ScanResultJson },
@@ -209,6 +212,7 @@ mod tests {
             failure: None,
             queued_at_ms,
             ended_at_ms: Some(queued_at_ms + 1),
+            field_provenance: None,
         }
     }
 
@@ -221,14 +225,33 @@ mod tests {
                 transport: ScanTransport::Tcp,
                 state: ScanPortState::Open,
                 evidence: "connected".into(),
+                field_provenance: None,
             }],
             at,
+            field_provenance: None,
         }
     }
 
     fn write(store: &ScanStore, j: &ScanJobJson) {
         let reserve = store.reserve_job(j, NOW).unwrap();
         store.write_job_end(j, NOW, reserve).unwrap();
+    }
+
+    // KAN-215: a line that somehow carries a map is read without it.
+    #[test]
+    fn a_store_line_with_a_map_reads_without_it() {
+        let dir = Dir::new("prov-map");
+        let store = ScanStore::open(&dir.scan_dir(), 3, NOW).unwrap();
+        write(&store, &job("sj-1-0", NOW));
+        let path = dir.scan_dir().join(STORE_FILE);
+        let text = fs::read_to_string(&path).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        v["job"]["fieldProvenance"] = serde_json::json!({"state": "observed"});
+        fs::write(&path, format!("{v}\n")).unwrap();
+        let store = ScanStore::open(&dir.scan_dir(), 3, NOW).unwrap();
+        let jobs = store.load_jobs(10);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].field_provenance, None);
     }
 
     #[test]

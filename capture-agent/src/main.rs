@@ -3022,13 +3022,10 @@ async fn main() -> std::io::Result<()> {
                 eprintln!("capture-agent: scan store unavailable, no scan will start: {e}");
             }
             Some(capture_agent::scan::ScanContext {
-                scanner: Arc::new(dispatch::Scanner::new(
-                    policy,
-                    audit,
-                    store,
-                    wall_clock_ms(),
-                    tx.clone(),
-                )),
+                scanner: Arc::new(
+                    dispatch::Scanner::new(policy, audit, store, wall_clock_ms(), tx.clone())
+                        .with_provenance(provenance_on),
+                ),
                 resolver: Arc::new(capture_agent::scan_policy::authorize::SystemResolver),
             })
         } else {
