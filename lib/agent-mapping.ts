@@ -1322,7 +1322,7 @@ export function mapScanJobEvent(json: unknown): ScanJob {
   job = scanOptionalString(job, w, 'clientRef');
   if (w.failure === undefined) {
     if (state === 'failed') scanFail('"failure" missing on a failed job');
-    return job;
+    return { ...job, ...withFieldProvenance(w) };
   }
   if (state !== 'failed') scanFail('"failure" on a job that is not failed');
   const f = scanObject(w.failure, '"failure"');
@@ -1331,7 +1331,9 @@ export function mapScanJobEvent(json: unknown): ScanJob {
     failure: {
       reason: scanOneOf(f.reason, '"failure.reason"', SCAN_FAILURE_REASONS),
       detail: scanText(f, 'detail'),
+      ...withFieldProvenance(f),
     },
+    ...withFieldProvenance(w),
   };
 }
 
@@ -1353,6 +1355,7 @@ function scanPort(value: unknown): ScanPort {
     transport: scanOneOf(p.transport, '"transport"', ['tcp', 'udp'] as const),
     state: scanOneOf(p.state, '"ports[].state"', SCAN_PORT_STATES),
     evidence: scanText(p, 'evidence'),
+    ...withFieldProvenance(p),
   };
 }
 
@@ -1364,6 +1367,7 @@ export function mapScanResultEvent(json: unknown): ScanResult {
     host: scanString(w, 'host'),
     ports: w.ports.map(scanPort),
     at: scanCount(w, 'at'),
+    ...withFieldProvenance(w),
   };
 }
 
@@ -1394,6 +1398,7 @@ export function mapScanChangeEvent(json: unknown): ScanChange {
     ...scanOptionalString({}, w, 'before'),
     ...scanOptionalString({}, w, 'after'),
     at: scanCount(w, 'at'),
+    ...withFieldProvenance(w),
   };
 }
 
@@ -1500,6 +1505,7 @@ function securityFinding(value: unknown): SecurityFinding {
     changedBy = {
       via: securityOneOf(by.via, '"stateChangedBy.via"', ['session', 'relay-token', 'proxy'] as const),
       ...securityOptional(by, 'subject'),
+      ...withFieldProvenance(by),
     };
   }
   return {
@@ -1513,6 +1519,7 @@ function securityFinding(value: unknown): SecurityFinding {
     confidence: {
       level: securityOneOf(confidence.level, '"confidence.level"', SECURITY_CONFIDENCE_LEVELS),
       reason: securityString(confidence, 'reason'),
+      ...withFieldProvenance(confidence),
     },
     visibilityGaps: securityArray(f, 'visibilityGaps').map((g) =>
       securityOneOf(g, '"visibilityGaps[]"', SECURITY_VISIBILITY_GAPS),
@@ -1524,6 +1531,7 @@ function securityFinding(value: unknown): SecurityFinding {
     state: securityOneOf(f.state, '"state"', SECURITY_FINDING_STATES),
     ...(f.stateChangedAt !== undefined && { stateChangedAt: securityCount(f, 'stateChangedAt') }),
     ...(changedBy && { stateChangedBy: changedBy }),
+    ...withFieldProvenance(f),
   };
 }
 
