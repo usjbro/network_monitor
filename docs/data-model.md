@@ -138,7 +138,7 @@ Each object with evidence fields gains a `fieldProvenance` map, keyed by field n
 
 **Labels:** `observed` (seen in capture or the agent's own state), `measured` (an active test the agent ran), `calculated` (derived by a named method), `inferred` (a lookup or heuristic), `geolocated` (a location database), `estimated` (an approximation), `unknown`.
 
-**Entry:** `{label, confidence, source?, method?, atMs?, from?, reasons?, alternatives?}`. `source` names the producer (`capture`, `agent`, `trace_route`, `process_lookup`, `reverse_dns`, `rdap`, `whois`, `geoip:<host>`); a `calculated` entry has a `method` (`name/version`) and `from` (its inputs) instead.
+**Entry:** `{label, confidence, source?, method?, atMs?, from?, reasons?, alternatives?}`. `source` names the producer (`capture`, `agent`, `os`, `relay`, `trace_route`, `process_lookup`, `reverse_dns`, `rdap`, `whois`, `geoip:<host>`); a `calculated` entry has a `method` (`name/version`) and `from` (its inputs) instead.
 
 **Compact form:** a high-confidence entry from `capture` with nothing else is written as the bare label, `"rxBytesTotal":"observed"`. Readers expand a bare label to `{label, confidence:"high", source:"capture"}`. Every other entry is an object, so no source is lost.
 
@@ -150,7 +150,7 @@ Each object with evidence fields gains a `fieldProvenance` map, keyed by field n
 
 **A failed lookup** labels the absent field `{label:"unknown", confidence:"unknown", source, reasons:["lookup_failed"]}`. That is the only entry allowed for a field the object doesn't carry.
 
-**Structural fields** (no entry): `type`, `id`, `tick`, `part`, `parts`, `kind`, `kindVersion`, `clientRef`, `seq`, `hop`, `attempt`, `requested`, `params`, the session's record-level `provenance`, `connectionId`, `targetIp`, `hopNumber`, `sessionId`, and an enrichment or location record's own `source`/`fetchedAt`. Phase 2 adds paging and request echoes (`requestId`, `generation`, `firstIndex`, `nextIndex`, `more`, `droppedOlder`), series bookkeeping (`revision`, `epoch`, `bucketMs`) and the agent's own configured bounds (`cap`, `topN`).
+**Structural fields** (no entry): `type`, `id`, `tick`, `part`, `parts`, `kind`, `kindVersion`, `clientRef`, `seq`, `hop`, `attempt`, `requested`, `params`, the session's record-level `provenance`, `connectionId`, `targetIp`, `hopNumber`, `sessionId`, and an enrichment or location record's own `source`/`fetchedAt`. Phase 2 adds paging and request echoes (`requestId`, `generation`, `firstIndex`, `nextIndex`, `more`, `droppedOlder`), series bookkeeping (`revision`, `epoch`, `bucketMs`) and the agent's own configured bounds (`cap`, `topN`). Phase 3 adds the packet field registry's naming keys on each `fields[]` row (`path`, `label`, `group`, `region`) and a finding's `frameId`.
 
 **Phase 1 labels (shipped):**
 
@@ -181,6 +181,23 @@ Two phase 2 rulings:
 
 With the flag on, an `io_buckets` line still stays within 64 KiB and a `tcp_samples` reply within its ceiling: the agent counts the maps when it sizes a line.
 
+**Phase 3 labels (capture and coverage):**
+
+| Event | Labels |
+|---|---|
+| `packet` | `timestamp`, `protocol`, `src`, `dst`, `length`, `hexDump`, `headerHexDump` `observed`; `relativeTimeMs` `observed`/`agent`; `layer` `calculated` `osi_layer/1`; `summary` `calculated` `summary/1` from `protocol`, `src`, `dst`; an empty `fields` `observed`. Each `fields[]` row: `value` `observed`, except `dns.time_us`/`http.time_us` `calculated` `service_time/1`, `*.response_to` and `dns.response.duplicate` `inferred` `transaction_match/1`, `tls.ja3` `calculated` `ja3/1` and `tls.ja3_label` `inferred` `ja3_labels/1`; `offset`/`len` `observed`, or both `unknown` when `len` is 0 (no byte range in this frame) |
+| `finding` | `code` `observed` for `connection-reset` and `malformed-frame`, `inferred` `tcp_analysis/1` for `retransmission` and `inferred` `transaction_match/1` for `unanswered-request`; `severity` `calculated` `severity/1` and `summary` `calculated` `finding_summary/1`, both from `code`; `timestamp` `observed` (`observed`/`agent` for `unanswered-request`, the agent's clock at expiry) |
+| `capture_stats` | `received`, `dropped`, `ifDropped` `observed`/`os`, or `unknown` before the first poll and throughout a file replay (placeholder zeros); `unparseableFrames` `observed`; the agent's own counters and `replayWaiting` `observed`/`agent` |
+| `delivery_status` | from the agent: every field `observed`/`agent`. The relay labels each tab's own: the counts `calculated` `sum/1` (the tab's losses plus the agent's increase), `sinceMs` `observed`/`relay` |
+| `capture_config` | `filter`, `snaplen` `observed`/`agent`; a `null` filter means "no filter", so it is `observed` |
+
+Two phase 3 rulings:
+
+- **A redacted value stays `observed`.** `[REDACTED]` replaces what was seen, but the field still reports an observation; redaction isn't a label.
+- **`src`/`dst` stay `observed` when they end in `:0`.** That is the documented "no decoded port" form, and the address is observed.
+
+Labels add 56–66% to a `packet` line (largest measured: a 16-answer DNS response, 14,483 to 22,602 bytes; `.ai/TEST_STATUS.md`). No cap changed.
+
 ### Unknown, absent, zero
 
 - **Absent field:** not observed, or not applicable to this record.
@@ -207,12 +224,12 @@ The query store (KAN-327) follows this table. Live events are unchanged.
 
 | Wire events | Kind | Subject / key | Retention when stored | Notes | Field provenance |
 |---|---|---|---|---|---|
-| `packet` | observation | flow; device keys from its addresses | `recording` only (KAN-326 indexes recordings, not the live feed) | `pkt-` id | phase 2–4 |
-| `finding` (Expert Info) | observation | flow and/or frame | `summary` | an annotated observation, never a verdict | phase 2–4 |
+| `packet` | observation | flow; device keys from its addresses | `recording` only (KAN-326 indexes recordings, not the live feed) | `pkt-` id | yes |
+| `finding` (Expert Info) | observation | flow and/or frame | `summary` | an annotated observation, never a verdict | yes |
 | `endpoint_rollup`, `conversation_rollup` | observation | device key (IP, epoch); pair of keys | `summary` | per-minute deltas, KAN-326 rules | yes |
 | `protocol_hierarchy_update`, `service_time_update`, `io_buckets` | observation | interface | `summary` | snapshots, KAN-326 rules | yes |
 | `connections_snapshot`, `tcp_samples` | observation | flow | `live` | not indexed by KAN-326 | yes |
-| `capture_stats`, `delivery_status`, `capture_config` | observation (coverage) | interface | `summary` | what makes gaps honest | phase 2–4 |
+| `capture_stats`, `delivery_status`, `capture_config` | observation (coverage) | interface | `summary` | what makes gaps honest | yes |
 | `measurement_session`, `measurement_state`, `measurement_summary` | measurement | target as `external` or device key | `live` (KAN-226) | summaries are derived | yes |
 | `measurement_sample`, `traceroute_hop` | sample | target | `live` | raw | yes |
 | `scan_job` | measurement | scope | `short` | `sj-` id | phase 2–4 |
