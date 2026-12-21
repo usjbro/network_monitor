@@ -76,6 +76,31 @@ describe('useDashboardDraft', () => {
     expect(result.current.state).toEqual({ saved, draft: saved, dirty: false });
   });
 
+  it('an edit made while a save is in flight is kept, and the draft stays dirty', async () => {
+    let resolvePut: (r: Response) => void = () => {};
+    const putPending = new Promise<Response>((r) => {
+      resolvePut = r;
+    });
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === 'PUT' ? putPending : json(200, { status: 'ok', dashboard: validDashboard(), migratedFrom: null }),
+    );
+    const { result } = await loaded(fetcher as unknown as ReturnType<typeof fetcherFor>);
+    act(() => result.current.edit((d) => ({ ...d, name: 'Office' })));
+    let saving: Promise<unknown> = Promise.resolve();
+    act(() => {
+      saving = result.current.save();
+    });
+    act(() => result.current.edit((d) => ({ ...d, folder: 'Work' })));
+    await act(async () => {
+      resolvePut(json(200, { dashboard: { ...validDashboard(), name: 'Office', revision: 1 } }));
+      await saving;
+    });
+    expect(result.current.state?.saved).toMatchObject({ name: 'Office', revision: 1, folder: null });
+    expect(result.current.state?.draft).toMatchObject({ name: 'Office', revision: 1, folder: 'Work' });
+    expect(result.current.state?.dirty).toBe(true);
+    expect(leave()).toBe(true);
+  });
+
   it('on 409 revision, save keeps the draft and the saved version unchanged', async () => {
     const fetcher = fetcherFor(
       json(200, { status: 'ok', dashboard: validDashboard(), migratedFrom: null }),

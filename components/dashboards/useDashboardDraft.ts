@@ -101,7 +101,7 @@ export function useDashboardDraft(id: string, opts: { fetcher?: Fetcher } = {}):
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { ok: false, reason: body?.error ?? `HTTP ${res.status}` };
-    update((prev) => acceptSaved(prev, body.dashboard));
+    update((prev) => acceptSaved(prev, body.dashboard, s.draft));
     return { ok: true };
   }, [id, fetcher, update]);
 

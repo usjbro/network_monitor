@@ -32,6 +32,20 @@ export function discardDraft(state: DraftState): DraftState {
   return openDraft(state.saved);
 }
 
-export function acceptSaved(_state: DraftState, saved: Dashboard): DraftState {
-  return openDraft(saved);
+/**
+ * The store accepted `sent`. If the draft moved on while the save was in
+ * flight, keep those later edits (on top of the server's revision and
+ * timestamps) instead of replacing them with what was saved.
+ */
+export function acceptSaved(state: DraftState, saved: Dashboard, sent: Dashboard): DraftState {
+  if (canonical(state.draft) === canonical(sent)) return openDraft(saved);
+  const draft: Dashboard = {
+    ...structuredClone(state.draft),
+    schemaVersion: saved.schemaVersion,
+    revision: saved.revision,
+    createdAt: saved.createdAt,
+    updatedAt: saved.updatedAt,
+  };
+  const next = structuredClone(saved);
+  return { saved: next, draft, dirty: canonical(draft) !== canonical(next) };
 }

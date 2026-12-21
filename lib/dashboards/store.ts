@@ -56,6 +56,13 @@ const TEMP_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.
 
 type Loaded = { result: StoreGet; raw: string | null };
 
+// One file the relay can't read (EACCES, say) is reported corrupt on its own;
+// it never takes the list, or any other dashboard, down with it.
+function unreadable(err: unknown): Loaded {
+  const code = (err as NodeJS.ErrnoException).code ?? 'error';
+  return { result: { status: 'corrupt', detail: `unreadable: ${code}` }, raw: null };
+}
+
 export class DashboardStore {
   private readonly now: () => number;
   private readonly registry: Readonly<Record<number, Migration>>;
@@ -218,13 +225,18 @@ export class DashboardStore {
       st = await fs.lstat(path);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { result: { status: 'not_found' }, raw: null };
-      throw err;
+      return unreadable(err);
     }
     if (!st.isFile()) return { result: { status: 'corrupt', detail: 'not a regular file' }, raw: null };
     if (st.size > LIMITS.maxFileBytes) {
       return { result: { status: 'corrupt', detail: `larger than ${LIMITS.maxFileBytes} bytes` }, raw: null };
     }
-    const raw = await fs.readFile(path, 'utf8');
+    let raw: string;
+    try {
+      raw = await fs.readFile(path, 'utf8');
+    } catch (err) {
+      return unreadable(err);
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);

@@ -119,6 +119,26 @@ describe('DashboardStore', () => {
     expect((await s.list()).map((e) => e.id)).toEqual([d.id]); // the backup is not a dashboard
   });
 
+  it.skipIf(process.getuid?.() === 0)('an unreadable file is reported corrupt and the others still list', async () => {
+    const s = store();
+    const good = await created(s);
+    const bad = await created(s);
+    await fs.chmod(file(bad.id), 0o000);
+    try {
+      const list = await s.list();
+      expect(list).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: good.id, status: 'ok' }),
+          expect.objectContaining({ id: bad.id, status: 'corrupt', detail: expect.stringContaining('unreadable') }),
+        ]),
+      );
+      expect(await s.get(bad.id)).toMatchObject({ status: 'corrupt' });
+      expect(await s.save(bad.id, bad, 0)).toMatchObject({ ok: false, reason: 'corrupt' });
+    } finally {
+      await fs.chmod(file(bad.id), 0o600);
+    }
+  });
+
   it('a symlinked file is reported corrupt and never read', async () => {
     const s = store();
     const d = await created(s);
