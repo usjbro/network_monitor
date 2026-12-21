@@ -4292,6 +4292,153 @@ mod tests {
             json!({"offset": "observed", "len": "observed"})
         );
     }
+
+    /// KAN-215 phase 3: what labelling costs a `packet` (spec "Costs").
+    /// Run with `cargo test --locked packet_provenance_size_report --
+    /// --ignored --nocapture`; the table goes to James before merge.
+    #[test]
+    #[ignore]
+    fn packet_provenance_size_report() {
+        use crate::fields::{build_packet_fields, transaction_fields};
+        use crate::l7::{build_client_hello, dns_test_support::response, sniff_l7};
+        use crate::parse::{LinkType, ParsedPacket, TcpFlags, TransportProtocol};
+        use crate::transaction::{TxnEvent, TxnProtocol};
+
+        let hex = |b: &[u8]| {
+            b.iter()
+                .map(|x| format!("{x:02x}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let parsed = |protocol, sport, dport, flags: Option<TcpFlags>, payload: Vec<u8>| {
+            let transport = if protocol == TransportProtocol::Udp {
+                8
+            } else {
+                20
+            };
+            ParsedPacket {
+                src_mac: "00:01:02:03:04:05".into(),
+                dst_mac: "06:07:08:09:0a:0b".into(),
+                src_ip: "192.168.1.10".into(),
+                dst_ip: "93.184.216.34".into(),
+                protocol,
+                src_port: Some(sport),
+                dst_port: Some(dport),
+                tcp_flags: flags,
+                seq: flags.map(|_| 1000),
+                ttl: 64,
+                total_len: (14 + 20 + transport + payload.len()) as u16,
+                header_bytes: vec![0; 14 + 20 + transport as usize],
+                payload,
+                ip_header_len: 20,
+                transport_header_len: transport as u32,
+                ip_version: 4,
+                ip_checksum: Some(0xbeef),
+                vlan_tag: None,
+                ip_declared_payload_len: 0,
+                ip_fragment: None,
+            }
+        };
+        let answered = |protocol| TxnEvent::Answered {
+            protocol,
+            service_time_us: 800,
+            request_frame_id: Some("pkt-1765700000122-1".into()),
+        };
+        let tcp = |ack: bool| {
+            Some(TcpFlags {
+                syn: !ack,
+                ack,
+                window_size: 65535,
+                ..TcpFlags::default()
+            })
+        };
+        let answers: Vec<(u16, u32, Vec<u8>)> =
+            (0..16).map(|i| (1, 300, vec![93, 184, 216, i])).collect();
+        let http = b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 1234\r\n\r\n".to_vec();
+        let cases = [
+            (
+                "TCP SYN",
+                parsed(TransportProtocol::Tcp, 51000, 443, tcp(false), vec![]),
+                TxnEvent::None,
+                443,
+            ),
+            (
+                "DNS response, 16 answers",
+                parsed(
+                    TransportProtocol::Udp,
+                    53,
+                    51000,
+                    None,
+                    response(0x42, "example.com", 1, 0, &answers),
+                ),
+                answered(TxnProtocol::Dns),
+                53,
+            ),
+            (
+                "HTTP response",
+                parsed(TransportProtocol::Tcp, 80, 51000, tcp(true), http),
+                answered(TxnProtocol::Http),
+                80,
+            ),
+            (
+                "TLS ClientHello",
+                parsed(
+                    TransportProtocol::Tcp,
+                    51000,
+                    443,
+                    tcp(true),
+                    build_client_hello("www.example.com"),
+                ),
+                TxnEvent::None,
+                443,
+            ),
+        ];
+        let mut largest = 0;
+        println!("| packet | fields | off (bytes) | on (bytes) | on/off |");
+        println!("|---|---|---|---|---|");
+        for (name, p, txn, port) in cases {
+            let l7 = sniff_l7(&p.payload, Some(port));
+            let mut fields = build_packet_fields(&p, &l7, LinkType::Ethernet, false);
+            fields.extend(transaction_fields(&txn));
+            let packet = |on| {
+                let mut json = PacketJson {
+                    id: "pkt-1765700000123-2".into(),
+                    timestamp: "1765700000123".into(),
+                    relative_time_ms: 2243,
+                    layer: 7,
+                    protocol: format!("{:?}", p.protocol).to_uppercase(),
+                    src: format!("{}:{}", p.src_ip, p.src_port.unwrap()),
+                    dst: format!("{}:{}", p.dst_ip, p.dst_port.unwrap()),
+                    length: p.total_len as u32,
+                    summary: format!("{:?} {} -> {}", p.protocol, p.src_ip, p.dst_ip),
+                    hex_dump: hex(&p.payload[..p.payload.len().min(64)]),
+                    header_hex_dump: hex(&p.header_bytes),
+                    fields: fields.clone(),
+                    field_provenance: None,
+                };
+                if on {
+                    label_packet(&mut json);
+                }
+                encode_event(&AgentEvent::Packet {
+                    packet: Box::new(json),
+                })
+                .len()
+            };
+            let (off, on) = (packet(false), packet(true));
+            assert!(on < 16 * 1024 * 1024, "{name}: {on} bytes");
+            largest = largest.max(on);
+            println!(
+                "| {name} | {} | {off} | {on} | {:.2} |",
+                fields.len(),
+                on as f64 / off as f64
+            );
+        }
+        println!(
+            "largest flag-on packet {largest} B: {} KB/s at 100 packets/s; a full 1,024-event queue {} KiB",
+            largest * 100 / 1000,
+            largest * 1024 / 1024
+        );
+    }
 }
 
 /// First-line handshake, separate from normal controls. Never log this message.
