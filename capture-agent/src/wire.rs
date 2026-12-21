@@ -4328,7 +4328,7 @@ mod tests {
                 seq: flags.map(|_| 1000),
                 ttl: 64,
                 total_len: (14 + 20 + transport + payload.len()) as u16,
-                header_bytes: vec![0; 14 + 20 + transport as usize],
+                header_bytes: vec![0; 14 + 20 + transport],
                 payload,
                 ip_header_len: 20,
                 transport_header_len: transport as u32,
