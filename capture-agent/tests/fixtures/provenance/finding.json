@@ -1,0 +1,8 @@
+{"type":"finding","finding":{
+ "id":"finding-1765700000123-1","timestamp":"1765700000123","severity":"warning","code":"retransmission",
+ "summary":"retransmitted segment","frameId":"pkt-1765700000123-2",
+ "fieldProvenance":{
+  "code":{"label":"inferred","confidence":"medium","source":"capture","method":"tcp_analysis/1"},
+  "severity":{"label":"calculated","confidence":"medium","method":"severity/1","from":["code"]},
+  "summary":{"label":"calculated","confidence":"medium","method":"finding_summary/1","from":["code"]},
+  "timestamp":"observed"}}}

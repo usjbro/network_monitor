@@ -796,7 +796,7 @@ impl ServiceTimeSummaryJson {
 /// `frame_id`/`flow_id` are independently optional — a `malformed-frame`
 /// finding has neither (no `ParsedPacket`, and therefore no flow, was ever
 /// produced for a frame that failed to decode).
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FindingJson {
     pub id: String,
@@ -808,6 +808,54 @@ pub struct FindingJson {
     pub frame_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flow_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
+}
+
+/// A finding's own id and its references carry no entry.
+pub const FINDING_STRUCTURAL: &[&str] = &["type", "id", "frameId", "flowId"];
+
+/// `capture_stats`, `delivery_status` and `capture_config` hold only data
+/// fields under their envelope.
+pub const COVERAGE_STRUCTURAL: &[&str] = &["type"];
+
+impl FindingJson {
+    /// KAN-215: labels the finding when `on`.
+    pub fn with_provenance(mut self, on: bool) -> Self {
+        if on {
+            self.field_provenance = Some(finding_provenance(&self));
+        }
+        self
+    }
+}
+
+/// A code from a heuristic (`retransmission`, `unanswered-request`) is
+/// `inferred`; severity and summary follow from the code.
+fn finding_provenance(f: &FindingJson) -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let (code, timestamp) = match f.code {
+        FindingCode::ConnectionReset | FindingCode::MalformedFrame => (
+            E::new(Label::Observed, "capture"),
+            E::new(Label::Observed, "capture"),
+        ),
+        FindingCode::Retransmission => (
+            E::new(Label::Inferred, "capture").method("tcp_analysis/1"),
+            E::new(Label::Observed, "capture"),
+        ),
+        FindingCode::UnansweredRequest => (
+            E::new(Label::Inferred, "capture").method("transaction_match/1"),
+            agent_observed(),
+        ),
+    };
+    let mut m = FieldProvenance::new();
+    m.insert("severity", E::calculated("severity/1", &[("code", &code)]));
+    m.insert(
+        "summary",
+        E::calculated("finding_summary/1", &[("code", &code)]),
+    );
+    m.insert("code", code);
+    m.insert("timestamp", timestamp);
+    m
 }
 
 #[derive(Serialize)]
@@ -956,6 +1004,9 @@ pub enum AgentEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         security_findings_dropped: Option<u64>,
         since_ms: u64,
+        /// KAN-215: only with `PROVENANCE=1`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        field_provenance: Option<FieldProvenance>,
     },
     /// KAN-226: sent to every client on each session transition.
     #[serde(rename_all = "camelCase")]
@@ -1468,6 +1519,69 @@ pub struct CaptureConfigJson {
     /// (the agent's startup default) is effectively "full frame" for any
     /// real interface's MTU.
     pub snaplen: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
+}
+
+impl CaptureConfigJson {
+    /// KAN-215: the agent's own settings, `observed`/`agent`. A `null`
+    /// filter means "no filter", a real value.
+    pub fn with_provenance(mut self, on: bool) -> Self {
+        if on {
+            self.field_provenance = Some(
+                ["filter", "snaplen"]
+                    .into_iter()
+                    .map(|f| (f, agent_observed()))
+                    .collect(),
+            );
+        }
+        self
+    }
+}
+
+/// KAN-215: this connection's own delivery losses, counted by the agent.
+pub fn delivery_status_provenance(security_findings_dropped: bool) -> FieldProvenance {
+    let mut m: FieldProvenance = ["stateTicksSkipped", "streamEventsDropped", "sinceMs"]
+        .into_iter()
+        .map(|f| (f, agent_observed()))
+        .collect();
+    if security_findings_dropped {
+        m.insert("securityFindingsDropped", agent_observed());
+    }
+    m
+}
+
+/// KAN-215: labels `capture_stats`. `os_counters_known` is false before the
+/// first `pcap::Stat` poll and throughout a file replay, when `received`,
+/// `dropped` and `ifDropped` are placeholder zeros.
+pub fn label_capture_stats(s: &mut CaptureStatsJson, os_counters_known: bool) {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let mut m = FieldProvenance::new();
+    for f in ["received", "dropped", "ifDropped"] {
+        let e = if os_counters_known {
+            E::new(Label::Observed, "os")
+        } else {
+            E::unknown()
+        };
+        m.insert(f, e);
+    }
+    m.insert("unparseableFrames", E::new(Label::Observed, "capture"));
+    for f in [
+        "relayLaggedEvents",
+        "totalConnectionsObserved",
+        "capacityEvictions",
+        "idleEvictions",
+        "observedNameEvictions",
+        "tcpSampleRings",
+        "tcpSampleRingBytes",
+        "tcpSampleRingsRecycled",
+    ] {
+        m.insert(f, agent_observed());
+    }
+    if s.replay_waiting {
+        m.insert("replayWaiting", agent_observed());
+    }
+    s.field_provenance = Some(m);
 }
 
 /// Capture health, sent once per tick (~1s) alongside `layer_update`. Three
@@ -1536,6 +1650,8 @@ pub struct CaptureStatsJson {
     /// KAN-129 (spec D1): the TCP sample rings' cost.
     #[serde(flatten)]
     pub tcp_sample_cost: TcpSampleCostJson,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
 /// `tcpSampleRings` (live rings), `tcpSampleRingBytes` (their reserved
@@ -3111,6 +3227,7 @@ mod tests {
                 summary: "retransmitted segment".to_string(),
                 frame_id: Some("pkt-1000-1".to_string()),
                 flow_id: Some("Tcp-192.168.1.10:51000-93.184.216.34:443".to_string()),
+                field_provenance: None,
             }),
         };
         let line = encode_event(&event);
@@ -3156,6 +3273,7 @@ mod tests {
             summary: "58-byte frame did not decode as Ethernet framing".to_string(),
             frame_id: None,
             flow_id: None,
+            field_provenance: None,
         };
         let s = serde_json::to_string(&json).unwrap();
         assert!(!s.contains("frameId"));
@@ -3286,6 +3404,7 @@ mod tests {
             config: CaptureConfigJson {
                 filter: Some("tcp port 443".to_string()),
                 snaplen: 96,
+                field_provenance: None,
             },
         };
         let line = encode_event(&with_filter);
@@ -3297,6 +3416,7 @@ mod tests {
             config: CaptureConfigJson {
                 filter: None,
                 snaplen: 65535,
+                field_provenance: None,
             },
         };
         let line = encode_event(&without_filter);
@@ -3432,6 +3552,7 @@ mod tests {
                 stream_events_dropped: 1840,
                 security_findings_dropped: None,
                 since_ms: 1_790_400_000_000,
+                field_provenance: None,
             }),
             "{\"type\":\"delivery_status\",\"stateTicksSkipped\":3,\"streamEventsDropped\":1840,\"sinceMs\":1790400000000}\n"
         );
@@ -3849,6 +3970,7 @@ mod tests {
                     tcp_sample_ring_bytes: 405_000,
                     tcp_sample_rings_recycled: 11,
                 },
+                field_provenance: None,
             },
         };
         let line = encode_event(&event);
@@ -4438,6 +4560,172 @@ mod tests {
             largest * 100 / 1000,
             largest * 1024 / 1024
         );
+    }
+
+    fn finding_json(code: FindingCode) -> FindingJson {
+        FindingJson {
+            id: "finding-1765700000123-1".into(),
+            timestamp: "1765700000123".into(),
+            severity: Severity::Warning,
+            code,
+            summary: "retransmitted segment".into(),
+            frame_id: Some("pkt-1765700000123-2".into()),
+            flow_id: None,
+            field_provenance: None,
+        }
+    }
+
+    fn finding_event(on: bool, code: FindingCode) -> AgentEvent {
+        AgentEvent::Finding {
+            finding: Box::new(finding_json(code).with_provenance(on)),
+        }
+    }
+
+    fn replay_stats() -> CaptureStatsJson {
+        CaptureStatsJson {
+            received: 0,
+            dropped: 0,
+            if_dropped: 0,
+            relay_lagged_events: 0,
+            unparseable_frames: 1,
+            total_connections_observed: 812,
+            capacity_evictions: 0,
+            idle_evictions: 47,
+            observed_name_evictions: 0,
+            replay_waiting: true,
+            tcp_sample_cost: TcpSampleCostJson {
+                tcp_sample_rings: 12,
+                tcp_sample_ring_bytes: 1_648_608,
+                tcp_sample_rings_recycled: 0,
+            },
+            field_provenance: None,
+        }
+    }
+
+    fn capture_stats_event(on: bool, os_counters_known: bool) -> AgentEvent {
+        let mut stats = replay_stats();
+        if on {
+            label_capture_stats(&mut stats, os_counters_known);
+        }
+        AgentEvent::CaptureStats { stats }
+    }
+
+    fn delivery_status_event(on: bool, security: Option<u64>) -> AgentEvent {
+        AgentEvent::DeliveryStatus {
+            state_ticks_skipped: 3,
+            stream_events_dropped: 1840,
+            security_findings_dropped: security,
+            since_ms: 1_765_700_000_000,
+            field_provenance: on.then(|| delivery_status_provenance(security.is_some())),
+        }
+    }
+
+    fn capture_config_event(on: bool) -> AgentEvent {
+        AgentEvent::CaptureConfig {
+            config: CaptureConfigJson {
+                filter: None,
+                snaplen: 65535,
+                field_provenance: None,
+            }
+            .with_provenance(on),
+        }
+    }
+
+    #[test]
+    fn finding_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/finding.json"),
+            &finding_event(true, FindingCode::Retransmission),
+            &finding_event(false, FindingCode::Retransmission),
+            FINDING_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn capture_stats_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/capture_stats.json"),
+            &capture_stats_event(true, false),
+            &capture_stats_event(false, false),
+            COVERAGE_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn delivery_status_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/delivery_status.json"),
+            &delivery_status_event(true, Some(2)),
+            &delivery_status_event(false, Some(2)),
+            COVERAGE_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn capture_config_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/capture_config.json"),
+            &capture_config_event(true),
+            &capture_config_event(false),
+            COVERAGE_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn finding_codes_from_heuristics_are_inferred() {
+        for code in [FindingCode::Retransmission, FindingCode::UnansweredRequest] {
+            let v = encoded(&finding_event(true, code));
+            let m = &v["finding"]["fieldProvenance"];
+            assert_eq!(m["code"]["label"], "inferred", "{code:?}");
+            assert_eq!(m["code"]["confidence"], "medium", "{code:?}");
+        }
+        for code in [FindingCode::ConnectionReset, FindingCode::MalformedFrame] {
+            let v = encoded(&finding_event(true, code));
+            assert_eq!(
+                v["finding"]["fieldProvenance"]["code"], "observed",
+                "{code:?}"
+            );
+            assert_eq!(
+                v["finding"]["fieldProvenance"]["severity"]["confidence"],
+                "high"
+            );
+        }
+        let v = encoded(&finding_event(true, FindingCode::UnansweredRequest));
+        assert_eq!(
+            v["finding"]["fieldProvenance"]["timestamp"],
+            json!({"label": "observed", "confidence": "high", "source": "agent"})
+        );
+        assert_eq!(
+            v["finding"]["fieldProvenance"]["code"]["method"],
+            "transaction_match/1"
+        );
+    }
+
+    #[test]
+    fn capture_stats_unpolled_os_counters_are_unknown() {
+        let unknown = json!({"label": "unknown", "confidence": "unknown"});
+        let os = json!({"label": "observed", "confidence": "high", "source": "os"});
+        let unpolled = encoded(&capture_stats_event(true, false));
+        let polled = encoded(&capture_stats_event(true, true));
+        for f in ["received", "dropped", "ifDropped"] {
+            assert_eq!(unpolled["stats"]["fieldProvenance"][f], unknown, "{f}");
+            assert_eq!(polled["stats"]["fieldProvenance"][f], os, "{f}");
+        }
+        assert_eq!(
+            unpolled["stats"]["fieldProvenance"]["unparseableFrames"],
+            "observed"
+        );
+    }
+
+    #[test]
+    fn delivery_status_without_security_count_has_no_entry_for_it() {
+        let v = encoded(&delivery_status_event(true, None));
+        assert!(v.get("securityFindingsDropped").is_none());
+        assert!(v["fieldProvenance"]
+            .get("securityFindingsDropped")
+            .is_none());
+        let gaps = crate::model::provenance::uncovered(&v, COVERAGE_STRUCTURAL);
+        assert!(gaps.is_empty(), "{gaps:?}");
     }
 }
 
@@ -5950,6 +6238,7 @@ mod security_wire_tests {
                 stream_events_dropped: 1840,
                 security_findings_dropped: Some(12),
                 since_ms: 1_790_400_000_000,
+                field_provenance: None,
             },
             fixture!("delivery_status.with_security.json"),
         );
