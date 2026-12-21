@@ -572,6 +572,77 @@ pub struct PacketJson {
     pub hex_dump: String,
     pub header_hex_dump: String,
     pub fields: Vec<crate::fields::Field>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
+}
+
+/// A packet's own identifier and the field registry's naming keys carry no
+/// entry (KAN-215 phase 3).
+pub const PACKET_STRUCTURAL: &[&str] = &["type", "id", "path", "label", "group", "region"];
+
+/// KAN-215: labels a packet and every row of its field registry.
+pub fn label_packet(p: &mut PacketJson) {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let observed = || E::new(Label::Observed, "capture");
+    let mut m = FieldProvenance::new();
+    for f in [
+        "timestamp",
+        "protocol",
+        "src",
+        "dst",
+        "length",
+        "hexDump",
+        "headerHexDump",
+    ] {
+        m.insert(f, observed());
+    }
+    m.insert("relativeTimeMs", agent_observed());
+    m.insert("layer", E::calculated("osi_layer/1", &[]));
+    let obs = observed();
+    m.insert(
+        "summary",
+        E::calculated(
+            "summary/1",
+            &[("protocol", &obs), ("src", &obs), ("dst", &obs)],
+        ),
+    );
+    if p.fields.is_empty() {
+        m.insert("fields", observed());
+    }
+    for f in &mut p.fields {
+        f.field_provenance = Some(field_row_provenance(f));
+    }
+    p.field_provenance = Some(m);
+}
+
+/// One field-registry row: its value by path, and its byte range, which is
+/// `unknown` when the row has none in this frame (`len == 0`: a derived
+/// field or a reassembled DNS message).
+fn field_row_provenance(f: &crate::fields::Field) -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let mut m = FieldProvenance::new();
+    if f.value.is_some() {
+        let value = match f.path.as_str() {
+            "dns.time_us" | "http.time_us" => E::calculated("service_time/1", &[]),
+            "dns.response_to" | "http.response_to" | "dns.response.duplicate" => {
+                E::new(Label::Inferred, "capture").method("transaction_match/1")
+            }
+            "tls.ja3" => E::calculated("ja3/1", &[]),
+            "tls.ja3_label" => E::new(Label::Inferred, "capture").method("ja3_labels/1"),
+            _ => E::new(Label::Observed, "capture"),
+        };
+        m.insert("value", value);
+    }
+    let range = || {
+        if f.len == 0 {
+            E::unknown()
+        } else {
+            E::new(Label::Observed, "capture")
+        }
+    };
+    m.insert("offset", range());
+    m.insert("len", range());
+    m
 }
 
 #[derive(Serialize)]
@@ -3746,6 +3817,7 @@ mod tests {
                     34,
                     2,
                 )],
+                field_provenance: None,
             }),
         };
 
@@ -4042,6 +4114,182 @@ mod tests {
                     {"protocol": "HTTP", "answered": 0, "unanswered": 0, "untracked": 0, "sampleCount": 0}
                 ]
             })
+        );
+    }
+
+    fn packet_row(
+        path: &str,
+        label: &str,
+        group: Option<&str>,
+        value: Option<crate::fields::FieldValue>,
+        region: crate::fields::ByteRegion,
+        offset: u32,
+        len: u32,
+    ) -> crate::fields::Field {
+        use crate::fields::{Field, FieldType, FieldValue};
+        let field_type = match &value {
+            None => FieldType::Group,
+            Some(FieldValue::Uint(_)) => FieldType::Uint,
+            Some(_) if path.ends_with(".src") => FieldType::Addr,
+            Some(_) => FieldType::Str,
+        };
+        let mut f = match value {
+            None => Field::group(path, label, group, region, offset, len),
+            Some(v) => Field::leaf(
+                path,
+                label,
+                group.unwrap(),
+                field_type,
+                v,
+                region,
+                offset,
+                len,
+            ),
+        };
+        f.field_type = field_type;
+        f
+    }
+
+    fn packet_event(on: bool, fields: Vec<crate::fields::Field>) -> AgentEvent {
+        let mut packet = PacketJson {
+            id: "pkt-1765700000123-2".into(),
+            timestamp: "1765700000123".into(),
+            relative_time_ms: 2243,
+            layer: 7,
+            protocol: "UDP".into(),
+            src: "192.168.1.1:53".into(),
+            dst: "192.168.1.10:51000".into(),
+            length: 90,
+            summary: "Udp 192.168.1.1 -> 192.168.1.10".into(),
+            hex_dump: "12 34 81 80".into(),
+            header_hex_dump: "06 07 08 09 0a 0b".into(),
+            fields,
+            field_provenance: None,
+        };
+        if on {
+            label_packet(&mut packet);
+        }
+        AgentEvent::Packet {
+            packet: Box::new(packet),
+        }
+    }
+
+    fn dns_response_rows() -> Vec<crate::fields::Field> {
+        use crate::fields::{ByteRegion::*, FieldValue::*};
+        vec![
+            packet_row("eth", "Ethernet II", None, None, Header, 0, 14),
+            packet_row(
+                "eth.src",
+                "Source MAC",
+                Some("eth"),
+                Some(Str("00:01:02:03:04:05".into())),
+                Header,
+                6,
+                6,
+            ),
+            packet_row(
+                "dns.qry.name",
+                "Query Name",
+                Some("dns"),
+                Some(Str("example.com".into())),
+                Payload,
+                12,
+                13,
+            ),
+            packet_row(
+                "dns.time_us",
+                "Service Time (us)",
+                Some("dns"),
+                Some(Uint(800)),
+                Payload,
+                0,
+                0,
+            ),
+            packet_row(
+                "dns.response_to",
+                "Response To",
+                Some("dns"),
+                Some(Str("pkt-1765700000122-1".into())),
+                Payload,
+                0,
+                0,
+            ),
+        ]
+    }
+
+    #[test]
+    fn packet_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/packet.json"),
+            &packet_event(true, dns_response_rows()),
+            &packet_event(false, dns_response_rows()),
+            PACKET_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn packet_zero_range_rows_are_unknown() {
+        let v = encoded(&packet_event(true, dns_response_rows()));
+        let unknown = json!({"label": "unknown", "confidence": "unknown"});
+        let time = &v["packet"]["fields"][3]["fieldProvenance"];
+        assert_eq!(time["offset"], unknown);
+        assert_eq!(time["len"], unknown);
+        assert_eq!(time["value"]["label"], "calculated");
+        assert_eq!(time["value"]["method"], "service_time/1");
+        let link = &v["packet"]["fields"][4]["fieldProvenance"]["value"];
+        assert_eq!(link["label"], "inferred");
+        assert_eq!(link["confidence"], "medium");
+        assert_eq!(link["method"], "transaction_match/1");
+    }
+
+    #[test]
+    fn packet_ja3_is_calculated_and_its_label_inferred() {
+        use crate::fields::{ByteRegion::Payload, FieldValue::Str};
+        let rows = vec![
+            packet_row(
+                "tls.ja3",
+                "JA3",
+                Some("tls"),
+                Some(Str("abc".into())),
+                Payload,
+                0,
+                40,
+            ),
+            packet_row(
+                "tls.ja3_label",
+                "JA3 Label",
+                Some("tls"),
+                Some(Str("curl".into())),
+                Payload,
+                0,
+                40,
+            ),
+        ];
+        let v = encoded(&packet_event(true, rows));
+        let ja3 = &v["packet"]["fields"][0]["fieldProvenance"]["value"];
+        assert_eq!(
+            *ja3,
+            json!({"label": "calculated", "confidence": "high", "method": "ja3/1"})
+        );
+        let label = &v["packet"]["fields"][1]["fieldProvenance"]["value"];
+        assert_eq!(label["label"], "inferred");
+        assert_eq!(label["method"], "ja3_labels/1");
+    }
+
+    #[test]
+    fn packet_with_no_fields_labels_the_empty_array() {
+        let v = encoded(&packet_event(true, Vec::new()));
+        assert_eq!(v["packet"]["fieldProvenance"]["fields"], "observed");
+        let gaps = crate::model::provenance::uncovered(&v, PACKET_STRUCTURAL);
+        assert!(gaps.is_empty(), "{gaps:?}");
+    }
+
+    #[test]
+    fn packet_group_row_has_no_value_entry() {
+        let v = encoded(&packet_event(true, dns_response_rows()));
+        assert_eq!(
+            v["packet"]["fields"][0]["fieldProvenance"],
+            json!({"offset": "observed", "len": "observed"})
         );
     }
 }

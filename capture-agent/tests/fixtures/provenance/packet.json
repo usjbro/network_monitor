@@ -1,0 +1,32 @@
+{"type":"packet","packet":{
+ "id":"pkt-1765700000123-2","timestamp":"1765700000123","relativeTimeMs":2243,"layer":7,"protocol":"UDP",
+ "src":"192.168.1.1:53","dst":"192.168.1.10:51000","length":90,"summary":"Udp 192.168.1.1 -> 192.168.1.10",
+ "hexDump":"12 34 81 80","headerHexDump":"06 07 08 09 0a 0b",
+ "fields":[
+  {"path":"eth","label":"Ethernet II","type":"group","region":"header","offset":0,"len":14,
+   "fieldProvenance":{"len":"observed","offset":"observed"}},
+  {"path":"eth.src","label":"Source MAC","group":"eth","type":"addr","value":"00:01:02:03:04:05","region":"header","offset":6,"len":6,
+   "fieldProvenance":{"len":"observed","offset":"observed","value":"observed"}},
+  {"path":"dns.qry.name","label":"Query Name","group":"dns","type":"str","value":"example.com","region":"payload","offset":12,"len":13,
+   "fieldProvenance":{"len":"observed","offset":"observed","value":"observed"}},
+  {"path":"dns.time_us","label":"Service Time (us)","group":"dns","type":"uint","value":800,"region":"payload","offset":0,"len":0,
+   "fieldProvenance":{
+    "len":{"label":"unknown","confidence":"unknown"},
+    "offset":{"label":"unknown","confidence":"unknown"},
+    "value":{"label":"calculated","confidence":"high","method":"service_time/1"}}},
+  {"path":"dns.response_to","label":"Response To","group":"dns","type":"str","value":"pkt-1765700000122-1","region":"payload","offset":0,"len":0,
+   "fieldProvenance":{
+    "len":{"label":"unknown","confidence":"unknown"},
+    "offset":{"label":"unknown","confidence":"unknown"},
+    "value":{"label":"inferred","confidence":"medium","source":"capture","method":"transaction_match/1"}}}],
+ "fieldProvenance":{
+  "dst":"observed",
+  "headerHexDump":"observed",
+  "hexDump":"observed",
+  "layer":{"label":"calculated","confidence":"high","method":"osi_layer/1"},
+  "length":"observed",
+  "protocol":"observed",
+  "relativeTimeMs":{"label":"observed","confidence":"high","source":"agent"},
+  "src":"observed",
+  "summary":{"label":"calculated","confidence":"high","method":"summary/1","from":["protocol","src","dst"]},
+  "timestamp":"observed"}}}

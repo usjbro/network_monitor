@@ -540,12 +540,13 @@ fn build_packet_json(
     link_type: parse::LinkType,
     l7_from_reassembly: bool,
     txn_event: &TxnEvent,
+    provenance: bool,
 ) -> wire::PacketJson {
     let mut packet_fields =
         fields::build_packet_fields(parsed, l7_info, link_type, l7_from_reassembly);
     packet_fields.extend(fields::transaction_fields(txn_event));
 
-    wire::PacketJson {
+    let mut packet = wire::PacketJson {
         id: metadata.id,
         timestamp: metadata.epoch_ms.to_string(),
         relative_time_ms: metadata.relative_time_ms,
@@ -574,7 +575,12 @@ fn build_packet_json(
             .collect::<Vec<_>>()
             .join(" "),
         fields: packet_fields,
+        field_provenance: None,
+    };
+    if provenance {
+        wire::label_packet(&mut packet);
     }
+    packet
 }
 
 /// Returns this packet's local-side port (the process-attribution key used
@@ -3787,6 +3793,7 @@ async fn main() -> std::io::Result<()> {
                             link_type,
                             sniff_outcome.status.is_some(),
                             &txn_event,
+                            provenance_on,
                         );
                         let _ = tx.send(wire::encode_event(&wire::AgentEvent::Packet {
                             packet: Box::new(packet_json),
@@ -5579,6 +5586,7 @@ mod tests {
             LinkType::Ethernet,
             completed.status.is_some(),
             &TxnEvent::None,
+            false,
         );
         assert_eq!(packet.layer, 3);
         assert_eq!(packet.protocol, "OTHER");

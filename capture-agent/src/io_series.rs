@@ -931,6 +931,7 @@ mod tests {
             region: ByteRegion::Header,
             offset: 0,
             len: 0,
+            field_provenance: None,
         }
     }
 
