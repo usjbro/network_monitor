@@ -71,10 +71,19 @@ pub enum ConfidenceLevel {
     High,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Confidence {
     pub level: ConfidenceLevel,
     pub reason: String,
+    /// KAN-215: set only on a sent copy (`FindingJson::labelled`), never
+    /// stored or read.
+    #[serde(
+        rename = "fieldProvenance",
+        default,
+        skip_deserializing,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub field_provenance: Option<crate::model::FieldProvenance>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -105,15 +114,24 @@ pub struct DetectorJson {
 }
 
 /// Who acknowledged or resolved a finding, as the relay authenticated them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChangedBy {
     pub via: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
+    /// KAN-215: set only on a sent copy (`FindingJson::labelled`), never
+    /// stored or read.
+    #[serde(
+        rename = "fieldProvenance",
+        default,
+        skip_deserializing,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub field_provenance: Option<crate::model::FieldProvenance>,
 }
 
 /// The `finding` object of a `security_finding` event.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FindingJson {
     pub id: String,
@@ -134,12 +152,73 @@ pub struct FindingJson {
     pub state_changed_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_changed_by: Option<ChangedBy>,
+    /// KAN-215: set only on a sent copy (`FindingJson::labelled`), never
+    /// stored or read.
+    #[serde(
+        rename = "fieldProvenance",
+        default,
+        skip_deserializing,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub field_provenance: Option<crate::model::FieldProvenance>,
+}
+
+/// KAN-215 phase 4: never labelled. `detector` names the producer;
+/// `subjects` are the finding's identity (with `code`, its de-duplication
+/// key) and `evidence` entries are references, like `frameId`.
+pub const FINDING_STRUCTURAL: &[&str] = &[
+    "type",
+    "id",
+    "schemaVersion",
+    "detector",
+    "subjects",
+    "evidence",
+];
+
+impl FindingJson {
+    /// KAN-215: a copy labelled for sending, `confidence` and
+    /// `stateChangedBy` included; the stored finding stays bare.
+    pub fn labelled(&self) -> FindingJson {
+        use crate::model::{FieldProvenance, Label, ProvenanceEntry as E};
+        let detector = || E::new(Label::Inferred, "detector");
+        let agent = || E::new(Label::Observed, "agent");
+        let mut f = self.clone();
+        let code = detector();
+        let mut m = FieldProvenance::new();
+        m.insert(
+            "summary",
+            E::calculated("finding_summary/1", &[("code", &code)]),
+        );
+        m.insert("code", code);
+        m.insert("grade", detector().method("grade_ladder/1"));
+        m.insert("visibilityGaps", detector());
+        for k in ["firstSeen", "lastSeen", "occurrences", "state"] {
+            m.insert(k, agent());
+        }
+        if f.state_changed_at.is_some() {
+            m.insert("stateChangedAt", agent());
+        }
+        let mut cm = FieldProvenance::new();
+        cm.insert("level", detector());
+        cm.insert("reason", detector());
+        f.confidence.field_provenance = Some(cm);
+        if let Some(by) = f.state_changed_by.as_mut() {
+            let mut bm = FieldProvenance::new();
+            bm.insert("via", E::new(Label::Observed, "relay"));
+            if by.subject.is_some() {
+                bm.insert("subject", E::new(Label::Observed, "relay"));
+            }
+            by.field_provenance = Some(bm);
+        }
+        f.field_provenance = Some(m);
+        f
+    }
 }
 
 /// What a detector hands in. `grade` is the grade it claims; `basis` is
 /// the rule or baseline a `suspicious_activity` departs from;
 /// `version_only` says the only observation is a version string.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FindingDraft {
     pub code: &'static str,
     pub grade: Grade,
@@ -300,6 +379,7 @@ mod tests {
             confidence: Confidence {
                 level: ConfidenceLevel::High,
                 reason: "seen".into(),
+                field_provenance: None,
             },
             visibility_gaps: vec![],
             summary: "observed".into(),
@@ -468,6 +548,7 @@ mod tests {
             confidence: Confidence {
                 level: ConfidenceLevel::High,
                 reason: "seen".into(),
+                field_provenance: None,
             },
             visibility_gaps: vec![VisibilityGap::CaptureDrops],
             summary: "TLS 1.0".into(),
@@ -477,6 +558,7 @@ mod tests {
             state: FindingState::Open,
             state_changed_at: None,
             state_changed_by: None,
+            field_provenance: None,
         };
         let v = serde_json::to_value(&f).unwrap();
         assert_eq!(v["schemaVersion"], 1);

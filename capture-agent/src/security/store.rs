@@ -26,7 +26,7 @@ pub const RETENTION_DAYS: u32 = 3;
 /// One store line. `at` is when the line was written: what retention goes
 /// by, and which line for an id is current (the greatest `at`; ties go to
 /// the later line), never the file order.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoreLine {
     pub at: u64,
     pub finding: FindingJson,
@@ -240,6 +240,7 @@ mod tests {
             confidence: Confidence {
                 level: ConfidenceLevel::Low,
                 reason: "r".into(),
+                field_provenance: None,
             },
             visibility_gaps: vec![],
             summary: "s".into(),
@@ -249,6 +250,7 @@ mod tests {
             state,
             state_changed_at: None,
             state_changed_by: None,
+            field_provenance: None,
         }
     }
 

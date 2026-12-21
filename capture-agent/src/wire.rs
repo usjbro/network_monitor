@@ -4912,6 +4912,68 @@ mod tests {
         assert!(gaps.is_empty(), "{gaps:?}");
     }
 
+    // KAN-215 phase 4: security findings.
+    fn open_security_finding() -> crate::security::model::FindingJson {
+        let v: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/security-wire/security_finding.open.json"
+        ))
+        .unwrap();
+        serde_json::from_value(v["finding"].clone()).unwrap()
+    }
+
+    fn acknowledged_security_finding(labelled: bool) -> AgentEvent {
+        use crate::security::model::{ChangedBy, FindingState};
+        let mut f = open_security_finding();
+        f.state = FindingState::Acknowledged;
+        f.state_changed_at = Some(1_765_700_040_000);
+        f.state_changed_by = Some(ChangedBy {
+            via: "session".into(),
+            subject: Some("ops".into()),
+            field_provenance: None,
+        });
+        AgentEvent::SecurityFinding {
+            finding: if labelled { f.labelled() } else { f },
+        }
+    }
+
+    #[test]
+    fn security_finding_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/security_finding.json"),
+            &acknowledged_security_finding(true),
+            &acknowledged_security_finding(false),
+            crate::security::model::FINDING_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn security_finding_summary_is_medium_from_an_inferred_code() {
+        let v = encoded(&acknowledged_security_finding(true));
+        assert_eq!(
+            v["finding"]["fieldProvenance"]["summary"],
+            json!({"label": "calculated", "confidence": "medium", "method": "finding_summary/1", "from": ["code"]})
+        );
+        assert_eq!(
+            v["finding"]["confidence"]["fieldProvenance"]["level"],
+            json!({"label": "inferred", "confidence": "medium", "source": "detector"})
+        );
+    }
+
+    #[test]
+    fn an_open_finding_has_no_state_changed_entries() {
+        let v = encoded(&AgentEvent::SecurityFinding {
+            finding: open_security_finding().labelled(),
+        });
+        let m = &v["finding"]["fieldProvenance"];
+        assert!(m.get("stateChangedAt").is_none(), "{m}");
+        assert!(m.get("stateChangedBy").is_none(), "{m}");
+        assert!(crate::model::provenance::uncovered(
+            &v,
+            crate::security::model::FINDING_STRUCTURAL
+        )
+        .is_empty());
+    }
+
     // KAN-215 phase 4: scan events.
     fn scan_job(labelled: bool) -> AgentEvent {
         let job = ScanJobJson {

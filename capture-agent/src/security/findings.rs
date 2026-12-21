@@ -30,7 +30,7 @@ pub enum DropReason {
     MemoryFull,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Recorded {
     New(FindingJson),
     /// A repeat. The flag says whether anything that matters changed
@@ -41,7 +41,7 @@ pub enum Recorded {
     Dropped(DropReason),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum StateChange {
     Changed(FindingJson),
     /// Already in that state, or past it: nothing changed.
@@ -276,6 +276,7 @@ impl FindingSet {
             state: FindingState::Open,
             state_changed_at: None,
             state_changed_by: None,
+            field_provenance: None,
         };
         self.findings.push(finding.clone());
         Ok(Recorded::New(finding))
@@ -459,6 +460,7 @@ mod tests {
             confidence: Confidence {
                 level: ConfidenceLevel::High,
                 reason: "seen".into(),
+                field_provenance: None,
             },
             visibility_gaps: vec![],
             summary: "observed".into(),
@@ -471,6 +473,7 @@ mod tests {
         ChangedBy {
             via: "session".into(),
             subject: None,
+            field_provenance: None,
         }
     }
 
