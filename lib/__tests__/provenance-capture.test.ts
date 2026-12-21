@@ -1,8 +1,6 @@
 // KAN-215 phase 3: fieldProvenance on capture and coverage events. The
 // fixtures are shared with the Rust side (capture-agent/src/wire.rs
 // `*_fixture` tests).
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   mapCaptureConfigEvent,
@@ -11,33 +9,15 @@ import {
   mapFindingEvent,
   mapPacketEvent,
 } from '../agent-mapping';
-import { readFieldProvenance, uncovered } from '../model';
+import { uncovered } from '../model';
 import { TabDelivery } from '../tab-delivery';
-
-const MAP_KEY = 'fieldProvenance';
-const DIR = path.join(__dirname, '../../capture-agent/tests/fixtures/provenance');
-const load = (name: string): any => JSON.parse(readFileSync(path.join(DIR, `${name}.json`), 'utf8'));
+import { fp, load, MAP_KEY, noMaps, stripped } from './helpers/provenance-fixtures';
 
 // The Rust structural lists (wire.rs PACKET_STRUCTURAL, FINDING_STRUCTURAL,
 // COVERAGE_STRUCTURAL).
 const PACKET = ['type', 'id', 'path', 'label', 'group', 'region'];
 const FINDING = ['type', 'id', 'frameId', 'flowId'];
 const COVERAGE = ['type'];
-
-function stripped(v: unknown): unknown {
-  if (Array.isArray(v)) return v.map(stripped);
-  if (v && typeof v === 'object') {
-    return Object.fromEntries(
-      Object.entries(v as Record<string, unknown>)
-        .filter(([k]) => k !== MAP_KEY)
-        .map(([k, x]) => [k, stripped(x)]),
-    );
-  }
-  return v;
-}
-
-const fp = (raw: { fieldProvenance?: unknown }) => readFieldProvenance(raw.fieldProvenance);
-const noMaps = (v: unknown) => !JSON.stringify(v).includes(`"${MAP_KEY}"`);
 
 describe('phase 3 fixtures are fully labelled', () => {
   it.each([
