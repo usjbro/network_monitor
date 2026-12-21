@@ -53,7 +53,7 @@ export function useDashboardDraft(id: string, opts: { fetcher?: Fetcher } = {}):
       stateRef.current = next.state;
       setLoaded({ id, ...next });
     };
-    (async () => {
+    void (async () => {
       try {
         const res = await fetcher(`/api/dashboards/${id}`);
         const body = await res.json();

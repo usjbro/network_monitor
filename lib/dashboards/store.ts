@@ -215,7 +215,7 @@ export class DashboardStore {
       const m = FILE_RE.exec(name);
       if (m) ids.push(m[1]);
     }
-    return ids.sort();
+    return ids.sort((a, b) => a.localeCompare(b));
   }
 
   private async load(id: string): Promise<Loaded> {

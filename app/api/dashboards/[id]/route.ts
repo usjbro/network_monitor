@@ -45,7 +45,7 @@ export async function DELETE(request: NextRequest, ctx: Ctx) {
   const badId = refuseBadId(id);
   if (badId) return badId;
   const raw = request.nextUrl.searchParams.get('revision');
-  const revision = raw !== null && /^\d+$/.test(raw) ? Number(raw) : NaN;
+  const revision = raw !== null && /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
   if (!Number.isSafeInteger(revision)) {
     return NextResponse.json({ error: 'invalid', errors: ['revision: needs ?revision=<n>'] }, { status: 400 });
   }
