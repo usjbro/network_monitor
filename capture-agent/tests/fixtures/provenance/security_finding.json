@@ -72,11 +72,8 @@
       },
       "summary": {
         "confidence": "medium",
-        "from": [
-          "code"
-        ],
-        "label": "calculated",
-        "method": "finding_summary/1"
+        "label": "inferred",
+        "source": "detector"
       },
       "visibilityGaps": {
         "confidence": "medium",

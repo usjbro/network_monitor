@@ -205,7 +205,7 @@ Labels add 56–66% to a `packet` line (largest measured: a 16-answer DNS respon
 | `scan_job` | `method`, `scope`, `portSet`, `profile`, `ticket`, `state`, `queuedAtMs`, `endedAtMs` `observed`/`agent`; `effectiveCount` `calculated` `scan_scope/1` from `requested`, `scope`; `failure`'s `reason` and `detail` `observed`/`agent` |
 | `scan_result` | `host`, `at` `observed`/`agent` (an empty `ports` too). Each port: `port`, `transport` `observed`/`agent` (what was probed); `evidence` `measured`/`scan`; `state` `inferred`/`scan` `port_state/1` |
 | `scan_change` | `kind` `inferred`/`scan` `scan_diff/1`; `before`, `after` `measured`/`scan`; `host`, `port`, `at` `observed`/`agent` |
-| `security_finding` | `code`, `visibilityGaps` `inferred`/`detector`; `grade` `inferred`/`detector` `grade_ladder/1`; `summary` `calculated` `finding_summary/1` from `code`; `firstSeen`, `lastSeen`, `occurrences`, `state`, `stateChangedAt` `observed`/`agent`; `confidence`'s `level` and `reason` `inferred`/`detector`; `stateChangedBy`'s `via` and `subject` `observed`/`relay` |
+| `security_finding` | `code`, `visibilityGaps` `inferred`/`detector`; `grade` `inferred`/`detector` `grade_ladder/1`; `summary` (the detector's own text) `inferred`/`detector`; `firstSeen`, `lastSeen`, `occurrences`, `state`, `stateChangedAt` `observed`/`agent`; `confidence`'s `level` and `reason` `inferred`/`detector`; `stateChangedBy`'s `via` and `subject` `observed`/`relay` |
 
 **Stores never carry labels.** Scan jobs and results (`~/.network-monitor/scan/store.jsonl`) and security findings (`~/.network-monitor/security/findings.jsonl`) are stored bare, flag on or off; labels go on the copy that is sent. A stored line holding a map is read without it, so a reloaded record is labelled fresh.
 

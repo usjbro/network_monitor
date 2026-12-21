@@ -4944,11 +4944,13 @@ mod tests {
     }
 
     #[test]
-    fn security_finding_summary_is_medium_from_an_inferred_code() {
+    // Final review: the detector writes the summary (findings.rs copies
+    // `draft.summary`); the agent derives nothing from `code`.
+    fn security_finding_summary_is_the_detectors_text() {
         let v = encoded(&acknowledged_security_finding(true));
         assert_eq!(
             v["finding"]["fieldProvenance"]["summary"],
-            json!({"label": "calculated", "confidence": "medium", "method": "finding_summary/1", "from": ["code"]})
+            json!({"label": "inferred", "confidence": "medium", "source": "detector"})
         );
         assert_eq!(
             v["finding"]["confidence"]["fieldProvenance"]["level"],

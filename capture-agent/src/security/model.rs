@@ -183,13 +183,10 @@ impl FindingJson {
         let detector = || E::new(Label::Inferred, "detector");
         let agent = || E::new(Label::Observed, "agent");
         let mut f = self.clone();
-        let code = detector();
         let mut m = FieldProvenance::new();
-        m.insert(
-            "summary",
-            E::calculated("finding_summary/1", &[("code", &code)]),
-        );
-        m.insert("code", code);
+        // The detector writes the summary; the agent only copies it.
+        m.insert("summary", detector());
+        m.insert("code", detector());
         m.insert("grade", detector().method("grade_ladder/1"));
         m.insert("visibilityGaps", detector());
         for k in ["firstSeen", "lastSeen", "occurrences", "state"] {

@@ -1,11 +1,12 @@
 # KAN-215 provenance phase 4 — 2026-12-21
 
-Branch `KAN-215-provenance-phase4`, macOS, local, before the final review:
+Branch `KAN-215-provenance-phase4`, macOS, local:
 - Rust: `cargo fmt --check` (agent and fuzz), `cargo test --locked` (lib 1,168 passed, 2 ignored; every binary passes), `cargo clippy --all-targets --locked -- -D warnings`: pass. Existing `scan-wire` and `security-wire` fixtures unchanged and passing (flag off is byte-identical).
 - Store tests: with the flag on, scan and findings store lines carry no `fieldProvenance`; a stored line holding a map is read without it.
 - Web: `npx vitest run` 2,776 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass (run from the main checkout's `node_modules`, which the worktree lacks).
 - `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing.
-- Not run yet: the whole-branch review, `/security-review`, `/code-review`. Not run: Playwright (no UI change), `deploy/test-mtls-rejection.sh` (no deploy change).
+- Fresh whole-branch review (Opus): 0 Critical, 1 Important (a security finding's `summary` labelled `calculated` from `code`, but it is the detector's own text) fixed test-first; 4 Minor deferred. After the fix: `cargo test --locked` lib 1,168 passed, clippy clean.
+- Not run yet: `/security-review`, `/code-review`. Not run: Playwright (no UI change), `deploy/test-mtls-rejection.sh` (no deploy change).
 
 ---
 
