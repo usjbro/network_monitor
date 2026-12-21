@@ -150,7 +150,7 @@ Each object with evidence fields gains a `fieldProvenance` map, keyed by field n
 
 **A failed lookup** labels the absent field `{label:"unknown", confidence:"unknown", source, reasons:["lookup_failed"]}`. That is the only entry allowed for a field the object doesn't carry.
 
-**Structural fields** (no entry): `type`, `id`, `tick`, `part`, `parts`, `kind`, `kindVersion`, `clientRef`, `seq`, `hop`, `attempt`, `requested`, `params`, the session's record-level `provenance`, `connectionId`, `targetIp`, `hopNumber`, `sessionId`, and an enrichment or location record's own `source`/`fetchedAt`.
+**Structural fields** (no entry): `type`, `id`, `tick`, `part`, `parts`, `kind`, `kindVersion`, `clientRef`, `seq`, `hop`, `attempt`, `requested`, `params`, the session's record-level `provenance`, `connectionId`, `targetIp`, `hopNumber`, `sessionId`, and an enrichment or location record's own `source`/`fetchedAt`. Phase 2 adds paging and request echoes (`requestId`, `generation`, `firstIndex`, `nextIndex`, `more`, `droppedOlder`), series bookkeeping (`revision`, `epoch`, `bucketMs`) and the agent's own configured bounds (`cap`, `topN`).
 
 **Phase 1 labels (shipped):**
 
@@ -162,6 +162,24 @@ Each object with evidence fields gains a `fieldProvenance` map, keyed by field n
 | `traceroute_hop` | `hopIp`/`rttMs` `measured`/`trace_route`, only when present |
 | `connection_enrichment` (relay) | ownership fields `inferred`/`rdap` or `whois` with `atMs`, then the 14-day staleness rule; `remoteHostname` `inferred`/`reverse_dns`; `remoteAddr` `observed`; a reverse-DNS or registrant lookup that was tried and failed labels the absent field `lookup_failed`; a registrant from domain RDAP or WHOIS carries that lookup's own source and time |
 | `geo_hop_update` (relay) | location fields `geolocated`/`geoip:<host>` with `atMs`, then the 30-day rule; `hopIp` `measured`; a failed lookup labels `location` `lookup_failed` |
+
+**Phase 2 labels (rollups and series):**
+
+| Event | Labels |
+|---|---|
+| `endpoint_rollup`, `conversation_rollup` rows | addresses `observed`; byte and packet totals `calculated` `sum/1`, `flowCount` `calculated` `count/1`; speeds `calculated` `rate/1` from the totals; `historyComplete` `observed`/`agent`; `firstSeenMs`/`lastSeenMs` `observed`; `durationMs` `calculated` `duration/1`; `processName`/`pid` `inferred`/`process_lookup` (or `unknown`); `ja3Label` `inferred` `ja3_labels/1`; `observedName` `inferred` `dns_answer/1` (an address can have many names). With `historyComplete: false` the totals, `flowCount` and `firstSeenMs` add `partial_flow`, and the speeds and `durationMs` inherit it |
+| rollup `bounds` | `tracked`, `evictions`, `unkeyed`, `sinceMs`, `horizonMs` `observed`/`agent` (a `null` is `unknown`); `totals` and `evicted` counters `calculated` `sum/1` |
+| `protocol_hierarchy_update` nodes | `name` `observed`, except at the app layer (depth 4: root, Ethernet, IP, transport, app), which is `inferred` `app_protocol/1` + `heuristic`; `bytes`/`packets` `calculated` `sum/1`; a leaf's `children: []` `observed` |
+| `service_time_update` rows | `protocol` `observed`; counts `calculated` `count/1`; `minUs`/`maxUs` `calculated` `min/1`/`max/1`; `medianUs`/`p95Us` `calculated` `median/1`/`p95/1` from `sampleCount` (timing fields only when present; no `insufficient_samples`, as service time defines no minimum) |
+| `io_buckets` | `coveredFromMs`/`coveredToMs`, an empty `notObserved` or `series`, and each gap row `observed`/`agent`; `loss.kernelDropped`/`ifDropped` `observed`/`os`, `unparseable` `observed`, `evaluationSkipped` `observed`/`agent`; each series' `late` `observed`/`agent` and `buckets`/`lateBuckets` `calculated` `bucket/1` |
+| `tcp_samples` | `found`/`stale` `observed`/`agent` (all a reply without a page carries); `handshakeSeen`, `windowScale` and `seqBase` values, and the `tUs`/`win`/`len`/`flags` columns `observed`; a `null` `windowScale` `unknown`; `relativeTo` `calculated` `seq_base/1`; `seq`/`ack` `calculated` `relative_seq/1`; `rttUs` `calculated` `ack_rtt/1`; `mark` and `labels` `inferred` `tcp_analysis/1`. `head` carries its columns' map |
+
+Two phase 2 rulings:
+
+- **The hierarchy's app layer is `heuristic`.** The tree merges decoded protocols with ones guessed from the port, and a node can't say which, so every app-layer name gets the weaker label.
+- **`io_buckets` `capture_drops` covers the whole batch.** When a batch's `loss` reports `kernelDropped + ifDropped > 0`, every line of that batch flags its series' buckets `capture_drops`. The counters travel on the batch's first line only, but the drops may fall in any of its buckets, so later lines take the weaker label too. A piece carried to the next tick (more than 8 lines in one tick) keeps its batch's flag.
+
+With the flag on, an `io_buckets` line still stays within 64 KiB and a `tcp_samples` reply within its ceiling: the agent counts the maps when it sizes a line.
 
 ### Unknown, absent, zero
 
@@ -191,9 +209,9 @@ The query store (KAN-327) follows this table. Live events are unchanged.
 |---|---|---|---|---|---|
 | `packet` | observation | flow; device keys from its addresses | `recording` only (KAN-326 indexes recordings, not the live feed) | `pkt-` id | phase 2–4 |
 | `finding` (Expert Info) | observation | flow and/or frame | `summary` | an annotated observation, never a verdict | phase 2–4 |
-| `endpoint_rollup`, `conversation_rollup` | observation | device key (IP, epoch); pair of keys | `summary` | per-minute deltas, KAN-326 rules | phase 2–4 |
-| `protocol_hierarchy_update`, `service_time_update`, `io_buckets` | observation | interface | `summary` | snapshots, KAN-326 rules | phase 2–4 |
-| `connections_snapshot`, `tcp_samples` | observation | flow | `live` | not indexed by KAN-326 | yes (`connections_snapshot`); `tcp_samples` phase 2–4 |
+| `endpoint_rollup`, `conversation_rollup` | observation | device key (IP, epoch); pair of keys | `summary` | per-minute deltas, KAN-326 rules | yes |
+| `protocol_hierarchy_update`, `service_time_update`, `io_buckets` | observation | interface | `summary` | snapshots, KAN-326 rules | yes |
+| `connections_snapshot`, `tcp_samples` | observation | flow | `live` | not indexed by KAN-326 | yes |
 | `capture_stats`, `delivery_status`, `capture_config` | observation (coverage) | interface | `summary` | what makes gaps honest | phase 2–4 |
 | `measurement_session`, `measurement_state`, `measurement_summary` | measurement | target as `external` or device key | `live` (KAN-226) | summaries are derived | yes |
 | `measurement_sample`, `traceroute_hop` | sample | target | `live` | raw | yes |

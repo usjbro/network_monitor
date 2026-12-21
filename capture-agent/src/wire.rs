@@ -178,6 +178,9 @@ pub struct EndpointJson {
     /// still live. Separate from any reverse-lookup hostname.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed_name: Option<String>,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
 /// One (local, remote) pair's cumulative traffic rollup (JAM-14) — see
@@ -203,6 +206,9 @@ pub struct ConversationJson {
     pub pid: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ja3_label: Option<String>,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
 impl EndpointJson {
@@ -229,6 +235,7 @@ impl EndpointJson {
             pid,
             ja3_label: snapshot.ja3_label.map(|s| s.to_string()),
             observed_name: snapshot.observed_name,
+            field_provenance: None,
         }
     }
 }
@@ -257,6 +264,7 @@ impl ConversationJson {
             process_name,
             pid,
             ja3_label: snapshot.ja3_label.map(|s| s.to_string()),
+            field_provenance: None,
         }
     }
 }
@@ -269,6 +277,9 @@ pub struct TrafficJson {
     pub tx_bytes: u64,
     pub rx_packets: u64,
     pub tx_packets: u64,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
 impl From<Traffic> for TrafficJson {
@@ -278,6 +289,7 @@ impl From<Traffic> for TrafficJson {
             tx_bytes: t.tx_bytes,
             rx_packets: t.rx_packets,
             tx_packets: t.tx_packets,
+            field_provenance: None,
         }
     }
 }
@@ -297,6 +309,9 @@ pub struct BoundsJson {
     pub horizon_ms: Option<u64>,
     pub totals: TrafficJson,
     pub evicted: TrafficJson,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
 impl From<Bounds> for BoundsJson {
@@ -311,7 +326,172 @@ impl From<Bounds> for BoundsJson {
             horizon_ms: b.horizon_ms,
             totals: b.totals.into(),
             evicted: b.evicted.into(),
+            field_provenance: None,
         }
+    }
+}
+
+/// KAN-215: rollup fields that are the agent's own configured bounds or
+/// the event's name, so they carry no provenance entry.
+pub const ROLLUP_STRUCTURAL: &[&str] = &["type", "cap", "topN"];
+
+/// The fields `endpoint_rollup` and `conversation_rollup` rows share.
+struct RollupRow<'a> {
+    history_complete: bool,
+    process_name: &'a str,
+    pid: u32,
+    ja3_label: bool,
+}
+
+fn rollup_row_provenance(r: RollupRow<'_>) -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E, Reason};
+    // Evicted history means the totals may be missing earlier flows.
+    let partial = |e: E| {
+        if r.history_complete {
+            e
+        } else {
+            e.reason(Reason::PartialFlow)
+        }
+    };
+    let mut m = FieldProvenance::new();
+    for f in [
+        "rxBytesTotal",
+        "txBytesTotal",
+        "rxPacketsTotal",
+        "txPacketsTotal",
+    ] {
+        m.insert(f, partial(E::calculated("sum/1", &[])));
+    }
+    m.insert("flowCount", partial(E::calculated("count/1", &[])));
+    m.insert(
+        "rxSpeed",
+        E::calculated("rate/1", &[("rxBytesTotal", &m["rxBytesTotal"])]),
+    );
+    m.insert(
+        "txSpeed",
+        E::calculated("rate/1", &[("txBytesTotal", &m["txBytesTotal"])]),
+    );
+    m.insert("historyComplete", E::new(Label::Observed, "agent"));
+    m.insert("firstSeenMs", partial(E::new(Label::Observed, "capture")));
+    m.insert("lastSeenMs", E::new(Label::Observed, "capture"));
+    let process = if r.process_name == "unknown" || r.pid == 0 {
+        E::unknown()
+    } else {
+        E::new(Label::Inferred, "process_lookup")
+    };
+    m.insert("processName", process.clone());
+    m.insert("pid", process);
+    if r.ja3_label {
+        m.insert(
+            "ja3Label",
+            E::new(Label::Inferred, "capture").method("ja3_labels/1"),
+        );
+    }
+    m
+}
+
+/// The per-field provenance of one `endpoint_rollup` row.
+pub fn endpoint_provenance(e: &EndpointJson) -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let mut m = rollup_row_provenance(RollupRow {
+        history_complete: e.history_complete,
+        process_name: &e.process_name,
+        pid: e.pid,
+        ja3_label: e.ja3_label.is_some(),
+    });
+    m.insert("host", E::new(Label::Observed, "capture"));
+    if e.observed_name.is_some() {
+        // An address can have many names; this is one DNS answer's.
+        m.insert(
+            "observedName",
+            E::new(Label::Inferred, "capture").method("dns_answer/1"),
+        );
+    }
+    m
+}
+
+/// The per-field provenance of one `conversation_rollup` row.
+pub fn conversation_provenance(c: &ConversationJson) -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let mut m = rollup_row_provenance(RollupRow {
+        history_complete: c.history_complete,
+        process_name: &c.process_name,
+        pid: c.pid,
+        ja3_label: c.ja3_label.is_some(),
+    });
+    m.insert("localAddr", E::new(Label::Observed, "capture"));
+    m.insert("remoteAddr", E::new(Label::Observed, "capture"));
+    m.insert(
+        "durationMs",
+        E::calculated(
+            "duration/1",
+            &[
+                ("firstSeenMs", &m["firstSeenMs"]),
+                ("lastSeenMs", &m["lastSeenMs"]),
+            ],
+        ),
+    );
+    m
+}
+
+/// The per-field provenance of a `bounds` object's own counters.
+pub fn bounds_provenance(b: &BoundsJson) -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let agent = |present: bool| {
+        if present {
+            E::new(Label::Observed, "agent")
+        } else {
+            E::unknown()
+        }
+    };
+    let mut m = FieldProvenance::new();
+    for f in ["tracked", "evictions", "unkeyed"] {
+        m.insert(f, agent(true));
+    }
+    m.insert("sinceMs", agent(b.since_ms.is_some()));
+    m.insert("horizonMs", agent(b.horizon_ms.is_some()));
+    m
+}
+
+/// The per-field provenance of `bounds.totals` and `bounds.evicted`.
+pub fn traffic_provenance() -> FieldProvenance {
+    use crate::model::ProvenanceEntry as E;
+    ["rxBytes", "txBytes", "rxPackets", "txPackets"]
+        .into_iter()
+        .map(|f| (f, E::calculated("sum/1", &[])))
+        .collect()
+}
+
+impl EndpointJson {
+    /// Attaches the row's provenance when `on`.
+    pub fn with_provenance(mut self, on: bool) -> Self {
+        if on {
+            self.field_provenance = Some(endpoint_provenance(&self));
+        }
+        self
+    }
+}
+
+impl ConversationJson {
+    /// Attaches the row's provenance when `on`.
+    pub fn with_provenance(mut self, on: bool) -> Self {
+        if on {
+            self.field_provenance = Some(conversation_provenance(&self));
+        }
+        self
+    }
+}
+
+impl BoundsJson {
+    /// Attaches provenance to the bounds and their two counter objects
+    /// when `on`.
+    pub fn with_provenance(mut self, on: bool) -> Self {
+        if on {
+            self.field_provenance = Some(bounds_provenance(&self));
+            self.totals.field_provenance = Some(traffic_provenance());
+            self.evicted.field_provenance = Some(traffic_provenance());
+        }
+        self
     }
 }
 
@@ -339,6 +519,42 @@ pub struct ProtocolNodeJson {
     pub bytes: u64,
     pub packets: u64,
     pub children: Vec<ProtocolNodeJson>,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
+}
+
+/// KAN-215: `protocol_hierarchy_update` has no structural field but its name.
+pub const HIERARCHY_STRUCTURAL: &[&str] = &["type"];
+
+/// The tree's app layer: root 0, Ethernet 1, IP 2, transport 3.
+const APP_LAYER_DEPTH: u8 = 4;
+
+/// Labels `node` and its subtree; the root is `depth` 0. App-layer names
+/// mix decoded and port-guessed protocols, so they get the weaker label.
+pub fn label_protocol_tree(node: &mut ProtocolNodeJson, depth: u8) {
+    use crate::model::{Label, ProvenanceEntry as E, Reason};
+    let mut m = FieldProvenance::new();
+    m.insert(
+        "name",
+        if depth == APP_LAYER_DEPTH {
+            E::new(Label::Inferred, "capture")
+                .method("app_protocol/1")
+                .reason(Reason::Heuristic)
+        } else {
+            E::new(Label::Observed, "capture")
+        },
+    );
+    m.insert("bytes", E::calculated("sum/1", &[]));
+    m.insert("packets", E::calculated("sum/1", &[]));
+    if node.children.is_empty() {
+        // No deeper layer was seen.
+        m.insert("children", E::new(Label::Observed, "capture"));
+    }
+    node.field_provenance = Some(m);
+    for child in &mut node.children {
+        label_protocol_tree(child, depth.saturating_add(1));
+    }
 }
 
 #[derive(Serialize)]
@@ -438,7 +654,7 @@ pub enum FindingCode {
 /// nearest-rank percentiles over the most recent `sampleCount` answered
 /// requests only. The timing fields are absent, not zero, until the first
 /// response is matched.
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceTimeSummaryJson {
     pub protocol: &'static str,
@@ -454,6 +670,55 @@ pub struct ServiceTimeSummaryJson {
     pub median_us: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub p95_us: Option<u64>,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
+}
+
+/// KAN-215: `service_time_update` has no structural field but its name.
+pub const SERVICE_TIME_STRUCTURAL: &[&str] = &["type"];
+
+/// The per-field provenance of one service-time row. A timing field is
+/// labelled only when present. `minUs`/`maxUs` cover the whole capture;
+/// the percentiles cover the last `sampleCount` answers only. No minimum
+/// sample count is defined for service time, so no `insufficient_samples`.
+pub fn service_time_provenance(s: &ServiceTimeSummaryJson) -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let mut m = FieldProvenance::new();
+    m.insert("protocol", E::new(Label::Observed, "capture"));
+    for f in ["answered", "unanswered", "untracked", "sampleCount"] {
+        m.insert(f, E::calculated("count/1", &[]));
+    }
+    if s.min_us.is_some() {
+        m.insert("minUs", E::calculated("min/1", &[]));
+    }
+    if s.max_us.is_some() {
+        m.insert("maxUs", E::calculated("max/1", &[]));
+    }
+    let samples = m["sampleCount"].clone();
+    if s.median_us.is_some() {
+        m.insert(
+            "medianUs",
+            E::calculated("median/1", &[("sampleCount", &samples)]),
+        );
+    }
+    if s.p95_us.is_some() {
+        m.insert(
+            "p95Us",
+            E::calculated("p95/1", &[("sampleCount", &samples)]),
+        );
+    }
+    m
+}
+
+impl ServiceTimeSummaryJson {
+    /// Attaches the row's provenance when `on`.
+    pub fn with_provenance(mut self, on: bool) -> Self {
+        if on {
+            self.field_provenance = Some(service_time_provenance(&self));
+        }
+        self
+    }
 }
 
 /// See docs/superpowers/specs/2026-09-26-expert-info-findings-design.md.
@@ -1563,6 +1828,9 @@ pub struct IoBucketsJson {
     pub not_observed: Vec<IoNotObservedJson>,
     pub loss: IoLossJson,
     pub series: Vec<IoSeriesBucketsJson>,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -1571,6 +1839,9 @@ pub struct IoNotObservedJson {
     pub from_ms: u64,
     pub to_ms: u64,
     pub reason: &'static str,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
 #[derive(Serialize, Debug, Clone, Default, PartialEq)]
@@ -1580,6 +1851,9 @@ pub struct IoLossJson {
     pub if_dropped: u64,
     pub unparseable: u64,
     pub evaluation_skipped: u64,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -1595,6 +1869,84 @@ pub struct IoSeriesBucketsJson {
     /// carry no aggregate: their field values are not in any bucket's
     /// aggregate, as their counts are not in any on-time count.
     pub buckets: Vec<IoBucketJson>,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
+}
+
+/// KAN-215: `io_buckets` fields that are series bookkeeping or names.
+pub const IO_BUCKETS_STRUCTURAL: &[&str] = &["type", "revision", "epoch", "bucketMs", "id"];
+
+fn agent_observed() -> crate::model::ProvenanceEntry {
+    crate::model::ProvenanceEntry::new(crate::model::Label::Observed, "agent")
+}
+
+/// The top-level map of one `io_buckets` line. A non-empty `notObserved`
+/// or `series` is a container whose rows carry their own maps.
+pub fn io_buckets_provenance(b: &IoBucketsJson) -> FieldProvenance {
+    let mut m = FieldProvenance::new();
+    m.insert("coveredFromMs", agent_observed());
+    m.insert("coveredToMs", agent_observed());
+    if b.not_observed.is_empty() {
+        m.insert("notObserved", agent_observed());
+    }
+    if b.series.is_empty() {
+        m.insert("series", agent_observed());
+    }
+    m
+}
+
+/// The map of `io_buckets.loss`: OS drop counters, the agent's own counts.
+pub fn io_loss_provenance() -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let mut m = FieldProvenance::new();
+    m.insert("kernelDropped", E::new(Label::Observed, "os"));
+    m.insert("ifDropped", E::new(Label::Observed, "os"));
+    m.insert("unparseable", E::new(Label::Observed, "capture"));
+    m.insert("evaluationSkipped", agent_observed());
+    m
+}
+
+/// The map of one `notObserved` row.
+pub fn io_gap_provenance() -> FieldProvenance {
+    ["fromMs", "toMs", "reason"]
+        .into_iter()
+        .map(|f| (f, agent_observed()))
+        .collect()
+}
+
+/// The map of one series row. `drops`: this line reports capture drops,
+/// so its bucket counts may be short.
+pub fn io_series_provenance(drops: bool) -> FieldProvenance {
+    use crate::model::{ProvenanceEntry as E, Reason};
+    let bucket = || {
+        let e = E::calculated("bucket/1", &[]);
+        if drops {
+            e.reason(Reason::CaptureDrops)
+        } else {
+            e
+        }
+    };
+    let mut m = FieldProvenance::new();
+    m.insert("late", agent_observed());
+    m.insert("buckets", bucket());
+    m.insert("lateBuckets", bucket());
+    m
+}
+
+/// Labels one `io_buckets` line. `drops`: the batch this line belongs to
+/// reported capture drops. The counts travel on the batch's first line
+/// only, but they cover the whole batch, so every line's buckets carry
+/// `capture_drops` (the weaker label when the basis is unclear).
+pub fn label_io_buckets(b: &mut IoBucketsJson, drops: bool) {
+    b.field_provenance = Some(io_buckets_provenance(b));
+    b.loss.field_provenance = Some(io_loss_provenance());
+    for gap in &mut b.not_observed {
+        gap.field_provenance = Some(io_gap_provenance());
+    }
+    for series in &mut b.series {
+        series.field_provenance = Some(io_series_provenance(drops));
+    }
 }
 
 #[derive(Deserialize, Debug, PartialEq)]
@@ -1894,6 +2246,9 @@ pub struct TcpSamplesJson {
     pub generation: Option<String>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub page: Option<TcpSamplesPageJson>,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -1930,16 +2285,24 @@ pub struct TcpHeadJson {
     pub columns: TcpSampleColumnsJson,
 }
 
-#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct WindowScaleJson {
     pub local: u8,
     pub remote: u8,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
-#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct SeqBaseJson {
     pub outbound: u32,
     pub inbound: u32,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
 }
 
 /// Columnar samples. `tUs[0]` is absolute µs since the epoch, capped at
@@ -1957,6 +2320,76 @@ pub struct TcpSampleColumnsJson {
     pub flags: Vec<u8>,
     pub mark: Vec<u8>,
     pub rtt_us: Vec<u32>,
+    /// KAN-215, `PROVENANCE=1`: one entry per field; absent with the flag off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<FieldProvenance>,
+}
+
+/// KAN-215: `tcp_samples` fields that are request echoes or paging.
+pub const TCP_SAMPLES_STRUCTURAL: &[&str] = &[
+    "type",
+    "requestId",
+    "connectionId",
+    "generation",
+    "firstIndex",
+    "nextIndex",
+    "more",
+    "droppedOlder",
+];
+
+/// The map of a sample column block (`samples`, and `head`'s columns).
+fn tcp_columns_provenance() -> FieldProvenance {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let mut m = FieldProvenance::new();
+    for f in ["tUs", "win", "len", "flags"] {
+        m.insert(f, E::new(Label::Observed, "capture"));
+    }
+    m.insert("seq", E::calculated("relative_seq/1", &[]));
+    m.insert("ack", E::calculated("relative_seq/1", &[]));
+    m.insert(
+        "mark",
+        E::new(Label::Inferred, "capture").method("tcp_analysis/1"),
+    );
+    m.insert("rttUs", E::calculated("ack_rtt/1", &[]));
+    m
+}
+
+/// Labels a `tcp_samples` reply. The top-level map also covers the
+/// flattened page's fields; `head` has no map of its own (its columns'
+/// map lands in it). A `found: false` or `stale: true` reply labels only
+/// `found` and `stale`.
+pub fn label_tcp_samples(r: &mut TcpSamplesJson) {
+    use crate::model::{Label, ProvenanceEntry as E};
+    let mut m = FieldProvenance::new();
+    m.insert("found", agent_observed());
+    m.insert("stale", agent_observed());
+    if let Some(page) = &mut r.page {
+        let observed = || E::new(Label::Observed, "capture");
+        m.insert("handshakeSeen", observed());
+        match &mut page.window_scale {
+            Some(ws) => {
+                ws.field_provenance = Some([("local", observed()), ("remote", observed())].into());
+            }
+            None => {
+                m.insert("windowScale", E::unknown());
+            }
+        }
+        m.insert(
+            "relativeTo",
+            E::calculated("seq_base/1", &[("handshakeSeen", &m["handshakeSeen"])]),
+        );
+        m.insert(
+            "labels",
+            E::new(Label::Inferred, "capture").method("tcp_analysis/1"),
+        );
+        page.seq_base.field_provenance =
+            Some([("outbound", observed()), ("inbound", observed())].into());
+        page.samples.field_provenance = Some(tcp_columns_provenance());
+        if let Some(head) = &mut page.head {
+            head.columns.field_provenance = Some(tcp_columns_provenance());
+        }
+    }
+    r.field_provenance = Some(m);
 }
 
 /// Builds the reply from the ring copy taken under the flow lock (plan P2).
@@ -1968,6 +2401,7 @@ pub fn tcp_samples_reply(request: &TcpSamplesRequest, view: Option<RingView>) ->
         stale: false,
         generation: None,
         page: None,
+        field_provenance: None,
     };
     let Some(view) = view else { return reply };
     let generation = render_generation(view.generation);
@@ -1995,12 +2429,15 @@ pub fn tcp_samples_reply(request: &TcpSamplesRequest, view: Option<RingView>) ->
     let next_index = view.start_index + view.samples.len() as u64;
     reply.page = Some(TcpSamplesPageJson {
         handshake_seen: view.handshake_seen,
-        window_scale: view
-            .window_scale
-            .map(|(local, remote)| WindowScaleJson { local, remote }),
+        window_scale: view.window_scale.map(|(local, remote)| WindowScaleJson {
+            local,
+            remote,
+            field_provenance: None,
+        }),
         seq_base: SeqBaseJson {
             outbound: out_base,
             inbound: in_base,
+            field_provenance: None,
         },
         relative_to: if view.relative_to_isn {
             "isn"
@@ -2076,6 +2513,7 @@ pub fn answer_tcp_samples(
     flow_table: &Mutex<FlowTable>,
     request: &TcpSamplesRequest,
     max_line_bytes: usize,
+    provenance: bool,
 ) -> Option<String> {
     let view = FlowKey::from_connection_id(&request.connection_id).and_then(|key| {
         flow_table.lock().unwrap().tcp_sample_view(
@@ -2084,7 +2522,11 @@ pub fn answer_tcp_samples(
             TCP_SAMPLES_MAX_PER_REPLY,
         )
     });
-    encode_tcp_samples_reply(tcp_samples_reply(request, view), max_line_bytes)
+    let mut reply = tcp_samples_reply(request, view);
+    if provenance {
+        label_tcp_samples(&mut reply);
+    }
+    encode_tcp_samples_reply(reply, max_line_bytes)
 }
 
 /// KAN-314: the most connections one `connections_snapshot` part holds.
@@ -2278,6 +2720,251 @@ mod tests {
         let off = fixture_connection_json().with_provenance(false, AppProtocolBasis::Decoded, 1);
         assert_eq!(serde_json::to_string(&off).unwrap(), plain);
         assert!(!plain.contains("fieldProvenance"));
+    }
+
+    fn incomplete_endpoint() -> crate::flow::EndpointSnapshot {
+        crate::flow::EndpointSnapshot {
+            host: "10.0.0.5".to_string(),
+            rx_bytes_total: 700,
+            tx_bytes_total: 300,
+            rx_packets_total: 7,
+            tx_packets_total: 3,
+            rx_speed: 0.0,
+            tx_speed: 0.0,
+            flow_count: 1,
+            first_seen_ms: 20,
+            last_seen_ms: 900,
+            ja3_label: None,
+            history_complete: false,
+            observed_name: None,
+        }
+    }
+
+    fn endpoint_rollup_event(on: bool) -> AgentEvent {
+        AgentEvent::EndpointRollup {
+            endpoints: vec![
+                EndpointJson::from_snapshot(
+                    sample_endpoint(Some("matches Chrome 12x"), Some("example.com".to_string())),
+                    "Safari".to_string(),
+                    1234,
+                )
+                .with_provenance(on),
+                EndpointJson::from_snapshot(incomplete_endpoint(), "unknown".to_string(), 0)
+                    .with_provenance(on),
+            ],
+            bounds: BoundsJson::from(sample_bounds(None, Some(41_200))).with_provenance(on),
+        }
+    }
+
+    fn conversation(
+        remote: &str,
+        complete: bool,
+        process: &str,
+        pid: u32,
+        on: bool,
+    ) -> ConversationJson {
+        let snapshot = if complete {
+            crate::flow::ConversationSnapshot {
+                local_addr: "192.168.1.10".to_string(),
+                remote_addr: remote.to_string(),
+                rx_bytes_total: 4096,
+                tx_bytes_total: 2048,
+                rx_packets_total: 12,
+                tx_packets_total: 8,
+                rx_speed: 1024.0,
+                tx_speed: 512.0,
+                flow_count: 2,
+                first_seen_ms: 10,
+                last_seen_ms: 310,
+                duration_ms: 300,
+                ja3_label: Some("matches Chrome 12x"),
+                history_complete: true,
+            }
+        } else {
+            crate::flow::ConversationSnapshot {
+                local_addr: "192.168.1.10".to_string(),
+                remote_addr: remote.to_string(),
+                rx_bytes_total: 700,
+                tx_bytes_total: 300,
+                rx_packets_total: 7,
+                tx_packets_total: 3,
+                rx_speed: 0.0,
+                tx_speed: 0.0,
+                flow_count: 1,
+                first_seen_ms: 20,
+                last_seen_ms: 900,
+                duration_ms: 880,
+                ja3_label: None,
+                history_complete: false,
+            }
+        };
+        ConversationJson::from_snapshot(snapshot, process.to_string(), pid).with_provenance(on)
+    }
+
+    fn conversation_rollup_event(on: bool) -> AgentEvent {
+        AgentEvent::ConversationRollup {
+            conversations: vec![
+                conversation("93.184.216.34", true, "Safari", 1234, on),
+                conversation("10.0.0.5", false, "unknown", 0, on),
+            ],
+            bounds: BoundsJson::from(sample_bounds(Some(1200), None)).with_provenance(on),
+        }
+    }
+
+    fn encoded(event: &AgentEvent) -> Value {
+        serde_json::from_str(encode_event(event).trim_end()).unwrap()
+    }
+
+    /// Flag on equals the fixture, flag off equals it without its maps,
+    /// and every field is labelled.
+    fn check_fixture(fixture: &str, on: &AgentEvent, off: &AgentEvent, structural: &[&str]) {
+        let fixture: Value = serde_json::from_str(fixture).unwrap();
+        assert_eq!(encoded(on), fixture);
+        assert_eq!(encoded(off), crate::model::provenance::stripped(&fixture));
+        assert!(!encode_event(off).contains("fieldProvenance"));
+        let gaps = crate::model::provenance::uncovered(&fixture, structural);
+        assert!(gaps.is_empty(), "{gaps:?}");
+    }
+
+    #[test]
+    fn endpoint_rollup_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/endpoint_rollup.json"),
+            &endpoint_rollup_event(true),
+            &endpoint_rollup_event(false),
+            ROLLUP_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn conversation_rollup_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/conversation_rollup.json"),
+            &conversation_rollup_event(true),
+            &conversation_rollup_event(false),
+            ROLLUP_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn evicted_history_marks_rollup_totals_partial() {
+        let event = encoded(&endpoint_rollup_event(true));
+        let map = &event["endpoints"][1]["fieldProvenance"];
+        for f in ["rxBytesTotal", "flowCount", "firstSeenMs", "rxSpeed"] {
+            assert_eq!(map[f]["reasons"], json!(["partial_flow"]), "{f}");
+            assert_eq!(map[f]["confidence"], "medium", "{f}");
+        }
+        let event = encoded(&conversation_rollup_event(true));
+        let map = &event["conversations"][1]["fieldProvenance"];
+        assert_eq!(map["durationMs"]["reasons"], json!(["partial_flow"]));
+    }
+
+    fn node(
+        name: &str,
+        bytes: u64,
+        packets: u64,
+        children: Vec<ProtocolNodeJson>,
+    ) -> ProtocolNodeJson {
+        ProtocolNodeJson {
+            name: name.to_string(),
+            bytes,
+            packets,
+            children,
+            field_provenance: None,
+        }
+    }
+
+    fn hierarchy_event(on: bool) -> AgentEvent {
+        let tcp = node("TCP", 100, 1, vec![node("HTTPS/TLS", 100, 1, vec![])]);
+        let icmp = node("ICMP", 40, 1, vec![]);
+        let ip = node("IP", 140, 2, vec![tcp, icmp]);
+        let mut root = node("Capture", 140, 2, vec![node("Ethernet", 140, 2, vec![ip])]);
+        if on {
+            label_protocol_tree(&mut root, 0);
+        }
+        AgentEvent::ProtocolHierarchyUpdate {
+            hierarchy: Box::new(root),
+        }
+    }
+
+    fn service_time_event(on: bool) -> AgentEvent {
+        let label = |s: ServiceTimeSummaryJson| s.with_provenance(on);
+        AgentEvent::ServiceTimeUpdate {
+            summaries: vec![
+                label(ServiceTimeSummaryJson {
+                    protocol: "DNS",
+                    answered: 2,
+                    unanswered: 1,
+                    untracked: 0,
+                    min_us: Some(800),
+                    max_us: Some(12_000),
+                    sample_count: 2,
+                    median_us: Some(800),
+                    p95_us: Some(12_000),
+                    field_provenance: None,
+                }),
+                label(ServiceTimeSummaryJson {
+                    protocol: "HTTP",
+                    answered: 0,
+                    unanswered: 0,
+                    untracked: 0,
+                    min_us: None,
+                    max_us: None,
+                    sample_count: 0,
+                    median_us: None,
+                    p95_us: None,
+                    field_provenance: None,
+                }),
+            ],
+        }
+    }
+
+    #[test]
+    fn protocol_hierarchy_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/protocol_hierarchy_update.json"),
+            &hierarchy_event(true),
+            &hierarchy_event(false),
+            HIERARCHY_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn service_time_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/service_time_update.json"),
+            &service_time_event(true),
+            &service_time_event(false),
+            SERVICE_TIME_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn app_layer_name_is_heuristic() {
+        let event = encoded(&hierarchy_event(true));
+        let tcp = &event["hierarchy"]["children"][0]["children"][0]["children"][0];
+        assert_eq!(tcp["fieldProvenance"]["name"], "observed");
+        let app = &tcp["children"][0]["fieldProvenance"]["name"];
+        assert_eq!(app["label"], "inferred");
+        assert_eq!(app["confidence"], "low");
+        assert_eq!(app["reasons"], json!(["heuristic"]));
+    }
+
+    #[test]
+    fn leaf_children_get_an_entry() {
+        fn leaves(v: &Value, out: &mut usize) {
+            let children = v["children"].as_array().unwrap();
+            if children.is_empty() {
+                assert_eq!(v["fieldProvenance"]["children"], "observed", "{v}");
+                *out += 1;
+            }
+            for c in children {
+                leaves(c, out);
+            }
+        }
+        let mut n = 0;
+        leaves(&encoded(&hierarchy_event(true))["hierarchy"], &mut n);
+        assert_eq!(n, 2);
     }
 
     #[test]
@@ -3328,6 +4015,7 @@ mod tests {
                     sample_count: 2,
                     median_us: Some(800),
                     p95_us: Some(12_000),
+                    field_provenance: None,
                 },
                 ServiceTimeSummaryJson {
                     protocol: "HTTP",
@@ -3339,6 +4027,7 @@ mod tests {
                     sample_count: 0,
                     median_us: None,
                     p95_us: None,
+                    field_provenance: None,
                 },
             ],
         });
@@ -3901,8 +4590,9 @@ mod tcp_samples_tests {
     /// KAN-130 plan Task 2's bound: plan A1's maximal page, plus a maximal
     /// head and 32 labels at 20-digit indices whose text needs escaping in
     /// every byte, still fits the line ceiling.
-    #[test]
-    fn a_full_page_with_a_maximal_head_and_labels_fits() {
+    /// Plan A1's maximal page plus a maximal head and 32 labels at 20-digit
+    /// indices whose text needs escaping in every byte.
+    fn maximal_reply() -> TcpSamplesJson {
         let cap = (1u64 << 53) - 1;
         let maxed = |i: usize| {
             let mut s = TcpSample::default();
@@ -3941,11 +4631,13 @@ mod tcp_samples_tests {
             u64::MAX - 10_000,
         );
         request.connection_id = "\u{0}".repeat(TCP_SAMPLES_MAX_CONNECTION_ID_BYTES);
-        let line = encode_tcp_samples_reply(
-            tcp_samples_reply(&request, Some(view)),
-            TCP_SAMPLES_MAX_LINE_BYTES,
-        )
-        .expect("a maximal page, head and label set fits the ceiling");
+        tcp_samples_reply(&request, Some(view))
+    }
+
+    #[test]
+    fn a_full_page_with_a_maximal_head_and_labels_fits() {
+        let line = encode_tcp_samples_reply(maximal_reply(), TCP_SAMPLES_MAX_LINE_BYTES)
+            .expect("a maximal page, head and label set fits the ceiling");
         assert!(line.len() <= TCP_SAMPLES_MAX_LINE_BYTES);
         let reply: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(
@@ -3953,6 +4645,97 @@ mod tcp_samples_tests {
             MAX_LABELS_PER_RING
         );
         assert_eq!(reply["head"]["tUs"].as_array().unwrap().len(), HEAD_SAMPLES);
+    }
+
+    // ---- KAN-215: fieldProvenance ----
+
+    fn provenance_reply(on: bool) -> TcpSamplesJson {
+        let mut view = ring_view(
+            10,
+            12,
+            vec![
+                sample(1_000_000, true, 1000, 5000),
+                sample(1_000_100, false, 5001, 1449),
+            ],
+        );
+        view.window_scale = None;
+        view.head_start_index = 0;
+        view.head = vec![sample(900_000, true, 999, 4999)];
+        view.labels = vec![
+            label(10, LabelKind::TlsClientHello, "example.com"),
+            label(11, LabelKind::TlsServerHello, "TLS 1.3"),
+        ];
+        let mut reply = tcp_samples_reply(&req(None, 10), Some(view));
+        if on {
+            label_tcp_samples(&mut reply);
+        }
+        reply
+    }
+
+    fn line_value(reply: TcpSamplesJson) -> Value {
+        serde_json::from_str(&encode(reply)).unwrap()
+    }
+
+    #[test]
+    fn tcp_samples_fixture() {
+        use crate::model::provenance::{stripped, uncovered};
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/provenance/tcp_samples.json"
+        ))
+        .unwrap();
+        assert_eq!(line_value(provenance_reply(true)), fixture);
+        let off = encode(provenance_reply(false));
+        assert!(!off.contains("fieldProvenance"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&off).unwrap(),
+            stripped(&fixture)
+        );
+        let gaps = uncovered(&fixture, TCP_SAMPLES_STRUCTURAL);
+        assert!(gaps.is_empty(), "{gaps:?}");
+    }
+
+    /// Review focus 2: the worst-case page with every map keeps the relay's
+    /// framing and fits the ceiling.
+    #[test]
+    fn tcp_samples_with_provenance_keeps_type_and_request_id_first_and_fits() {
+        let mut reply = maximal_reply();
+        reply.page.as_mut().unwrap().window_scale = None;
+        label_tcp_samples(&mut reply);
+        let line = encode_tcp_samples_reply(reply, TCP_SAMPLES_MAX_LINE_BYTES)
+            .expect("a maximal labelled page fits the ceiling");
+        assert!(line.starts_with("{\"type\":\"tcp_samples\",\"requestId\":"));
+        assert!(
+            line.len() <= TCP_SAMPLES_MAX_LINE_BYTES,
+            "{} bytes",
+            line.len()
+        );
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            v["fieldProvenance"]["windowScale"],
+            json!({"label": "unknown", "confidence": "unknown"})
+        );
+        assert!(line.trim_end().ends_with('}'));
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert!(keys.contains(&&"fieldProvenance".to_string()));
+    }
+
+    #[test]
+    fn tcp_samples_not_found_labels_found_and_stale_only() {
+        let agent = json!({"label": "observed", "confidence": "high", "source": "agent"});
+        let mut missing = tcp_samples_reply(&req(None, 0), None);
+        label_tcp_samples(&mut missing);
+        let view = ring_view(0, 1, vec![sample(1, true, 1000, 0)]);
+        let mut stale = tcp_samples_reply(&req(Some("0:0"), 0), Some(view));
+        label_tcp_samples(&mut stale);
+        for reply in [missing, stale] {
+            let v = line_value(reply);
+            assert_eq!(
+                v["fieldProvenance"],
+                json!({"found": agent, "stale": agent})
+            );
+            let gaps = crate::model::provenance::uncovered(&v, TCP_SAMPLES_STRUCTURAL);
+            assert!(gaps.is_empty(), "{gaps:?}");
+        }
     }
 }
 

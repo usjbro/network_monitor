@@ -331,6 +331,8 @@ Field notes:
 - An app-protocol child (`HTTP`, `DNS`, `HTTPS/TLS`, or a well-known-port guess) only nests under `TCP`/`UDP` — `ICMP`/`Other` have no app-layer concept in this model, so their path stops at the transport label.
 - `Unknown` under a transport node is real, unidentified traffic — deliberately visible rather than rounded away, per the task's "identify unknown traffic honestly" requirement. Its size is a useful signal for prioritizing future dissector work (epic JAM-128/GitHub #58).
 
+**`fieldProvenance` (KAN-215, additive, `PROVENANCE=1`).** Every node carries a map: `name`, `bytes`, `packets`, and `children` when it is `[]`. App-layer names (depth 4) are `inferred` + `heuristic`. Absent with the flag off. Example: `capture-agent/tests/fixtures/provenance/protocol_hierarchy_update.json`.
+
 ### `endpoint_rollup` / `conversation_rollup`
 
 Sent once per tick (~1 second), `endpoint_rollup` then `conversation_rollup`, as the last two events of the tick, after `agent_status`. (They went last so a queue overflow would not drop them. Since KAN-314 a tick is delivered whole or not at all, and the order is unchanged.) Per-remote-host and per-(local,remote)-pair traffic rollups (JAM-14/GitHub #81), bounded since KAN-131. Each event is a full replacement of the rows the client holds, not a delta, but the rows are **a partial list**: the agent tracks a bounded number of keys and sends only those in its top N. `bounds` says exactly what is left out.
@@ -435,6 +437,8 @@ Counters are JSON numbers and saturate in the agent. Above 2^53 JavaScript loses
 
 **Validation and version mismatch.** The mapper rejects an event whose `bounds` or rows are missing or malformed, including `tracked` above `cap` or more rows than `min(tracked, 4 x topN)`. `app/page.tsx` then clears that table and says its data could not be read, until the next valid event. These events replace `endpoint_update` and `conversation_update`, which the agent no longer sends; the names changed because a full list became a partial one. A page that receives the old events does not render them and says the running agent must be restarted. A tab opened before the upgrade ignores the new events (see `docs/troubleshooting.md`).
 
+**`fieldProvenance` (KAN-215, additive, `PROVENANCE=1`).** Each row, `bounds`, `bounds.totals` and `bounds.evicted` carry a map; `cap` and `topN` are structural. A row with `historyComplete: false` marks its totals, `flowCount` and `firstSeenMs` `partial_flow`. Absent with the flag off. Examples: `capture-agent/tests/fixtures/provenance/endpoint_rollup.json`, `conversation_rollup.json`.
+
 ### `service_time_update`
 
 Sent once per tick (~1 second), first in the tick, before its `connections_snapshot` parts. Service response time per protocol (JAM-15), from `transaction::ServiceTimeStats`. Always one entry per protocol (`DNS`, then `HTTP`), so a client can show "0 answered" rather than guess why one is missing.
@@ -457,6 +461,8 @@ Field notes:
 - `medianUs`/`p95Us` are nearest-rank percentiles (always an observed value, never interpolated) over the most recent `sampleCount` answered requests, at most 1,024 (`transaction::RECENT_SAMPLES`).
 - `minUs`, `maxUs`, `medianUs` and `p95Us` are omitted, not zero, until a response has been matched.
 - Times are measured at the capture point: server processing plus one network round trip from where the capture runs.
+
+**`fieldProvenance` (KAN-215, additive, `PROVENANCE=1`).** Each summary carries a map; a timing field is labelled only when present. Absent with the flag off. Example: `capture-agent/tests/fixtures/provenance/service_time_update.json`.
 
 ### `capture_stats`
 
@@ -788,6 +794,8 @@ Closed 100 ms buckets for every series, sent from the 1 s emitter tick. Flat. Ne
 - **Revision changes.** On a new set, the old set's open buckets are closed and reported under the old revision, and counting restarts under the new one. A browser keys history by `(epoch, revision)`.
 - **Cost** (JAM-18 Task 2 benchmark, `capture-agent/tests/io_graph_bench.rs`, one development machine): while any series is configured, the agent builds a field tree for every frame. End to end in fast replay of 200 000 mixed frames: 3 742 ns/frame with no series, 7 277 with 1, 7 804 with 8 (2.09×). Almost all of it is the field tree; evaluating 8 filters instead of 1 adds about 0.5 µs. With no series configured the cost is one atomic load per frame. Re-run with aggregates (Task 5, same machine): 3 566 ns/frame with no series, 8 091 with 8 plain series, 8 406 with 8 series that each also aggregate a field (about 0.3 µs more); per frame, outside the agent, aggregates added 193 ns over 8 plain series.
 
+**`fieldProvenance` (KAN-215, additive, `PROVENANCE=1`).** The line, `loss`, each `notObserved` row and each series carry a map; `revision`, `epoch`, `bucketMs` and `id` are structural. A series' buckets carry `capture_drops` when the batch's `loss` (sent on its first line) reports kernel or interface drops; every line of that batch is flagged. A labelled line still fits `MAX_LINE_BYTES` (64 KiB). Absent with the flag off. Example: `capture-agent/tests/fixtures/provenance/io_buckets.json`.
+
 ### `tcp_samples` (KAN-129, KAN-130)
 
 The reply to one `get_tcp_samples` (below): one page of a TCP flow's sample ring, written **only to the agent connection that asked** and never through the broadcast channel, so it never reaches another relay connection, the SSE feed or any `on('event')` listener. The relay correlates it by `requestId` (`lib/agent-request.ts`) and returns it, with `requestId` removed, as the body of that `POST /api/tcp-samples` response. Flat. Design: `docs/superpowers/specs/2026-11-11-tcp-stream-graphs-design.md` D5, as amended by the plan's A1–A5.
@@ -818,6 +826,8 @@ The reply to one `get_tcp_samples` (below): one page of a TCP flow's sample ring
 - **`labels` (KAN-130).** `[index, kind, text]` for every labelled sample in this page's `head` or `samples`, in index order; always present (possibly `[]`) on a page, never on an absent case. Kinds: `tls_client_hello` (`ClientHello (SNI: <sni>)`, only for a ClientHello with SNI), `tls_server_hello` (`ServerHello`, from the segment's first six payload bytes: record type 22, version major 3, handshake type 2), `http_request` (`HTTP <method> <path>`, the path's query and fragment removed) and `http_response` (`HTTP <status> [<reason>]`, the reason already redacted). **This is the reply's only payload-derived content.** The text is printable ASCII of at most 64 bytes: anything else is escaped as `\u{..}` and a cut is marked `...`. For a message reassembled from several segments the label is on the segment that completed it. A ring keeps at most 32 labels; labels on head samples are never evicted, and a rolling label goes with its overwritten sample or, when the table is full, the oldest rolling label goes first.
 - **Bounds.** 3 072 samples cost at most 79 bytes each with every column at its maximum. With a 16-sample head at its maximum and 32 labels whose text needs JSON escaping in every byte, the measured worst-case line is 226 620 bytes (`wire.rs` test `a_full_page_with_a_maximal_head_and_labels_fits`), so every reply fits the 256 KiB line ceiling (LF included) whatever the values. The agent still measures the line before writing it; an over-ceiling line is a bug, is not written, and is logged as one stderr line with its size (never its contents), and the request ends as a 504 at the relay.
 - **Mapper.** `mapTcpSamplesReply` (`lib/agent-mapping.ts`) returns one object per sample with absolute timestamps and an `outbound` flag, keeps `seq`/`ack` relative, and ignores unknown fields. It throws on columns of different lengths, non-integers, out-of-range values (including a window shift above 14), a reconstructed timestamp or index that is not a non-negative safe integer, and indices that do not cover the page (`nextIndex − samples < firstIndex`). It decodes `head` with the same rules (throwing on the same faults) into `{ firstIndex, samples }`, or `null` when absent. A label that is not a 3-tuple of a non-negative safe-integer index, a string kind and a printable-ASCII text of at most 64 characters is dropped, never fatal; an unknown kind is kept for the UI to show as unknown. A reply without `labels` (an agent before KAN-130) maps to `labels: []`.
+
+**`fieldProvenance` (KAN-215, additive, `PROVENANCE=1`).** The reply's map is its last key, so `type` stays first and `requestId` second. It covers `found`, `stale` and the page's own fields; `windowScale`, `seqBase`, `samples` and `head` (its columns) carry their own. Request echoes and paging fields are structural. A labelled reply still fits the line ceiling. Absent with the flag off. Example: `capture-agent/tests/fixtures/provenance/tcp_samples.json`.
 
 ### `stream_data` (KAN-110, Follow Stream)
 

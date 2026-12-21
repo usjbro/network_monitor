@@ -88,6 +88,7 @@ function mapProtocolNode(w: Record<string, unknown>): ProtocolNode {
     bytes: requireField(w, 'bytes'),
     packets: requireField(w, 'packets'),
     children: ((w.children as Record<string, unknown>[] | undefined) ?? []).map(mapProtocolNode),
+    ...withFieldProvenance(w),
   };
 }
 
@@ -142,6 +143,7 @@ export function mapServiceTimeUpdateEvent(json: unknown): ServiceTimeSummary[] {
       sampleCount: requireField<number>(e, 'sampleCount'),
       medianUs: e.medianUs as number | undefined,
       p95Us: e.p95Us as number | undefined,
+      ...withFieldProvenance(e),
     };
   });
 }
@@ -397,21 +399,27 @@ const TCP_SAMPLE_COLUMN_MAX: Record<(typeof TCP_SAMPLE_COLUMNS)[number], number>
 export function mapTcpSamplesReply(json: unknown): TcpSamplesPage {
   const w = tcpSamplesObject(json, 'not an object');
   const connectionId = tcpSamplesString(w, 'connectionId');
-  if (!tcpSamplesBool(w, 'found')) return { found: false, connectionId };
+  if (!tcpSamplesBool(w, 'found')) return { found: false, connectionId, ...withFieldProvenance(w) };
   const generation = tcpSamplesString(w, 'generation');
-  if (tcpSamplesBool(w, 'stale')) return { found: true, stale: true, connectionId, generation };
+  if (tcpSamplesBool(w, 'stale')) return { found: true, stale: true, connectionId, generation, ...withFieldProvenance(w) };
 
   const index = (key: string) => tcpSamplesInt(w[key], key, 0, Number.MAX_SAFE_INTEGER);
   const seqBase = tcpSamplesObject(w.seqBase, 'seqBase');
   const windowScale = w.windowScale === null ? null : tcpSamplesObject(w.windowScale, 'windowScale');
-  const samples = decodeTcpSampleColumns(tcpSamplesObject(w.samples, 'samples'), 'samples');
+  const samplesColumns = tcpSamplesObject(w.samples, 'samples');
+  const samples = decodeTcpSampleColumns(samplesColumns, 'samples');
+  const samplesFieldProvenance = readFieldProvenance(samplesColumns.fieldProvenance);
   const count = samples.length;
   // KAN-130: absent from an agent that predates it, and whenever the
   // request did not reach back into the pinned head.
-  let head: { firstIndex: number; samples: TcpSample[] } | null = null;
+  let head: { firstIndex: number; samples: TcpSample[]; fieldProvenance?: FieldProvenance } | null = null;
   if (w.head !== undefined) {
     const h = tcpSamplesObject(w.head, 'head');
-    head = { firstIndex: tcpSamplesInt(h.firstIndex, 'head.firstIndex', 0, Number.MAX_SAFE_INTEGER), samples: decodeTcpSampleColumns(h, 'head') };
+    head = {
+      firstIndex: tcpSamplesInt(h.firstIndex, 'head.firstIndex', 0, Number.MAX_SAFE_INTEGER),
+      samples: decodeTcpSampleColumns(h, 'head'),
+      ...withFieldProvenance(h),
+    };
   }
 
   // The page runs from nextIndex − count to nextIndex and starts at or
@@ -431,10 +439,12 @@ export function mapTcpSamplesReply(json: unknown): TcpSamplesPage {
       // RFC 7323: the agent clamps shift counts to 14.
       local: tcpSamplesInt(windowScale.local, 'windowScale.local', 0, 14),
       remote: tcpSamplesInt(windowScale.remote, 'windowScale.remote', 0, 14),
+      ...withFieldProvenance(windowScale),
     },
     seqBase: {
       outbound: tcpSamplesInt(seqBase.outbound, 'seqBase.outbound', 0, U32_MAX),
       inbound: tcpSamplesInt(seqBase.inbound, 'seqBase.inbound', 0, U32_MAX),
+      ...withFieldProvenance(seqBase),
     },
     relativeTo: (TCP_SAMPLES_RELATIVE_TO.has(relativeTo) ? relativeTo : 'unknown') as TcpSamplesRelativeTo,
     firstIndex,
@@ -444,6 +454,8 @@ export function mapTcpSamplesReply(json: unknown): TcpSamplesPage {
     samples,
     head,
     labels: Array.isArray(w.labels) ? w.labels.flatMap(mapTcpSampleLabel) : [],
+    ...(samplesFieldProvenance ? { samplesFieldProvenance } : {}),
+    ...withFieldProvenance(w),
   };
 }
 
@@ -724,6 +736,7 @@ function mapRollupTraffic(value: unknown, what: string): RollupTraffic {
     txBytes: rollupNumber(t, 'txBytes'),
     rxPackets: rollupNumber(t, 'rxPackets'),
     txPackets: rollupNumber(t, 'txPackets'),
+    ...withFieldProvenance(t),
   };
 }
 
@@ -739,6 +752,7 @@ function mapRollupBounds(value: unknown): RollupBounds {
     horizonMs: b.horizonMs === null ? null : rollupNumber(b, 'horizonMs'),
     totals: mapRollupTraffic(b.totals, 'totals'),
     evicted: mapRollupTraffic(b.evicted, 'evicted'),
+    ...withFieldProvenance(b),
   };
   if (bounds.tracked > bounds.cap) throw new Error('malformed rollup event: "tracked" is above "cap"');
   return bounds;
@@ -781,6 +795,7 @@ function mapRollupRow(r: Record<string, unknown>) {
     pid: rollupNumber(r, 'pid'),
     ja3Label: rollupLabel(r, 'ja3Label'),
     enrichment: undefined,
+    ...withFieldProvenance(r),
   };
 }
 
@@ -967,6 +982,7 @@ export function mapIoBucketsEvent(json: unknown): IoBuckets {
       fromMs: requireNumber(n, 'fromMs'),
       toMs: requireNumber(n, 'toMs'),
       reason: (IO_NOT_OBSERVED_REASONS.has(reason) ? reason : 'unknown') as IoNotObservedReason,
+      ...withFieldProvenance(n),
     };
   });
   return {
@@ -981,6 +997,7 @@ export function mapIoBucketsEvent(json: unknown): IoBuckets {
       ifDropped: requireNumber(loss, 'ifDropped'),
       unparseable: requireNumber(loss, 'unparseable'),
       evaluationSkipped: requireNumber(loss, 'evaluationSkipped'),
+      ...withFieldProvenance(loss),
     },
     series: requireArray(w, 'series').map((raw) => {
       const s = raw as Record<string, unknown>;
@@ -989,8 +1006,10 @@ export function mapIoBucketsEvent(json: unknown): IoBuckets {
         late: requireNumber(s, 'late'),
         lateBuckets: mapIoPlainBuckets(requireArray(s, 'lateBuckets'), 'lateBuckets'),
         buckets: mapIoBuckets(requireArray(s, 'buckets')),
+        ...withFieldProvenance(s),
       };
     }),
+    ...withFieldProvenance(w),
   };
 }
 

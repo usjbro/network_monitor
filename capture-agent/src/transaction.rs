@@ -197,6 +197,7 @@ impl ProtocolStats {
             sample_count: sorted.len() as u64,
             median_us: nearest_rank(&sorted, 50),
             p95_us: nearest_rank(&sorted, 95),
+            field_provenance: None,
         }
     }
 }

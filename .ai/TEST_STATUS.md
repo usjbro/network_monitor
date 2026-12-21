@@ -1,3 +1,16 @@
+# KAN-215 provenance phase 2 — 2026-12-20
+
+Branch `KAN-215-provenance-phase2`, macOS, local, at cecefdb:
+- Rust: `cargo fmt --check` (agent and fuzz), `cargo test --locked` (lib 1,134 passed; every binary passes), `cargo clippy --all-targets --locked -- -D warnings`: pass. Existing wire fixtures unchanged; flag-off output equals each new fixture with its maps stripped.
+- Size bounds with the flag on: worst-case `io_buckets` line within 64 KiB (mutation-checked: without the map overhead in the estimate a line reaches 86,177 bytes and the test fails); maximal `tcp_samples` reply within 256 KiB with `type`/`requestId` first.
+- Web: `npx vitest run` 2,744 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `npx tsc --noEmit`, `npm run lint`: pass.
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing.
+- A mid-run Rust pass failed 3 `follow_replay` tests while an outside `capture-agent` (James's, from a VS Code terminal) held 127.0.0.1:9990; the later runs passed.
+- Fresh whole-branch review (Opus): 0 Critical, 1 Important (`io_buckets` `capture_drops` only on a batch's first line) fixed test-first in cecefdb; 5 Minor deferred.
+- Not run: `/security-review`, `/code-review`, Playwright (no UI change), `deploy/test-mtls-rejection.sh` (no deploy change).
+
+---
+
 # KAN-215 provenance phase 1 — 2026-12-17
 
 Branch `KAN-215-provenance`, macOS, local. Full CLAUDE.md §4 from a clean tree at 6ebf831, then the review-fix commit 5f3f89e:

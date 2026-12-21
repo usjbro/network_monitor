@@ -3855,7 +3855,7 @@ mod tcp_sample_tests {
             generation,
             from_index,
         };
-        let line = wire::answer_tcp_samples(table, &request, TCP_SAMPLES_MAX_LINE_BYTES)
+        let line = wire::answer_tcp_samples(table, &request, TCP_SAMPLES_MAX_LINE_BYTES, false)
             .expect("a reply line");
         serde_json::from_str(&line).unwrap()
     }
@@ -4026,13 +4026,14 @@ mod tcp_sample_tests {
             generation: None,
             from_index: 0,
         };
-        let line = wire::answer_tcp_samples(&table, &request, TCP_SAMPLES_MAX_LINE_BYTES).unwrap();
+        let line =
+            wire::answer_tcp_samples(&table, &request, TCP_SAMPLES_MAX_LINE_BYTES, false).unwrap();
         assert_eq!(
-            wire::answer_tcp_samples(&table, &request, line.len()),
+            wire::answer_tcp_samples(&table, &request, line.len(), false),
             Some(line.clone())
         );
         assert_eq!(
-            wire::answer_tcp_samples(&table, &request, line.len() - 1),
+            wire::answer_tcp_samples(&table, &request, line.len() - 1, false),
             None
         );
     }

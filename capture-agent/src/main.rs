@@ -2643,6 +2643,7 @@ fn protocol_node_to_json(name: &str, node: &flow::ProtocolNode) -> wire::Protoco
             .children()
             .map(|(child_name, child)| protocol_node_to_json(child_name, child))
             .collect(),
+        field_provenance: None,
     }
 }
 
@@ -4071,14 +4072,21 @@ async fn main() -> std::io::Result<()> {
                             .cloned()
                             .unwrap_or_else(|| ("unknown".to_string(), 0, 0));
                         wire::EndpointJson::from_snapshot(endpoint, process_name, pid)
+                            .with_provenance(provenance_on)
                     })
                     .collect();
                 // Sent last in the tick, below.
                 let endpoint_rollup = wire::encode_event(&wire::AgentEvent::EndpointRollup {
                     endpoints,
-                    bounds: endpoint_bounds.into(),
+                    bounds: wire::BoundsJson::from(endpoint_bounds).with_provenance(provenance_on),
                 });
-                let summaries = service_time_stats.lock().unwrap().snapshot();
+                let summaries = service_time_stats
+                    .lock()
+                    .unwrap()
+                    .snapshot()
+                    .into_iter()
+                    .map(|s| s.with_provenance(provenance_on))
+                    .collect();
                 state.push(wire::encode_event(&wire::AgentEvent::ServiceTimeUpdate {
                     summaries,
                 }));
@@ -4094,12 +4102,14 @@ async fn main() -> std::io::Result<()> {
                             .cloned()
                             .unwrap_or_else(|| ("unknown".to_string(), 0, 0));
                         wire::ConversationJson::from_snapshot(conversation, process_name, pid)
+                            .with_provenance(provenance_on)
                     })
                     .collect();
                 let conversation_rollup =
                     wire::encode_event(&wire::AgentEvent::ConversationRollup {
                         conversations,
-                        bounds: conversation_bounds.into(),
+                        bounds: wire::BoundsJson::from(conversation_bounds)
+                            .with_provenance(provenance_on),
                     });
 
                 // Per-layer aggregates for the layer_update event, accumulated
@@ -4249,7 +4259,10 @@ async fn main() -> std::io::Result<()> {
                 // JAM-13: measured protocol hierarchy, cumulative since
                 // capture start — see flow::ProtocolNode's doc comment for
                 // why this is never derived from `snapshots` above.
-                let hierarchy_json = protocol_node_to_json("Capture", &protocol_hierarchy);
+                let mut hierarchy_json = protocol_node_to_json("Capture", &protocol_hierarchy);
+                if provenance_on {
+                    wire::label_protocol_tree(&mut hierarchy_json, 0);
+                }
                 state.push(wire::encode_event(
                     &wire::AgentEvent::ProtocolHierarchyUpdate {
                         hierarchy: Box::new(hierarchy_json),
@@ -4295,6 +4308,7 @@ async fn main() -> std::io::Result<()> {
                         if_dropped: iface.saturating_sub(io_reported.1),
                         unparseable: unparseable.saturating_sub(io_reported.2),
                         evaluation_skipped: io_loss.evaluation_skipped.swap(0, Ordering::Relaxed),
+                        field_provenance: None,
                     };
                     io_reported = (kernel, iface, unparseable);
                     let (lines, rest) = capture_agent::io_series::build_lines(
@@ -4302,6 +4316,7 @@ async fn main() -> std::io::Result<()> {
                         io_pieces,
                         loss,
                         io_loss.take_backlog(),
+                        provenance_on,
                     );
                     io_carry = rest;
                     for line in lines {
@@ -5000,7 +5015,7 @@ where
                                 // next control line is read only after this write
                                 // returns, so a connection holds at most one unflushed
                                 // reply.
-                                if let Some(reply) = wire::answer_tcp_samples(flow_table, &request, wire::TCP_SAMPLES_MAX_LINE_BYTES) {
+                                if let Some(reply) = wire::answer_tcp_samples(flow_table, &request, wire::TCP_SAMPLES_MAX_LINE_BYTES, capture_agent::model::provenance::enabled_from_env()) {
                                     if write_half.write_all(reply.as_bytes()).await.is_err() {
                                         break;
                                     }
@@ -7708,6 +7723,7 @@ mod tcp_samples_reply_path_tests {
                 _ => unreachable!(),
             },
             wire::TCP_SAMPLES_MAX_LINE_BYTES,
+            false,
         )
         .unwrap();
         let buffer = 1024;

@@ -1,0 +1,33 @@
+{"type":"protocol_hierarchy_update","hierarchy":
+{"name":"Capture","bytes":140,"packets":2,"children":[
+ {"name":"Ethernet","bytes":140,"packets":2,"children":[
+  {"name":"IP","bytes":140,"packets":2,"children":[
+   {"name":"TCP","bytes":100,"packets":1,"children":[
+    {"name":"HTTPS/TLS","bytes":100,"packets":1,"children":[],
+     "fieldProvenance":{
+      "bytes":{"label":"calculated","confidence":"high","method":"sum/1"},
+      "children":"observed",
+      "name":{"label":"inferred","confidence":"low","source":"capture","method":"app_protocol/1","reasons":["heuristic"]},
+      "packets":{"label":"calculated","confidence":"high","method":"sum/1"}}}],
+    "fieldProvenance":{
+     "bytes":{"label":"calculated","confidence":"high","method":"sum/1"},
+     "name":"observed",
+     "packets":{"label":"calculated","confidence":"high","method":"sum/1"}}},
+   {"name":"ICMP","bytes":40,"packets":1,"children":[],
+    "fieldProvenance":{
+     "bytes":{"label":"calculated","confidence":"high","method":"sum/1"},
+     "children":"observed",
+     "name":"observed",
+     "packets":{"label":"calculated","confidence":"high","method":"sum/1"}}}],
+   "fieldProvenance":{
+    "bytes":{"label":"calculated","confidence":"high","method":"sum/1"},
+    "name":"observed",
+    "packets":{"label":"calculated","confidence":"high","method":"sum/1"}}}],
+  "fieldProvenance":{
+   "bytes":{"label":"calculated","confidence":"high","method":"sum/1"},
+   "name":"observed",
+   "packets":{"label":"calculated","confidence":"high","method":"sum/1"}}}],
+ "fieldProvenance":{
+  "bytes":{"label":"calculated","confidence":"high","method":"sum/1"},
+  "name":"observed",
+  "packets":{"label":"calculated","confidence":"high","method":"sum/1"}}}}

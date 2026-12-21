@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::display_filter::{self, Compiled};
 use crate::fields::Field;
@@ -323,6 +323,9 @@ pub struct Piece {
     pub frames: u64,
     /// Indexed like the set's series.
     pub series: Vec<SeriesPiece>,
+    /// KAN-215: the batch this piece was first emitted in reported capture
+    /// drops. Kept when the piece is carried to a later tick.
+    pub drops: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -492,6 +495,7 @@ impl Accumulator {
             from_ms,
             to_ms,
             reason,
+            field_provenance: None,
         });
     }
 
@@ -570,6 +574,7 @@ impl Accumulator {
             not_observed: std::mem::take(&mut self.not_observed),
             frames,
             series,
+            drops: false,
         }
     }
 }
@@ -670,15 +675,59 @@ const SERIES_OVERHEAD_BYTES: usize = 64 + MAX_ID_LEN;
 const NOT_OBSERVED_BYTES: usize = 96;
 const MESSAGE_OVERHEAD_BYTES: usize = 512;
 
+/// `,"fieldProvenance":` plus the serialized map: the bytes one map adds.
+fn map_bytes(map: &crate::model::FieldProvenance) -> usize {
+    ",\"\":".len()
+        + crate::model::provenance::MAP_KEY.len()
+        + serde_json::to_string(map).map_or(0, |s| s.len())
+}
+
+/// KAN-215: bytes the maps add to a line, beyond its rows: the top-level
+/// map at its largest (both arrays empty) plus `loss`'s. Measured from the
+/// labellers' own output, never hand-counted.
+fn provenance_line_overhead() -> usize {
+    static BYTES: OnceLock<usize> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        let empty = IoBucketsJson {
+            revision: 0,
+            epoch: String::new(),
+            bucket_ms: 0,
+            covered_from_ms: 0,
+            covered_to_ms: 0,
+            not_observed: Vec::new(),
+            loss: IoLossJson::default(),
+            series: Vec::new(),
+            field_provenance: None,
+        };
+        map_bytes(&crate::wire::io_buckets_provenance(&empty))
+            + map_bytes(&crate::wire::io_loss_provenance())
+    })
+}
+
+/// One series row's map, at its largest (with `capture_drops`).
+fn provenance_series_overhead() -> usize {
+    static BYTES: OnceLock<usize> = OnceLock::new();
+    *BYTES.get_or_init(|| map_bytes(&crate::wire::io_series_provenance(true)))
+}
+
+/// One `notObserved` row's map.
+fn provenance_gap_overhead() -> usize {
+    static BYTES: OnceLock<usize> = OnceLock::new();
+    *BYTES.get_or_init(|| map_bytes(&crate::wire::io_gap_provenance()))
+}
+
 struct LineBuilder {
     msg: IoBucketsJson,
     late_scalar: Vec<u64>,
     late_maps: Vec<BTreeMap<u64, (u64, u64)>>,
     estimate: usize,
+    provenance: bool,
+    /// The batch reported capture drops (KAN-215 `capture_drops`).
+    drops: bool,
 }
 
 impl LineBuilder {
-    fn new(epoch: &str, piece: &Piece, loss: IoLossJson) -> Self {
+    fn new(epoch: &str, piece: &Piece, loss: IoLossJson, provenance: bool) -> Self {
         let set_ids = piece.ids.as_slice();
         LineBuilder {
             msg: IoBucketsJson {
@@ -696,17 +745,32 @@ impl LineBuilder {
                         late: 0,
                         late_buckets: Vec::new(),
                         buckets: Vec::new(),
+                        field_provenance: None,
                     })
                     .collect(),
+                field_provenance: None,
             },
             late_scalar: vec![0; set_ids.len()],
             late_maps: vec![BTreeMap::new(); set_ids.len()],
-            estimate: MESSAGE_OVERHEAD_BYTES + set_ids.len() * SERIES_OVERHEAD_BYTES,
+            estimate: MESSAGE_OVERHEAD_BYTES
+                + set_ids.len() * SERIES_OVERHEAD_BYTES
+                + if provenance {
+                    provenance_line_overhead() + set_ids.len() * provenance_series_overhead()
+                } else {
+                    0
+                },
+            provenance,
+            drops: false,
         }
     }
 
-    fn piece_cost(piece: &Piece) -> usize {
-        piece.not_observed.len() * NOT_OBSERVED_BYTES
+    fn piece_cost(&self, piece: &Piece) -> usize {
+        let gap_bytes = if self.provenance {
+            NOT_OBSERVED_BYTES + provenance_gap_overhead()
+        } else {
+            NOT_OBSERVED_BYTES
+        };
+        piece.not_observed.len() * gap_bytes
             + piece
                 .series
                 .iter()
@@ -722,11 +786,12 @@ impl LineBuilder {
     }
 
     fn fits(&self, piece: &Piece) -> bool {
-        self.estimate + Self::piece_cost(piece) <= MAX_LINE_BYTES
+        self.estimate + self.piece_cost(piece) <= MAX_LINE_BYTES
     }
 
     fn push(&mut self, piece: Piece) {
-        self.estimate += Self::piece_cost(&piece);
+        self.drops |= piece.drops;
+        self.estimate += self.piece_cost(&piece);
         self.msg.covered_to_ms = piece.covered_to_ms;
         self.msg.not_observed.extend(piece.not_observed);
         for (i, s) in piece.series.into_iter().enumerate() {
@@ -762,6 +827,9 @@ impl LineBuilder {
             }
             s.late = self.late_scalar[i];
         }
+        if self.provenance {
+            crate::wire::label_io_buckets(&mut self.msg, self.drops);
+        }
         let line = crate::wire::encode_event(&crate::wire::AgentEvent::IoBuckets {
             buckets: Box::new(self.msg),
         });
@@ -784,12 +852,16 @@ pub fn build_lines(
     pieces: Vec<Piece>,
     mut loss: IoLossJson,
     backlog: Vec<(u64, u64)>,
+    provenance: bool,
 ) -> (Vec<String>, Vec<Piece>) {
+    // The batch's drops cover every piece in it; a carried piece keeps its own.
+    let drops = loss.kernel_dropped.saturating_add(loss.if_dropped) > 0;
     let mut lines = Vec::new();
     let mut current: Option<LineBuilder> = None;
     let mut backlog = Some(backlog);
     let mut iter = pieces.into_iter();
     while let Some(mut piece) = iter.next() {
+        piece.drops |= drops;
         if let Some(spans) = backlog.take() {
             piece
                 .not_observed
@@ -797,6 +869,7 @@ pub fn build_lines(
                     from_ms,
                     to_ms,
                     reason: "backlog",
+                    field_provenance: None,
                 }));
         }
         let continues = current.as_ref().is_some_and(|b| {
@@ -809,11 +882,19 @@ pub fn build_lines(
                 lines.push(done.finish());
                 if lines.len() == MAX_LINES_PER_TICK {
                     let mut rest = vec![piece];
-                    rest.extend(iter);
+                    rest.extend(iter.map(|mut p| {
+                        p.drops |= drops;
+                        p
+                    }));
                     return (lines, rest);
                 }
             }
-            current = Some(LineBuilder::new(epoch, &piece, std::mem::take(&mut loss)));
+            current = Some(LineBuilder::new(
+                epoch,
+                &piece,
+                std::mem::take(&mut loss),
+                provenance,
+            ));
         }
         current.as_mut().unwrap().push(piece);
     }
@@ -1284,6 +1365,7 @@ mod tests {
             vec![a.finalize().unwrap()],
             IoLossJson::default(),
             Vec::new(),
+            false,
         );
         let v: serde_json::Value = serde_json::from_str(lines[0].trim_end()).unwrap();
         assert_eq!(
@@ -1317,12 +1399,14 @@ mod tests {
                     aggregates: vec![max; 10],
                     late_buckets: BTreeMap::new(),
                 }],
+                drops: false,
             })
             .collect();
         let (mut lines, mut rest) =
-            build_lines("4be1a07c", pieces, IoLossJson::default(), Vec::new());
+            build_lines("4be1a07c", pieces, IoLossJson::default(), Vec::new(), false);
         while !rest.is_empty() {
-            let (more, left) = build_lines("4be1a07c", rest, IoLossJson::default(), Vec::new());
+            let (more, left) =
+                build_lines("4be1a07c", rest, IoLossJson::default(), Vec::new(), false);
             lines.extend(more);
             rest = left;
         }
@@ -1333,6 +1417,233 @@ mod tests {
             total += v["series"][0]["buckets"].as_array().unwrap().len();
         }
         assert_eq!(total, 2_000);
+    }
+
+    // ---- KAN-215: fieldProvenance ----
+
+    fn provenance_piece() -> Piece {
+        Piece {
+            revision: 1,
+            ids: Arc::new(vec!["all".to_string(), "win".to_string()]),
+            covered_from_ms: 1_000,
+            covered_to_ms: 2_000,
+            not_observed: vec![IoNotObservedJson {
+                from_ms: 1_200,
+                to_ms: 1_300,
+                reason: "backlog",
+                field_provenance: None,
+            }],
+            frames: 3,
+            series: vec![
+                SeriesPiece {
+                    buckets: vec![[1_000, 2, 120]],
+                    aggregates: Vec::new(),
+                    late_buckets: BTreeMap::from([(900, (1, 60))]),
+                },
+                SeriesPiece {
+                    buckets: vec![[1_000, 1, 60]],
+                    aggregates: vec![IoAggregate {
+                        count: 1,
+                        sum: 7,
+                        min: Some(7),
+                        max: Some(7),
+                    }],
+                    late_buckets: BTreeMap::new(),
+                },
+            ],
+            drops: false,
+        }
+    }
+
+    fn provenance_loss() -> IoLossJson {
+        IoLossJson {
+            kernel_dropped: 3,
+            ..IoLossJson::default()
+        }
+    }
+
+    fn one_line(piece: Piece, loss: IoLossJson, provenance: bool) -> serde_json::Value {
+        let (lines, rest) = build_lines("4be1a07c", vec![piece], loss, Vec::new(), provenance);
+        assert!(rest.is_empty());
+        assert_eq!(lines.len(), 1);
+        serde_json::from_str(lines[0].trim_end()).unwrap()
+    }
+
+    #[test]
+    fn io_buckets_fixture() {
+        use crate::model::provenance::{stripped, uncovered};
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/provenance/io_buckets.json"))
+                .unwrap();
+        assert_eq!(
+            one_line(provenance_piece(), provenance_loss(), true),
+            fixture
+        );
+        let off = one_line(provenance_piece(), provenance_loss(), false);
+        assert_eq!(off, stripped(&fixture));
+        assert!(!off.to_string().contains("fieldProvenance"));
+        let gaps = uncovered(&fixture, crate::wire::IO_BUCKETS_STRUCTURAL);
+        assert!(gaps.is_empty(), "{gaps:?}");
+    }
+
+    #[test]
+    fn io_buckets_empty_arrays_get_entries() {
+        let piece = Piece {
+            revision: 1,
+            ids: Arc::new(Vec::new()),
+            covered_from_ms: 0,
+            covered_to_ms: 100,
+            not_observed: Vec::new(),
+            frames: 0,
+            series: Vec::new(),
+            drops: false,
+        };
+        let v = one_line(piece, IoLossJson::default(), true);
+        for f in ["series", "notObserved"] {
+            assert_eq!(v[f], serde_json::json!([]), "{f}");
+            assert_eq!(
+                v["fieldProvenance"][f],
+                serde_json::json!({"label": "observed", "confidence": "high", "source": "agent"}),
+                "{f}"
+            );
+        }
+        let gaps = crate::model::provenance::uncovered(&v, crate::wire::IO_BUCKETS_STRUCTURAL);
+        assert!(gaps.is_empty(), "{gaps:?}");
+    }
+
+    /// Drop counts travel on a batch's first line only, but they cover the
+    /// whole batch's interval: every line's buckets carry `capture_drops`.
+    #[test]
+    fn io_buckets_drops_mark_every_line_of_the_batch() {
+        let mut second = provenance_piece();
+        second.revision = 2; // a new revision starts a new line
+        second.covered_from_ms = 2_000;
+        second.covered_to_ms = 3_000;
+        second.not_observed.clear();
+        let (lines, rest) = build_lines(
+            "4be1a07c",
+            vec![provenance_piece(), second],
+            provenance_loss(),
+            Vec::new(),
+            true,
+        );
+        assert!(rest.is_empty());
+        assert_eq!(lines.len(), 2);
+        for line in &lines {
+            let v: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+            for s in v["series"].as_array().unwrap() {
+                assert_eq!(
+                    s["fieldProvenance"]["buckets"]["reasons"],
+                    serde_json::json!(["capture_drops"]),
+                    "{line}"
+                );
+            }
+        }
+    }
+
+    /// Pieces carried to the next tick keep the drops of the batch they
+    /// were counted in, even when the next tick reports none.
+    #[test]
+    fn io_buckets_carried_pieces_keep_their_batch_drops() {
+        let pieces: Vec<Piece> = (0..(MAX_LINES_PER_TICK as u32 + 2))
+            .map(|i| {
+                let mut p = provenance_piece();
+                p.revision = i + 1; // one line per piece
+                p.covered_from_ms = 1_000 * (i as u64 + 1);
+                p.covered_to_ms = 1_000 * (i as u64 + 2);
+                p
+            })
+            .collect();
+        let (_, rest) = build_lines("4be1a07c", pieces, provenance_loss(), Vec::new(), true);
+        assert!(!rest.is_empty());
+        let (carried, _) = build_lines("4be1a07c", rest, IoLossJson::default(), Vec::new(), true);
+        for line in &carried {
+            let v: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+            for s in v["series"].as_array().unwrap() {
+                assert_eq!(
+                    s["fieldProvenance"]["buckets"]["reasons"],
+                    serde_json::json!(["capture_drops"]),
+                    "{line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn io_buckets_without_drops_carry_no_capture_drops() {
+        let v = one_line(provenance_piece(), IoLossJson::default(), true);
+        assert_eq!(
+            v["series"][0]["fieldProvenance"]["buckets"],
+            serde_json::json!({"label": "calculated", "confidence": "high", "method": "bucket/1"})
+        );
+    }
+
+    /// Review focus 1: the worst-case line, with every map, stays within
+    /// `MAX_LINE_BYTES`, and no bucket is lost.
+    #[test]
+    fn io_buckets_lines_stay_bounded_with_provenance() {
+        let max = IoAggregate {
+            count: u64::MAX,
+            sum: u128::MAX,
+            min: Some(u64::MAX),
+            max: Some(u64::MAX),
+        };
+        let ids = Arc::new(
+            (0..MAX_IO_SERIES)
+                .map(|i| format!("{i}").repeat(MAX_ID_LEN))
+                .collect::<Vec<_>>(),
+        );
+        let pieces: Vec<Piece> = (0..400u64)
+            .map(|i| Piece {
+                revision: u32::MAX,
+                ids: ids.clone(),
+                covered_from_ms: i * 1_000,
+                covered_to_ms: (i + 1) * 1_000,
+                not_observed: vec![
+                    IoNotObservedJson {
+                        from_ms: u64::MAX,
+                        to_ms: u64::MAX,
+                        reason: "backlog",
+                        field_provenance: None,
+                    };
+                    2
+                ],
+                frames: 10,
+                series: (0..MAX_IO_SERIES)
+                    .map(|s| SeriesPiece {
+                        buckets: vec![[u64::MAX; 3]; 4],
+                        aggregates: if s % 2 == 0 { vec![max; 4] } else { Vec::new() },
+                        late_buckets: BTreeMap::from([(u64::MAX - i, (u64::MAX, u64::MAX))]),
+                    })
+                    .collect(),
+                drops: false,
+            })
+            .collect();
+        let loss = IoLossJson {
+            kernel_dropped: u64::MAX,
+            if_dropped: u64::MAX,
+            unparseable: u64::MAX,
+            evaluation_skipped: u64::MAX,
+            field_provenance: None,
+        };
+        let backlog = vec![(u64::MAX, u64::MAX); MAX_BACKLOG_SPANS];
+        let (mut lines, mut rest) = build_lines("4be1a07c", pieces, loss, backlog, true);
+        while !rest.is_empty() {
+            let (more, left) =
+                build_lines("4be1a07c", rest, IoLossJson::default(), Vec::new(), true);
+            lines.extend(more);
+            rest = left;
+        }
+        let mut total = 0;
+        for line in &lines {
+            assert!(line.len() <= MAX_LINE_BYTES, "{} bytes", line.len());
+            let v: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+            assert!(v["fieldProvenance"].is_object());
+            for s in v["series"].as_array().unwrap() {
+                total += s["buckets"].as_array().unwrap().len();
+            }
+        }
+        assert_eq!(total, 400 * MAX_IO_SERIES * 4);
     }
 
     fn us(ms: u64) -> u64 {
@@ -1504,7 +1815,8 @@ mod tests {
             vec![IoNotObservedJson {
                 from_ms: 1_050,
                 to_ms: 1_080,
-                reason: "interface_switch"
+                reason: "interface_switch",
+                field_provenance: None,
             }]
         );
         assert!(a.advance(2_000).is_none());
@@ -1611,7 +1923,7 @@ mod tests {
         let mut lines = Vec::new();
         let mut rest = pieces;
         while !rest.is_empty() {
-            let (l, r) = build_lines("4be1a07c", rest, IoLossJson::default(), Vec::new());
+            let (l, r) = build_lines("4be1a07c", rest, IoLossJson::default(), Vec::new(), false);
             assert!(l.len() <= MAX_LINES_PER_TICK);
             lines.extend(l);
             rest = r;
@@ -1637,18 +1949,21 @@ mod tests {
             not_observed: Vec::new(),
             frames: 0,
             series: vec![SeriesPiece::default()],
+            drops: false,
         };
         let loss = IoLossJson {
             kernel_dropped: 3,
             if_dropped: 0,
             unparseable: 2,
             evaluation_skipped: 1,
+            field_provenance: None,
         };
         let (lines, rest) = build_lines(
             "4be1a07c",
             vec![p(1, 0, 100), p(1, 100, 200), p(2, 200, 300)],
             loss,
             vec![(5, 6)],
+            false,
         );
         assert!(rest.is_empty());
         assert_eq!(lines.len(), 2);
@@ -1683,8 +1998,15 @@ mod tests {
                 aggregates: Vec::new(),
                 late_buckets: late,
             }],
+            drops: false,
         };
-        let (lines, _) = build_lines("4be1a07c", vec![piece], IoLossJson::default(), Vec::new());
+        let (lines, _) = build_lines(
+            "4be1a07c",
+            vec![piece],
+            IoLossJson::default(),
+            Vec::new(),
+            false,
+        );
         let v: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
         assert_eq!(
             v["series"][0]["lateBuckets"].as_array().unwrap().len(),
@@ -1709,6 +2031,7 @@ mod tests {
                     aggregates: Vec::new(),
                     late_buckets: BTreeMap::new(),
                 }],
+                drops: false,
             };
             loss.record_backlog(&piece);
         }

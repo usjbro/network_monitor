@@ -231,9 +231,13 @@ export interface TcpSample {
 // was not captured, so sequence is relative to the first seen segment.
 export type TcpSamplesRelativeTo = 'isn' | 'firstSeen' | 'unknown';
 
+// KAN-215, PROVENANCE=1: `fieldProvenance` covers the reply's own fields;
+// the agent's column map for `samples` (one map for every sample) is
+// `samplesFieldProvenance`, and `head` carries its columns' map. All absent
+// with the flag off.
 export type TcpSamplesPage =
-  | { found: false; connectionId: string }
-  | { found: true; stale: true; connectionId: string; generation: string }
+  | { found: false; connectionId: string; fieldProvenance?: FieldProvenance }
+  | { found: true; stale: true; connectionId: string; generation: string; fieldProvenance?: FieldProvenance }
   | {
       found: true;
       stale: false;
@@ -241,8 +245,8 @@ export type TcpSamplesPage =
       generation: string;
       handshakeSeen: boolean;
       // null: scaling not negotiated in a captured handshake; windows are raw.
-      windowScale: { local: number; remote: number } | null;
-      seqBase: { outbound: number; inbound: number };
+      windowScale: { local: number; remote: number; fieldProvenance?: FieldProvenance } | null;
+      seqBase: { outbound: number; inbound: number; fieldProvenance?: FieldProvenance };
       relativeTo: TcpSamplesRelativeTo;
       firstIndex: number;
       // Index to ask for next.
@@ -254,10 +258,12 @@ export type TcpSamplesPage =
       samples: TcpSample[];
       // KAN-130: the ring's pinned first samples that `samples` no longer
       // covers (sent only when the request asked for them); null otherwise.
-      head: { firstIndex: number; samples: TcpSample[] } | null;
+      head: { firstIndex: number; samples: TcpSample[]; fieldProvenance?: FieldProvenance } | null;
       // Labels on samples in `head` or `samples`, in index order. [] from an
       // agent that predates KAN-130.
       labels: TcpSampleLabel[];
+      samplesFieldProvenance?: FieldProvenance;
+      fieldProvenance?: FieldProvenance;
     };
 
 // KAN-130: a short, display-safe description of one sampled segment.
@@ -402,6 +408,8 @@ export interface IoNotObserved {
   fromMs: number;
   toMs: number;
   reason: IoNotObservedReason;
+  // KAN-215, PROVENANCE=1: per-field provenance; absent with the flag off.
+  fieldProvenance?: FieldProvenance;
 }
 
 export interface IoSeriesBuckets {
@@ -411,6 +419,8 @@ export interface IoSeriesBuckets {
   // Late frames attributed to their original bucket.
   lateBuckets: IoPlainBucket[];
   buckets: IoBucket[];
+  // KAN-215, PROVENANCE=1: per-field provenance; absent with the flag off.
+  fieldProvenance?: FieldProvenance;
 }
 
 export interface IoBuckets {
@@ -422,8 +432,16 @@ export interface IoBuckets {
   coveredFromMs: number;
   coveredToMs: number;
   notObserved: IoNotObserved[];
-  loss: { kernelDropped: number; ifDropped: number; unparseable: number; evaluationSkipped: number };
+  loss: {
+    kernelDropped: number;
+    ifDropped: number;
+    unparseable: number;
+    evaluationSkipped: number;
+    fieldProvenance?: FieldProvenance;
+  };
   series: IoSeriesBuckets[];
+  // KAN-215, PROVENANCE=1: per-field provenance; absent with the flag off.
+  fieldProvenance?: FieldProvenance;
 }
 
 // Measured protocol hierarchy (JAM-13), from the agent's
@@ -439,6 +457,8 @@ export interface ProtocolNode {
   bytes: number;
   packets: number;
   children: ProtocolNode[];
+  // KAN-215, PROVENANCE=1: per-field provenance; absent with the flag off.
+  fieldProvenance?: FieldProvenance;
 }
 
 // Expert Info (JAM-12): an annotated observation from the agent, never a
@@ -472,6 +492,8 @@ export interface ServiceTimeSummary {
   sampleCount: number;
   medianUs?: number;
   p95Us?: number;
+  // KAN-215, PROVENANCE=1: per-field provenance; absent with the flag off.
+  fieldProvenance?: FieldProvenance;
 }
 
 // Whether this agent process is capturing live traffic or replaying a
@@ -601,6 +623,8 @@ export interface Endpoint {
   pid: number;
   ja3Label?: string;
   enrichment?: NetworkConnection['enrichment'];
+  // KAN-215, PROVENANCE=1: per-field provenance; absent with the flag off.
+  fieldProvenance?: FieldProvenance;
 }
 
 // Per-(local,remote)-pair traffic rollup (JAM-14), from the agent's
@@ -628,6 +652,8 @@ export interface Conversation {
   pid: number;
   ja3Label?: string;
   enrichment?: NetworkConnection['enrichment'];
+  // KAN-215, PROVENANCE=1: per-field provenance; absent with the flag off.
+  fieldProvenance?: FieldProvenance;
 }
 
 export interface RollupTraffic {
@@ -635,6 +661,8 @@ export interface RollupTraffic {
   txBytes: number;
   rxPackets: number;
   txPackets: number;
+  // KAN-215, PROVENANCE=1: per-field provenance; absent with the flag off.
+  fieldProvenance?: FieldProvenance;
 }
 
 // What one rollup event leaves out (KAN-131, design D4). Counters are since
@@ -649,6 +677,8 @@ export interface RollupBounds {
   horizonMs: number | null; // latest lastSeenMs among evicted keys
   totals: RollupTraffic;
   evicted: RollupTraffic;
+  // KAN-215, PROVENANCE=1: per-field provenance; absent with the flag off.
+  fieldProvenance?: FieldProvenance;
 }
 
 // `rows` keep the order sent: array position is the last ranking tie-break.
