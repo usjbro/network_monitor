@@ -162,3 +162,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-17: KAN-210 merged (#426) and Done; follow-ups in KAN-444. KAN-215 (provenance) started: James chose a provenance map on every wire event; spec first, to James.
 - 2026-12-19: KAN-215 phase 1 merged (#427); follow-ups in KAN-445. Phase 2 (rollups and series) started. James: the dashboard-first reorder waits until all four KAN-215 phases are done.
 - 2026-12-21: KAN-215 phase 2 merged (#428, `bdf62f2`); minors in KAN-445. Phase 3 (capture and coverage) started; plan to James first.
+- 2026-12-21: KAN-215 phase 3 merged (#429, `a925e9d`); minors in KAN-445. Phase 4 (scan and security) started; plan to James first.
