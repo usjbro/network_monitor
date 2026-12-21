@@ -1,5 +1,5 @@
 // KAN-418: the relay's file store for dashboard configuration.
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -137,6 +137,23 @@ describe('DashboardStore', () => {
     } finally {
       await fs.chmod(file(bad.id), 0o600);
     }
+  });
+
+  it('a failed backup write leaves no partial backup and the main file unchanged', async () => {
+    const d = await created(store());
+    const { name, ...rest } = d;
+    const v0 = JSON.stringify({ ...rest, schemaVersion: 0, title: name });
+    await fs.writeFile(file(d.id), v0, { mode: 0o600 });
+    const rename: Migration = ({ title, ...doc }) => ({ ...doc, schemaVersion: 1, name: title });
+    const s = store({ registry: { 0: rename }, current: 1 });
+    const realLink = fs.link;
+    const spy = vi.spyOn(fs, 'link').mockRejectedValueOnce(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
+    await expect(s.save(d.id, d, 0)).rejects.toThrow('disk full');
+    expect(await fs.readFile(file(d.id), 'utf8')).toBe(v0);
+    expect((await fs.readdir(dir)).filter((n) => n.includes('.v0.'))).toEqual([]);
+    spy.mockImplementation(realLink);
+    expect(await s.save(d.id, d, 0)).toMatchObject({ ok: true });
+    expect(await fs.readFile(join(dir, `${d.id}.v0.json`), 'utf8')).toBe(v0);
   });
 
   it('a symlinked file is reported corrupt and never read', async () => {

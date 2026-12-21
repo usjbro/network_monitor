@@ -47,6 +47,13 @@ describe('dashboard draft', () => {
     expect(acceptSaved(s1, next, s1.draft)).toEqual({ saved: next, draft: next, dirty: false });
   });
 
+  it('acceptSaved after a discard during the save takes the server version, clean', () => {
+    const sentState = editDraft(openDraft(validDashboard()), (d) => ({ ...d, name: 'Office' }));
+    const discarded = discardDraft(sentState);
+    const saved = { ...sentState.draft, revision: 1 };
+    expect(acceptSaved(discarded, saved, sentState.draft)).toEqual({ saved, draft: saved, dirty: false });
+  });
+
   it('acceptSaved keeps edits made after the save was sent, with the server fields from the saved version', () => {
     const sentState = editDraft(openDraft(validDashboard()), (d) => ({ ...d, name: 'Office' }));
     const sent = sentState.draft;

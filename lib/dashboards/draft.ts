@@ -38,7 +38,10 @@ export function discardDraft(state: DraftState): DraftState {
  * timestamps) instead of replacing them with what was saved.
  */
 export function acceptSaved(state: DraftState, saved: Dashboard, sent: Dashboard): DraftState {
-  if (canonical(state.draft) === canonical(sent)) return openDraft(saved);
+  const now = canonical(state.draft);
+  // Unchanged since it was sent, or discarded back to the old saved version
+  // while the save was in flight: either way the server's version is the draft.
+  if (now === canonical(sent) || now === canonical(state.saved)) return openDraft(saved);
   const draft: Dashboard = {
     ...structuredClone(state.draft),
     schemaVersion: saved.schemaVersion,

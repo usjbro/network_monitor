@@ -41,15 +41,17 @@ export function useDashboardDraft(id: string, opts: { fetcher?: Fetcher } = {}):
   const current = loaded?.id === id ? loaded : null;
   const state = current?.state ?? null;
 
+  // The latest draft, written synchronously by every change, so a handler that
+  // calls edit() and then save() sends the edited draft.
   const stateRef = useRef<DraftState | null>(null);
-  useEffect(() => {
-    stateRef.current = state;
-  }, [state]);
 
   useEffect(() => {
     let live = true;
+    stateRef.current = null;
     const done = (next: Omit<Loaded, 'id'>) => {
-      if (live) setLoaded({ id, ...next });
+      if (!live) return;
+      stateRef.current = next.state;
+      setLoaded({ id, ...next });
     };
     (async () => {
       try {
@@ -83,8 +85,13 @@ export function useDashboardDraft(id: string, opts: { fetcher?: Fetcher } = {}):
   }, [dirty]);
 
   const update = useCallback(
-    (change: (s: DraftState) => DraftState) =>
-      setLoaded((l) => (l && l.id === id && l.state ? { ...l, state: change(l.state) } : l)),
+    (change: (s: DraftState) => DraftState) => {
+      const cur = stateRef.current;
+      if (!cur) return;
+      const next = change(cur);
+      stateRef.current = next;
+      setLoaded((l) => (l && l.id === id && l.state ? { ...l, state: next } : l));
+    },
     [id],
   );
 
@@ -94,11 +101,16 @@ export function useDashboardDraft(id: string, opts: { fetcher?: Fetcher } = {}):
   const save = useCallback(async (): Promise<SaveOutcome> => {
     const s = stateRef.current;
     if (!s) return { ok: false, reason: 'read_only' };
-    const res = await fetcher(`/api/dashboards/${id}`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ dashboard: s.draft, baseRevision: s.saved.revision }),
-    });
+    let res: Response;
+    try {
+      res = await fetcher(`/api/dashboards/${id}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ dashboard: s.draft, baseRevision: s.saved.revision }),
+      });
+    } catch {
+      return { ok: false, reason: 'network' }; // the draft stays as it was
+    }
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { ok: false, reason: body?.error ?? `HTTP ${res.status}` };
     update((prev) => acceptSaved(prev, body.dashboard, s.draft));

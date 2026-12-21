@@ -101,6 +101,36 @@ describe('useDashboardDraft', () => {
     expect(leave()).toBe(true);
   });
 
+  it('edit then save in the same handler sends the edited draft', async () => {
+    const fetcher = fetcherFor(
+      json(200, { status: 'ok', dashboard: validDashboard(), migratedFrom: null }),
+      json(200, { dashboard: { ...validDashboard(), name: 'Office', revision: 1 } }),
+    );
+    const { result } = await loaded(fetcher);
+    await act(async () => {
+      result.current.edit((d) => ({ ...d, name: 'Office' }));
+      await result.current.save();
+    });
+    expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body)).dashboard.name).toBe('Office');
+    expect(result.current.state?.dirty).toBe(false);
+  });
+
+  it('a network failure on save returns a failed outcome and keeps the draft', async () => {
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'PUT') throw new TypeError('Failed to fetch');
+      return json(200, { status: 'ok', dashboard: validDashboard(), migratedFrom: null });
+    });
+    const { result } = await loaded(fetcher as unknown as ReturnType<typeof fetcherFor>);
+    act(() => result.current.edit((d) => ({ ...d, name: 'Office' })));
+    let outcome;
+    await act(async () => {
+      outcome = await result.current.save();
+    });
+    expect(outcome).toEqual({ ok: false, reason: 'network' });
+    expect(result.current.state?.draft.name).toBe('Office');
+    expect(result.current.state?.dirty).toBe(true);
+  });
+
   it('on 409 revision, save keeps the draft and the saved version unchanged', async () => {
     const fetcher = fetcherFor(
       json(200, { status: 'ok', dashboard: validDashboard(), migratedFrom: null }),

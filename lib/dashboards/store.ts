@@ -9,7 +9,7 @@
 import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { atomicWriteJson, SerialWrites } from '@/lib/enrichment/fs-util';
+import { atomicWriteJson, SerialWrites, tempPathFor } from '@/lib/enrichment/fs-util';
 import { MIGRATIONS, migrate, type MigrateResult, type Migration } from './migrate';
 import {
   CURRENT_SCHEMA_VERSION,
@@ -250,11 +250,20 @@ export class DashboardStore {
     return { result, raw };
   }
 
+  // Written whole to a temp file, then linked into place, so a crash never
+  // leaves a partial backup; link refuses to replace an existing backup (the
+  // first copy is kept). A failed backup fails the save before the main file
+  // is touched.
   private async keepOldVersion(id: string, version: number, raw: string): Promise<void> {
+    const backup = join(this.dir, `${id}.v${version}.json`);
+    const tmp = tempPathFor(join(this.dir, `${id}.json`));
+    await fs.writeFile(tmp, raw, { mode: 0o600, flag: 'wx' });
     try {
-      await fs.writeFile(join(this.dir, `${id}.v${version}.json`), raw, { mode: 0o600, flag: 'wx' });
+      await fs.link(tmp, backup);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; // keep the first copy
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    } finally {
+      await fs.rm(tmp, { force: true });
     }
   }
 }
