@@ -997,6 +997,8 @@ Spec: `docs/superpowers/specs/2026-12-13-active-scanning-design.md`; policy: `do
 {"type":"scan_job","id":"sj-1765700000000-0","method":"tcp_connect","state":"failed","scope":"lab","requested":["192.0.2.0/28"],"effectiveCount":16,"portSet":"top100","profile":"normal","ticket":"CHG-1","clientRef":"ui-1","failure":{"reason":"method_unavailable","detail":"this build has no tcp_connect probes"},"queuedAtMs":1765700000500,"endedAtMs":1765700000501}
 ```
 
+**`fieldProvenance` (KAN-215, additive, `PROVENANCE=1`).** On the job and its `failure`, here and in `scan_job_list` and `scan_job_detail` (whose results carry theirs too). `requested` and `clientRef` are request echoes and structural; `effectiveCount` is `calculated` `scan_scope/1`; the rest `observed`/`agent`. The scan store never holds a map. Absent with the flag off. Example: `capture-agent/tests/fixtures/provenance/scan_job.json`.
+
 **`scan_error`**: one refused scan control. No job is created. `rule` is present for `rejected` (the policy rule that blocked it, from `docs/active-scanning-policy.md`) and `policy_unavailable`.
 
 ```json
@@ -1029,6 +1031,8 @@ Spec: `docs/superpowers/specs/2026-12-13-active-scanning-design.md`; policy: `do
 {"type":"scan_backoff","jobId":"sj-1765700000000-0","action":"halved","reason":"capture drops rose during the job","at":1765700001000}
 ```
 
+**`fieldProvenance` (KAN-215, additive, `PROVENANCE=1`).** `scan_result` and each of its ports, and `scan_change`, carry maps: a probe's `evidence` and a change's `before`/`after` are `measured`/`scan`, a port's `state` `inferred` `port_state/1` and a change's `kind` `inferred` `scan_diff/1`; `jobId` is structural. Their producers (KAN-406, KAN-410) send `labelled()` copies when the flag is on, as `scan_job` does. Examples: `capture-agent/tests/fixtures/provenance/scan_result.json`, `scan_change.json`.
+
 ### Security findings (KAN-414, `SECURITY_FINDINGS=1`)
 
 Spec: `docs/superpowers/specs/2026-12-14-security-findings-design.md`. Sent only when the agent starts with `SECURITY_FINDINGS=1` **and** `RELAY_CALLER_AUTH=1`: findings are as sensitive as the controls that manage them. The relay also drops every `security_*` event unless it runs with `RELAY_CALLER_AUTH=1` itself (`lib/stream-response.ts`). With the flag off, nothing here is sent and `delivery_status` has no new field. Expert Info `finding` events are separate and unchanged. Every example is a fixture in `capture-agent/tests/fixtures/security-wire/`, read by the Rust (`wire.rs` `security_wire_tests`) and TypeScript (`lib/__tests__/security-mapping.test.ts`) tests.
@@ -1040,6 +1044,8 @@ Spec: `docs/superpowers/specs/2026-12-14-security-findings-design.md`. Sent only
 ```json
 {"type":"security_finding","finding":{"id":"sf-1765700000000-0","schemaVersion":1,"grade":"observed_weakness","code":"tls-deprecated-version","detector":{"id":"tls-version","version":"1"},"subjects":[{"kind":"device","ip":"192.168.1.20","mac":"aa:bb:cc:dd:ee:ff"},{"kind":"service","ip":"192.168.1.20","port":443,"transport":"tcp"}],"evidence":[{"kind":"frame","id":"pkt-1765700000000-7","source":"tls-version"},{"kind":"flow","id":"192.168.1.20:443-192.168.1.5:51000-tcp","expired":true}],"confidence":{"level":"high","reason":"ServerHello negotiated TLS 1.0"},"visibilityGaps":["capture_drops"],"summary":"TLS 1.0 negotiated by 192.168.1.20:443","firstSeen":1765700000000,"lastSeen":1765700030000,"occurrences":3,"state":"open"}}
 ```
+
+**`fieldProvenance` (KAN-215, additive, `PROVENANCE=1`).** On the finding, its `confidence` and its `stateChangedBy`, in every broadcast (the prune's `expired` one included) and in `security_finding_list` and `security_finding_detail`. `schemaVersion`, `detector`, `subjects` and `evidence` are structural. The detector's judgement (`code`, `grade`, `confidence`, `visibilityGaps`) is `inferred`/`detector`; `stateChangedBy` is `observed`/`relay`; the agent's own fields are `observed`/`agent`. The findings store never holds a map. Absent with the flag off. Example: `capture-agent/tests/fixtures/provenance/security_finding.json`.
 
 - `id` is `sf-<agentStartMs>-<n>`, never reused across a restart. `firstSeen`, `lastSeen` and `stateChangedAt` are epoch ms.
 - `grade` is one of the six grades below. `code` comes from a closed, additive-only registry (`capture-agent/src/security/model.rs` `CODES`); each detector spec registers its codes in this section. **Registered codes: none yet.** The fixtures' `tls-deprecated-version` is a sample only.

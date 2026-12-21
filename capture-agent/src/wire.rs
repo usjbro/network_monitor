@@ -1386,8 +1386,9 @@ pub struct ScanChangeJson {
     pub field_provenance: Option<crate::model::FieldProvenance>,
 }
 
-/// KAN-215 phase 4: never labelled (`jobId` is a reference, like `flowId`).
-pub const SCAN_STRUCTURAL: &[&str] = &["type", "id", "jobId"];
+/// KAN-215 phase 4: never labelled. `jobId` is a reference, like `flowId`;
+/// `requested` and `clientRef` are request echoes, structural everywhere.
+pub const SCAN_STRUCTURAL: &[&str] = &["type", "id", "jobId", "requested", "clientRef"];
 
 fn scan_measured() -> crate::model::ProvenanceEntry {
     crate::model::ProvenanceEntry::new(crate::model::Label::Measured, "scan")
@@ -1408,16 +1409,12 @@ impl ScanJobJson {
                 &[("requested", &requested), ("scope", &scope)],
             ),
         );
-        m.insert("requested", requested);
         m.insert("scope", scope);
         for k in ["method", "portSet", "profile", "state", "queuedAtMs"] {
             m.insert(k, agent_observed());
         }
         if job.ticket.is_some() {
             m.insert("ticket", agent_observed());
-        }
-        if job.client_ref.is_some() {
-            m.insert("clientRef", agent_observed());
         }
         if job.ended_at_ms.is_some() {
             m.insert("endedAtMs", agent_observed());
@@ -5083,6 +5080,16 @@ mod tests {
             v["fieldProvenance"]["ports"],
             json!({"label": "observed", "confidence": "high", "source": "agent"})
         );
+    }
+
+    // `requested` and `clientRef` are request echoes, structural on every
+    // event (docs/data-model.md).
+    #[test]
+    fn scan_job_request_echoes_are_structural() {
+        let v = encoded(&scan_job(true));
+        assert!(v["fieldProvenance"].get("requested").is_none());
+        assert!(v["fieldProvenance"].get("clientRef").is_none());
+        assert!(SCAN_STRUCTURAL.contains(&"requested") && SCAN_STRUCTURAL.contains(&"clientRef"));
     }
 
     #[test]

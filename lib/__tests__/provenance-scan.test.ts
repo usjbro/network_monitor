@@ -17,7 +17,7 @@ import { fp, load, noMaps, stripped } from './helpers/provenance-fixtures';
 
 // The Rust structural lists (wire.rs SCAN_STRUCTURAL,
 // security::model::FINDING_STRUCTURAL).
-const SCAN = ['type', 'id', 'jobId'];
+const SCAN = ['type', 'id', 'jobId', 'requested', 'clientRef'];
 const FINDING = ['type', 'id', 'schemaVersion', 'detector', 'subjects', 'evidence'];
 
 describe('phase 4 fixtures are fully labelled', () => {

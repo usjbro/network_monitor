@@ -1,3 +1,14 @@
+# KAN-215 provenance phase 4 — 2026-12-21
+
+Branch `KAN-215-provenance-phase4`, macOS, local, before the final review:
+- Rust: `cargo fmt --check` (agent and fuzz), `cargo test --locked` (lib 1,168 passed, 2 ignored; every binary passes), `cargo clippy --all-targets --locked -- -D warnings`: pass. Existing `scan-wire` and `security-wire` fixtures unchanged and passing (flag off is byte-identical).
+- Store tests: with the flag on, scan and findings store lines carry no `fieldProvenance`; a stored line holding a map is read without it.
+- Web: `npx vitest run` 2,776 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass (run from the main checkout's `node_modules`, which the worktree lacks).
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing.
+- Not run yet: the whole-branch review, `/security-review`, `/code-review`. Not run: Playwright (no UI change), `deploy/test-mtls-rejection.sh` (no deploy change).
+
+---
+
 # KAN-215 provenance phase 3 — 2026-12-21
 
 Branch `KAN-215-provenance-phase3`, macOS, local, after the review fix:
@@ -6,7 +17,7 @@ Branch `KAN-215-provenance-phase3`, macOS, local, after the review fix:
 - `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing.
 - Fuzz: only the `display_filter` target was checked (it builds `Field`); the `follow_store` target fails `cargo check` on a missing `audit()` (needs the fuzzing cfg), untouched by this branch.
 - Fresh whole-branch review (Opus): 0 Critical, 1 Important (`ifDropped` labelled `observed`/`os` where libpcap never reports it, i.e. everywhere but Linux) fixed test-first; 4 Minor deferred.
-- Not run: `/security-review`, `/code-review`, Playwright (no UI change), `deploy/test-mtls-rejection.sh` (no deploy change).
+- After the PR opened: `/security-review` no findings; `/code-review` 1 Important (`unanswered-request` timestamp clock) fixed test-first in 19e2b6c; Codex clean; SonarCloud duplication fixed in 10d0b1c. Not run: Playwright (no UI change), `deploy/test-mtls-rejection.sh` (no deploy change).
 
 **Packet cost with `PROVENANCE=1`** (spec "Costs"; for James before merge). `cargo test --locked packet_provenance_size_report -- --ignored --nocapture` builds each packet with the real field builders (`build_packet_fields`, `transaction_fields`) and encodes it with the flag off and on:
 

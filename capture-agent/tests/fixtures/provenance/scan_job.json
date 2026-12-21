@@ -19,11 +19,6 @@
     "reason": "method_unavailable"
   },
   "fieldProvenance": {
-    "clientRef": {
-      "confidence": "high",
-      "label": "observed",
-      "source": "agent"
-    },
     "effectiveCount": {
       "confidence": "high",
       "from": [
@@ -54,11 +49,6 @@
       "source": "agent"
     },
     "queuedAtMs": {
-      "confidence": "high",
-      "label": "observed",
-      "source": "agent"
-    },
-    "requested": {
       "confidence": "high",
       "label": "observed",
       "source": "agent"
