@@ -194,7 +194,10 @@ export function buildStreamResponse(deps: StreamRouteDeps = {}): Response {
           if (complete.length > 0 && enrichmentClient.getMode() === 'background') enrichmentClient.notifyObservedConnections(complete);
         }
       };
-      const delivery = new TabDelivery(write, { agentBaseline: deliveryCounts(client.latestDeliveryStatus?.()) });
+      const delivery = new TabDelivery(write, {
+        agentBaseline: deliveryCounts(client.latestDeliveryStatus?.()),
+        provenance: isProvenanceEnabled(),
+      });
       pump = () => {
         const room = controller.desiredSize;
         if (room !== null && room > 0) delivery.pump(room);

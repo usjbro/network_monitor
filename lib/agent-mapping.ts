@@ -1,5 +1,5 @@
 import { type FieldProvenance, readFieldProvenance } from './model';
-import { AgentStatus, SECURITY_CONFIDENCE_LEVELS, SECURITY_ERROR_REASONS, SECURITY_EVIDENCE_KINDS, SECURITY_FINDING_STATES, SECURITY_GRADES, SECURITY_VISIBILITY_GAPS, SecurityError, SecurityEvidence, SecurityFinding, SecuritySubject, SCAN_BACKOFF_ACTIONS, SCAN_CHANGE_KINDS, SCAN_ERROR_REASONS, SCAN_FAILURE_REASONS, SCAN_PORT_STATES, ScanBackoff, ScanChange, ScanError, ScanJob, ScanJobDetail, ScanJobList, ScanPolicyStatus, ScanPort, ScanResult, ScanRule, MEASUREMENT_ERROR_REASONS, MEASUREMENT_FAILURE_REASONS, MEASUREMENT_STATES, MeasurementError, MeasurementFailure, MeasurementListEntry, MeasurementSample, MeasurementSession, MeasurementState, MeasurementStateUpdate, MeasurementStoreStats, CaptureConfig, CaptureFileStatus, CaptureStats, Conversation, DecryptionDirection, DecryptionStatus, Endpoint, Finding, FOLLOW_LIMITS, FollowDirectionPage, FollowGap, FollowMask, FollowResponse, FollowTurn, IoAggregateBucket, IoAggregateFn, IoBucket, IoBuckets, IoPlainBucket, IoNotObserved, IoNotObservedReason, IoSeriesStatus, NetworkConnection, NetworkInterface, OSILayerInfo, OSILayerNumber, PacketFrame, ProtocolNode, RollupBounds, RollupTraffic, RollupUpdate, ServiceTimeSummary, SystemStats, TCP_LABEL_TEXT_MAX, TCP_SAMPLE_MARK, TcpSample, TcpSampleLabel, TcpSamplesPage, TcpSamplesRelativeTo, TracerouteHop } from './types';
+import { AgentStatus, SECURITY_CONFIDENCE_LEVELS, SECURITY_ERROR_REASONS, SECURITY_EVIDENCE_KINDS, SECURITY_FINDING_STATES, SECURITY_GRADES, SECURITY_VISIBILITY_GAPS, SecurityError, SecurityEvidence, SecurityFinding, SecuritySubject, SCAN_BACKOFF_ACTIONS, SCAN_CHANGE_KINDS, SCAN_ERROR_REASONS, SCAN_FAILURE_REASONS, SCAN_PORT_STATES, ScanBackoff, ScanChange, ScanError, ScanJob, ScanJobDetail, ScanJobList, ScanPolicyStatus, ScanPort, ScanResult, ScanRule, MEASUREMENT_ERROR_REASONS, MEASUREMENT_FAILURE_REASONS, MEASUREMENT_STATES, MeasurementError, MeasurementFailure, MeasurementListEntry, MeasurementSample, MeasurementSession, MeasurementState, MeasurementStateUpdate, MeasurementStoreStats, CaptureConfig, CaptureFileStatus, CaptureStats, Conversation, DecryptionDirection, DecryptionStatus, Endpoint, Finding, FOLLOW_LIMITS, FollowDirectionPage, FollowGap, FollowMask, FollowResponse, FollowTurn, IoAggregateBucket, IoAggregateFn, IoBucket, IoBuckets, IoPlainBucket, IoNotObserved, IoNotObservedReason, IoSeriesStatus, NetworkConnection, NetworkInterface, OSILayerInfo, OSILayerNumber, PacketFrame, ProtocolNode, RollupBounds, RollupTraffic, RollupUpdate, ServiceTimeSummary, SystemStats, TCP_LABEL_TEXT_MAX, TCP_SAMPLE_MARK, TcpSample, TcpSampleLabel, TcpSamplesPage, TcpSamplesRelativeTo, TracerouteHop, WireField } from './types';
 import { STATIC_LAYER_INFO } from './osi-engine';
 
 function requireField<T>(obj: Record<string, unknown>, key: string): T {
@@ -121,6 +121,7 @@ export function mapFindingEvent(json: unknown): Finding {
     summary: requireField(w, 'summary'),
     frameId: w.frameId as string | undefined,
     flowId: w.flowId as string | undefined,
+    ...withFieldProvenance(w),
   };
 }
 
@@ -183,6 +184,7 @@ export function mapCaptureStatsEvent(json: unknown): CaptureStats {
     tcpSampleRings: typeof w.tcpSampleRings === 'number' ? w.tcpSampleRings : undefined,
     tcpSampleRingBytes: typeof w.tcpSampleRingBytes === 'number' ? w.tcpSampleRingBytes : undefined,
     tcpSampleRingsRecycled: typeof w.tcpSampleRingsRecycled === 'number' ? w.tcpSampleRingsRecycled : undefined,
+    ...withFieldProvenance(w),
   };
 }
 
@@ -582,6 +584,7 @@ export function mapCaptureConfigEvent(json: unknown): CaptureConfig {
   return {
     filter: requireField(w, 'filter'),
     snaplen: requireField(w, 'snaplen'),
+    ...withFieldProvenance(w),
   };
 }
 
@@ -640,6 +643,8 @@ export interface DeliveryLoss {
   /** KAN-414: present only with the agent's SECURITY_FINDINGS=1. */
   securityFindingsDropped?: number;
   sinceMs: number;
+  /** KAN-215, PROVENANCE=1. */
+  fieldProvenance?: FieldProvenance;
 }
 
 export function mapDeliveryStatusEvent(json: unknown): DeliveryLoss {
@@ -651,6 +656,7 @@ export function mapDeliveryStatusEvent(json: unknown): DeliveryLoss {
       securityFindingsDropped: tickCounter(w.securityFindingsDropped, 'securityFindingsDropped'),
     }),
     sinceMs: tickCounter(w.sinceMs, 'sinceMs'),
+    ...withFieldProvenance(w),
   };
 }
 
@@ -830,8 +836,20 @@ export function mapPacketEvent(json: unknown): PacketFrame {
     summary: requireField(w, 'summary'),
     hexDump: requireField(w, 'hexDump'),
     headerHexDump: requireField(w, 'headerHexDump'),
-    fields: requireField<PacketFrame['fields']>(w, 'fields'),
+    fields: mapPacketFields(requireField<PacketFrame['fields']>(w, 'fields')),
+    ...withFieldProvenance(w),
   };
+}
+
+// KAN-215: a row without a map is passed through as before; a row with one
+// gets it read defensively, like every other map.
+function mapPacketFields(fields: PacketFrame['fields']): PacketFrame['fields'] {
+  if (!Array.isArray(fields)) return fields;
+  return fields.map((row) => {
+    if (!row || typeof row !== 'object' || !('fieldProvenance' in row)) return row;
+    const { fieldProvenance: _raw, ...rest } = row as WireField & { fieldProvenance?: unknown };
+    return { ...rest, ...withFieldProvenance(row as unknown as Record<string, unknown>) };
+  });
 }
 
 function healthStatusFor(errorRate: number): 'OPTIMAL' | 'WARNING' | 'CRITICAL' {
