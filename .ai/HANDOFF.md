@@ -1,3 +1,17 @@
+# KAN-215 phase 2 merged; phase 3 started — 2026-12-21
+
+**Shipped:** #428 (`bdf62f2`): `fieldProvenance` on `endpoint_rollup`, `conversation_rollup`, `protocol_hierarchy_update`, `service_time_update`, `io_buckets`, `tcp_samples`, behind `PROVENANCE=1` (off by default; flag-off output byte-identical). io_buckets and tcp_samples line bounds still hold with labels on.
+
+**Checks:** CI 10/10 on `5676280` and main CI green on `bdf62f2`; SonarCloud gate passed (0 new issues). Opus whole-branch review (1 Important, fixed), `/security-review` (no findings), `/code-review` (1 Important, fixed), Codex (one P2, already fixed; re-review clean). Known: the 5 macOS `follow-replay-audit` failures.
+
+**Left open:** KAN-445 (phase 1 P2 plus deferred minors from both phases). James to decide: io_buckets `capture_drops` marks every line of a batch, and carried pieces keep it. The plan said first line only; a revert is two commits (`cecefdb`, `5676280`).
+
+**Now:** phase 3 (`packet`, `finding`, `capture_stats`, `delivery_status`, `capture_config`), worktree `.worktrees/provenance-phase3`, branch `KAN-215-provenance-phase3`. The spec requires measuring `packet` size against the delivery budget and reporting it to James before merging. Phase 4 after.
+
+**After all four phases:** reorder the backlog dashboard-first (show James first); KAN-354 folds into that order.
+
+---
+
 # KAN-215 phase 1 merged; phase 2 started — 2026-12-19
 
 **Shipped:** #427 (`b3576ac`): per-field provenance (`fieldProvenance`) behind `PROVENANCE=1`, off by default; flag-off output byte-identical.
