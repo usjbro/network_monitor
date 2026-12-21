@@ -27,7 +27,8 @@ use crate::scan_policy::Rejection;
 use crate::wire::{
     encode_event, AgentEvent, ControlMessage, RequestedByJson, ScanAvailability, ScanErrorJson,
     ScanErrorReason, ScanFailureJson, ScanFailureReason, ScanJobDetailJson, ScanJobJson,
-    ScanJobListJson, ScanPolicyStatusJson, ScanRatesJson, ScanRuleJson, StartScanJson,
+    ScanJobListJson, ScanPolicyStatusJson, ScanRatesJson, ScanResultJson, ScanRuleJson,
+    StartScanJson,
 };
 
 /// Every method a `start_scan` may name (spec phases 2 and 3).
@@ -186,6 +187,8 @@ pub struct Scanner {
     agent_start_ms: u64,
     jobs: Mutex<JobRegistry>,
     events: broadcast::Sender<String>,
+    /// KAN-215: `PROVENANCE=1`; labels go only on what is sent.
+    provenance: bool,
 }
 
 impl Scanner {
@@ -228,6 +231,21 @@ impl Scanner {
             agent_start_ms,
             jobs: Mutex::new(jobs),
             events,
+            provenance: false,
+        }
+    }
+
+    /// KAN-215: labels every job and result this scanner sends.
+    pub fn with_provenance(mut self, on: bool) -> Scanner {
+        self.provenance = on;
+        self
+    }
+
+    fn sent_job(&self, job: ScanJobJson) -> ScanJobJson {
+        if self.provenance {
+            job.labelled()
+        } else {
+            job
         }
     }
 
@@ -344,7 +362,7 @@ impl Scanner {
             .lock_jobs()
             .iter()
             .filter(|j| j.json.queued_at_ms >= since)
-            .map(|j| j.json.clone())
+            .map(|j| self.sent_job(j.json.clone()))
             .collect();
         // Registry order is insertion order; sort so a reloaded job and a
         // new one compare by when they were queued. Stable, so equal times
@@ -379,8 +397,13 @@ impl Scanner {
             // missing rather than that there are none.
             Err(_) => (Vec::new(), true),
         };
+        let results = if self.provenance {
+            results.iter().map(ScanResultJson::labelled).collect()
+        } else {
+            results
+        };
         AgentEvent::ScanJobDetail(ScanJobDetailJson {
-            job,
+            job: self.sent_job(job),
             results,
             results_truncated,
         })
@@ -571,6 +594,7 @@ impl Scanner {
             failure: None,
             queued_at_ms: now_ms,
             ended_at_ms: None,
+            field_provenance: None,
         };
         // Room for the job's store record first: a job that can't be kept
         // isn't started, and nothing is audited for it.
@@ -612,6 +636,7 @@ impl Scanner {
                 Some(ScanFailureJson {
                     reason: ScanFailureReason::MethodUnavailable,
                     detail: format!("this build has no {} probes", fields.method),
+                    field_provenance: None,
                 }),
                 now_ms,
             );
@@ -677,7 +702,9 @@ impl Scanner {
                 format!("no scan job {id}"),
                 None,
             )),
-            Some(json) if json.state.is_terminal() => Some(AgentEvent::ScanJob(json)),
+            Some(json) if json.state.is_terminal() => {
+                Some(AgentEvent::ScanJob(self.sent_job(json)))
+            }
             Some(_) => {
                 self.end(id, State::Cancelled, None, now_ms);
                 None
@@ -713,9 +740,9 @@ impl Scanner {
     }
 
     fn broadcast(&self, json: &ScanJobJson) {
-        let _ = self
-            .events
-            .send(encode_event(&AgentEvent::ScanJob(json.clone())));
+        let _ = self.events.send(encode_event(&AgentEvent::ScanJob(
+            self.sent_job(json.clone()),
+        )));
     }
 
     fn lock_jobs(&self) -> std::sync::MutexGuard<'_, JobRegistry> {
@@ -766,6 +793,7 @@ impl Scanner {
             failure: None,
             queued_at_ms: self.agent_start_ms,
             ended_at_ms: None,
+            field_provenance: None,
         };
         self.lock_jobs().insert(Job {
             json: json.clone(),
@@ -1456,6 +1484,7 @@ mod tests {
             Some(ScanFailureJson {
                 reason: ScanFailureReason::MethodUnavailable,
                 detail: "x".into(),
+                field_provenance: None,
             }),
             NOW_MS,
         );
@@ -1737,8 +1766,10 @@ mod tests {
                 transport: ScanTransport::Tcp,
                 state: ScanPortState::Open,
                 evidence: "connected".into(),
+                field_provenance: None,
             }],
             at: NOW_MS,
+            field_provenance: None,
         }
     }
 
@@ -1897,5 +1928,110 @@ mod tests {
                 .is_empty(),
             "a broken policy must not lengthen retention back to 3 days"
         );
+    }
+
+    // KAN-215 phase 4: labels go on what is sent, never on what is stored.
+    fn labelled_scanner(dir: &Dir, start_ms: u64) -> (Scanner, broadcast::Receiver<String>) {
+        let (scanner, rx) = scanner_over(dir, true, None, None, start_ms);
+        (scanner.with_provenance(true), rx)
+    }
+
+    fn store_text(dir: &Dir) -> String {
+        fs::read_to_string(dir.audit_dir().join(crate::scan::store::STORE_FILE)).unwrap()
+    }
+
+    #[test]
+    fn a_job_is_broadcast_labelled_when_the_flag_is_on() {
+        let dir = Dir::new("prov-on");
+        dir.policy(EXAMPLE);
+        let (scanner, mut rx) = labelled_scanner(&dir, START_MS);
+        let h = Harness {
+            dir,
+            scanner,
+            rx: rx.resubscribe(),
+        };
+        assert_eq!(h.once(start("tcp_connect", &["192.168.1.20"])), None);
+        let mut jobs = Vec::new();
+        while let Ok(line) = rx.try_recv() {
+            jobs.push(serde_json::from_str::<Value>(&line).unwrap());
+        }
+        assert!(!jobs.is_empty());
+        for j in &jobs {
+            assert_eq!(j["fieldProvenance"]["state"]["source"], "agent", "{j}");
+        }
+        let failed = jobs.last().unwrap();
+        assert_eq!(
+            failed["failure"]["fieldProvenance"]["reason"]["source"],
+            "agent"
+        );
+    }
+
+    #[test]
+    fn a_job_is_broadcast_unlabelled_when_the_flag_is_off() {
+        let mut h = harness("prov-off");
+        assert_eq!(h.once(start("tcp_connect", &["192.168.1.20"])), None);
+        for line in h.broadcasts() {
+            assert!(!line.to_string().contains("fieldProvenance"), "{line}");
+        }
+    }
+
+    #[test]
+    fn store_lines_never_carry_provenance() {
+        let dir = Dir::new("prov-store");
+        dir.policy(EXAMPLE);
+        let (scanner, rx) = labelled_scanner(&dir, START_MS);
+        let h = Harness { dir, scanner, rx };
+        assert_eq!(h.once(start("tcp_connect", &["192.168.1.20"])), None);
+        h.scanner
+            .store_for_test()
+            .append_result(&result(&format!("sj-{START_MS}-0"), 0), NOW_MS)
+            .unwrap();
+        let text = store_text(&h.dir);
+        assert!(text.contains("\"kind\":\"job\""), "{text}");
+        assert!(!text.contains("fieldProvenance"), "{text}");
+    }
+
+    #[test]
+    fn a_job_list_reply_labels_reloaded_jobs() {
+        let dir = Dir::new("prov-reload");
+        dir.policy(EXAMPLE);
+        {
+            let (scanner, rx) = scanner_over(&dir, true, None, None, START_MS);
+            let h = Harness {
+                dir: Dir(dir.0.clone()),
+                scanner,
+                rx,
+            };
+            assert_eq!(h.once(start("tcp_connect", &["192.168.1.20"])), None);
+            std::mem::forget(h.dir);
+        }
+        let (scanner, rx) = labelled_scanner(&dir, START_MS + 1);
+        let h = Harness { dir, scanner, rx };
+        let reply = h.once(list(None)).unwrap();
+        let job = &reply["jobs"][0];
+        assert_eq!(job["id"], format!("sj-{START_MS}-0"));
+        assert_eq!(
+            job["fieldProvenance"]["effectiveCount"]["method"],
+            "scan_scope/1"
+        );
+        assert_eq!(
+            job["failure"]["fieldProvenance"]["detail"]["source"],
+            "agent"
+        );
+        let id = job["id"].as_str().unwrap().to_string();
+        h.scanner
+            .store_for_test()
+            .append_result(&result(&id, 0), NOW_MS)
+            .unwrap();
+        let detail = h
+            .once(ControlMessage::GetScanJob { id: id.clone() })
+            .unwrap();
+        assert_eq!(detail["job"]["fieldProvenance"]["state"]["source"], "agent");
+        assert_eq!(
+            detail["results"][0]["ports"][0]["fieldProvenance"]["state"]["method"],
+            "port_state/1"
+        );
+        let cancelled = h.once(ControlMessage::CancelScan { id }).unwrap();
+        assert_eq!(cancelled["fieldProvenance"]["state"]["source"], "agent");
     }
 }

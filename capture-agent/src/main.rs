@@ -3022,13 +3022,10 @@ async fn main() -> std::io::Result<()> {
                 eprintln!("capture-agent: scan store unavailable, no scan will start: {e}");
             }
             Some(capture_agent::scan::ScanContext {
-                scanner: Arc::new(dispatch::Scanner::new(
-                    policy,
-                    audit,
-                    store,
-                    wall_clock_ms(),
-                    tx.clone(),
-                )),
+                scanner: Arc::new(
+                    dispatch::Scanner::new(policy, audit, store, wall_clock_ms(), tx.clone())
+                        .with_provenance(provenance_on),
+                ),
                 resolver: Arc::new(capture_agent::scan_policy::authorize::SystemResolver),
             })
         } else {
@@ -3066,13 +3063,16 @@ async fn main() -> std::io::Result<()> {
                     "capture-agent: security findings are recorded but not sent, and their controls are refused, without RELAY_CALLER_AUTH=1"
                 );
             }
-            let findings = Arc::new(dispatch::SecurityFindings::new(
-                store,
-                caller_auth,
-                wall_clock_ms(),
-                tx.clone(),
-                wall_clock_ms(),
-            ));
+            let findings = Arc::new(
+                dispatch::SecurityFindings::new(
+                    store,
+                    caller_auth,
+                    wall_clock_ms(),
+                    tx.clone(),
+                    wall_clock_ms(),
+                )
+                .with_provenance(provenance_on),
+            );
             let prune = findings.clone();
             spawn_prune(
                 Arc::new(move |now| prune.prune(now)),
@@ -9619,6 +9619,7 @@ mod security_control_tests {
             confidence: Confidence {
                 level: ConfidenceLevel::High,
                 reason: "seen".into(),
+                field_provenance: None,
             },
             visibility_gaps: vec![],
             summary: "observed".into(),

@@ -138,7 +138,7 @@ Each object with evidence fields gains a `fieldProvenance` map, keyed by field n
 
 **Labels:** `observed` (seen in capture or the agent's own state), `measured` (an active test the agent ran), `calculated` (derived by a named method), `inferred` (a lookup or heuristic), `geolocated` (a location database), `estimated` (an approximation), `unknown`.
 
-**Entry:** `{label, confidence, source?, method?, atMs?, from?, reasons?, alternatives?}`. `source` names the producer (`capture`, `agent`, `os`, `relay`, `trace_route`, `process_lookup`, `reverse_dns`, `rdap`, `whois`, `geoip:<host>`); a `calculated` entry has a `method` (`name/version`) and `from` (its inputs) instead.
+**Entry:** `{label, confidence, source?, method?, atMs?, from?, reasons?, alternatives?}`. `source` names the producer (`capture`, `agent`, `os`, `relay`, `scan` (an active probe's outcome), `detector` (a security detector's judgement), `trace_route`, `process_lookup`, `reverse_dns`, `rdap`, `whois`, `geoip:<host>`); a `calculated` entry has a `method` (`name/version`) and `from` (its inputs) instead.
 
 **Compact form:** a high-confidence entry from `capture` with nothing else is written as the bare label, `"rxBytesTotal":"observed"`. Readers expand a bare label to `{label, confidence:"high", source:"capture"}`. Every other entry is an object, so no source is lost.
 
@@ -150,7 +150,7 @@ Each object with evidence fields gains a `fieldProvenance` map, keyed by field n
 
 **A failed lookup** labels the absent field `{label:"unknown", confidence:"unknown", source, reasons:["lookup_failed"]}`. That is the only entry allowed for a field the object doesn't carry.
 
-**Structural fields** (no entry): `type`, `id`, `tick`, `part`, `parts`, `kind`, `kindVersion`, `clientRef`, `seq`, `hop`, `attempt`, `requested`, `params`, the session's record-level `provenance`, `connectionId`, `targetIp`, `hopNumber`, `sessionId`, and an enrichment or location record's own `source`/`fetchedAt`. Phase 2 adds paging and request echoes (`requestId`, `generation`, `firstIndex`, `nextIndex`, `more`, `droppedOlder`), series bookkeeping (`revision`, `epoch`, `bucketMs`) and the agent's own configured bounds (`cap`, `topN`). Phase 3 adds the packet field registry's naming keys on each `fields[]` row (`path`, `label`, `group`, `region`) and a finding's `frameId`.
+**Structural fields** (no entry): `type`, `id`, `tick`, `part`, `parts`, `kind`, `kindVersion`, `clientRef`, `seq`, `hop`, `attempt`, `requested`, `params`, the session's record-level `provenance`, `connectionId`, `targetIp`, `hopNumber`, `sessionId`, and an enrichment or location record's own `source`/`fetchedAt`. Phase 2 adds paging and request echoes (`requestId`, `generation`, `firstIndex`, `nextIndex`, `more`, `droppedOlder`), series bookkeeping (`revision`, `epoch`, `bucketMs`) and the agent's own configured bounds (`cap`, `topN`). Phase 3 adds the packet field registry's naming keys on each `fields[]` row (`path`, `label`, `group`, `region`) and a finding's `frameId`. Phase 4 adds `jobId` on scan results and changes, and a security finding's `schemaVersion`, `detector`, `subjects` (with `code`, its identity) and `evidence` (references, like `frameId`).
 
 **Phase 1 labels (shipped):**
 
@@ -198,6 +198,17 @@ Two phase 3 rulings:
 
 Labels add 56–66% to a `packet` line (largest measured: a 16-answer DNS response, 14,483 to 22,602 bytes; `.ai/TEST_STATUS.md`). No cap changed.
 
+**Phase 4 labels (scan and security):** the same objects inside `scan_job_list`, `scan_job_detail`, `security_finding_list` and `security_finding_detail` carry the same maps.
+
+| Event | Labels |
+|---|---|
+| `scan_job` | `method`, `scope`, `portSet`, `profile`, `ticket`, `state`, `queuedAtMs`, `endedAtMs` `observed`/`agent`; `effectiveCount` `calculated` `scan_scope/1` from `requested`, `scope`; `failure`'s `reason` and `detail` `observed`/`agent` |
+| `scan_result` | `host`, `at` `observed`/`agent` (an empty `ports` too). Each port: `port`, `transport` `observed`/`agent` (what was probed); `evidence` `measured`/`scan`; `state` `inferred`/`scan` `port_state/1` |
+| `scan_change` | `kind` `inferred`/`scan` `scan_diff/1`; `before`, `after` `measured`/`scan`; `host`, `port`, `at` `observed`/`agent` |
+| `security_finding` | `code`, `visibilityGaps` `inferred`/`detector`; `grade` `inferred`/`detector` `grade_ladder/1`; `summary` (the detector's own text) `inferred`/`detector`; `firstSeen`, `lastSeen`, `occurrences`, `state`, `stateChangedAt` `observed`/`agent`; `confidence`'s `level` and `reason` `inferred`/`detector`; `stateChangedBy`'s `via` and `subject` `observed`/`relay` |
+
+**Stores never carry labels.** Scan jobs and results (`~/.network-monitor/scan/store.jsonl`) and security findings (`~/.network-monitor/security/findings.jsonl`) are stored bare, flag on or off; labels go on the copy that is sent. A stored line holding a map is read without it, so a reloaded record is labelled fresh.
+
 ### Unknown, absent, zero
 
 - **Absent field:** not observed, or not applicable to this record.
@@ -232,10 +243,10 @@ The query store (KAN-327) follows this table. Live events are unchanged.
 | `capture_stats`, `delivery_status`, `capture_config` | observation (coverage) | interface | `summary` | what makes gaps honest | yes |
 | `measurement_session`, `measurement_state`, `measurement_summary` | measurement | target as `external` or device key | `live` (KAN-226) | summaries are derived | yes |
 | `measurement_sample`, `traceroute_hop` | sample | target | `live` | raw | yes |
-| `scan_job` | measurement | scope | `short` | `sj-` id | phase 2–4 |
-| `scan_result` | sample | device key (host) | `short` | raw | phase 2–4 |
-| `scan_change` | event | device key | `short` | derived; cites the scan results | phase 2–4 |
-| `security_finding` | event | subjects | `short` | derived; `evidence[]` | phase 2–4 |
+| `scan_job` | measurement | scope | `short` | `sj-` id | yes |
+| `scan_result` | sample | device key (host) | `short` | raw | yes |
+| `scan_change` | event | device key | `short` | derived; cites the scan results | yes |
+| `security_finding` | event | subjects | `short` | derived; `evidence[]` | yes |
 | enrichment and GeoIP events | enrichment | external | `live` (the relay's caches) | derived, labelled with source and age | yes |
 | `interface_*`, `capture_file_*`, `agent_status`, `system_stats`, `decrypted_payload`, `decryption_status`, policy/status/error replies | control and state | none | not stored | outside the model | none (control and state) |
 

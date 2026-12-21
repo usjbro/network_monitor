@@ -1,0 +1,127 @@
+{
+  "finding": {
+    "code": "tls-deprecated-version",
+    "confidence": {
+      "fieldProvenance": {
+        "level": {
+          "confidence": "medium",
+          "label": "inferred",
+          "source": "detector"
+        },
+        "reason": {
+          "confidence": "medium",
+          "label": "inferred",
+          "source": "detector"
+        }
+      },
+      "level": "high",
+      "reason": "ServerHello negotiated TLS 1.0"
+    },
+    "detector": {
+      "id": "tls-version",
+      "version": "1"
+    },
+    "evidence": [
+      {
+        "id": "pkt-1765700000000-7",
+        "kind": "frame",
+        "source": "tls-version"
+      },
+      {
+        "expired": true,
+        "id": "192.168.1.20:443-192.168.1.5:51000-tcp",
+        "kind": "flow"
+      }
+    ],
+    "fieldProvenance": {
+      "code": {
+        "confidence": "medium",
+        "label": "inferred",
+        "source": "detector"
+      },
+      "firstSeen": {
+        "confidence": "high",
+        "label": "observed",
+        "source": "agent"
+      },
+      "grade": {
+        "confidence": "medium",
+        "label": "inferred",
+        "method": "grade_ladder/1",
+        "source": "detector"
+      },
+      "lastSeen": {
+        "confidence": "high",
+        "label": "observed",
+        "source": "agent"
+      },
+      "occurrences": {
+        "confidence": "high",
+        "label": "observed",
+        "source": "agent"
+      },
+      "state": {
+        "confidence": "high",
+        "label": "observed",
+        "source": "agent"
+      },
+      "stateChangedAt": {
+        "confidence": "high",
+        "label": "observed",
+        "source": "agent"
+      },
+      "summary": {
+        "confidence": "medium",
+        "label": "inferred",
+        "source": "detector"
+      },
+      "visibilityGaps": {
+        "confidence": "medium",
+        "label": "inferred",
+        "source": "detector"
+      }
+    },
+    "firstSeen": 1765700000000,
+    "grade": "observed_weakness",
+    "id": "sf-1765700000000-0",
+    "lastSeen": 1765700030000,
+    "occurrences": 3,
+    "schemaVersion": 1,
+    "state": "acknowledged",
+    "stateChangedAt": 1765700040000,
+    "stateChangedBy": {
+      "fieldProvenance": {
+        "subject": {
+          "confidence": "high",
+          "label": "observed",
+          "source": "relay"
+        },
+        "via": {
+          "confidence": "high",
+          "label": "observed",
+          "source": "relay"
+        }
+      },
+      "subject": "ops",
+      "via": "session"
+    },
+    "subjects": [
+      {
+        "ip": "192.168.1.20",
+        "kind": "device",
+        "mac": "aa:bb:cc:dd:ee:ff"
+      },
+      {
+        "ip": "192.168.1.20",
+        "kind": "service",
+        "port": 443,
+        "transport": "tcp"
+      }
+    ],
+    "summary": "TLS 1.0 negotiated by 192.168.1.20:443",
+    "visibilityGaps": [
+      "capture_drops"
+    ]
+  },
+  "type": "security_finding"
+}

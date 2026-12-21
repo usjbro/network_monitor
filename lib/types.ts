@@ -836,6 +836,8 @@ export const SCAN_FAILURE_REASONS = ['method_unavailable', 'local_error'] as con
 export interface ScanFailure {
   reason: (typeof SCAN_FAILURE_REASONS)[number];
   detail: string;
+  /** KAN-215: present only with PROVENANCE=1. */
+  fieldProvenance?: FieldProvenance;
 }
 
 export interface ScanJob {
@@ -856,6 +858,8 @@ export interface ScanJob {
   queuedAtMs: number;
   /** KAN-403: epoch ms when it ended; absent while it runs. */
   endedAtMs?: number;
+  /** KAN-215: present only with PROVENANCE=1. */
+  fieldProvenance?: FieldProvenance;
 }
 
 export const SCAN_ERROR_REASONS = [
@@ -883,6 +887,8 @@ export interface ScanPort {
   transport: 'tcp' | 'udp';
   state: (typeof SCAN_PORT_STATES)[number];
   evidence: string;
+  /** KAN-215: present only with PROVENANCE=1. */
+  fieldProvenance?: FieldProvenance;
 }
 
 export interface ScanResult {
@@ -890,6 +896,8 @@ export interface ScanResult {
   host: string;
   ports: ScanPort[];
   at: number;
+  /** KAN-215: present only with PROVENANCE=1. */
+  fieldProvenance?: FieldProvenance;
 }
 
 /** KAN-403: `list_scan_jobs`'s reply, newest first. */
@@ -921,6 +929,8 @@ export interface ScanChange {
   before?: string;
   after?: string;
   at: number;
+  /** KAN-215: present only with PROVENANCE=1. */
+  fieldProvenance?: FieldProvenance;
 }
 
 export const SCAN_BACKOFF_ACTIONS = ['halved', 'paused', 'resumed'] as const;
@@ -991,7 +1001,11 @@ export interface SecurityFinding {
   detector: { id: string; version: string };
   subjects: SecuritySubject[];
   evidence: SecurityEvidence[];
-  confidence: { level: (typeof SECURITY_CONFIDENCE_LEVELS)[number]; reason: string };
+  confidence: {
+    level: (typeof SECURITY_CONFIDENCE_LEVELS)[number];
+    reason: string;
+    fieldProvenance?: FieldProvenance;
+  };
   visibilityGaps: (typeof SECURITY_VISIBILITY_GAPS)[number][];
   summary: string;
   firstSeen: number;
@@ -999,7 +1013,9 @@ export interface SecurityFinding {
   occurrences: number;
   state: SecurityFindingState;
   stateChangedAt?: number;
-  stateChangedBy?: ScanRequestedBy;
+  stateChangedBy?: ScanRequestedBy & { fieldProvenance?: FieldProvenance };
+  /** KAN-215: present only with PROVENANCE=1. */
+  fieldProvenance?: FieldProvenance;
 }
 
 export const SECURITY_ERROR_REASONS = [

@@ -1,0 +1,84 @@
+{
+  "clientRef": "ui-1",
+  "effectiveCount": 16,
+  "endedAtMs": 1765700000501,
+  "failure": {
+    "detail": "this build has no tcp_connect probes",
+    "fieldProvenance": {
+      "detail": {
+        "confidence": "high",
+        "label": "observed",
+        "source": "agent"
+      },
+      "reason": {
+        "confidence": "high",
+        "label": "observed",
+        "source": "agent"
+      }
+    },
+    "reason": "method_unavailable"
+  },
+  "fieldProvenance": {
+    "effectiveCount": {
+      "confidence": "high",
+      "from": [
+        "requested",
+        "scope"
+      ],
+      "label": "calculated",
+      "method": "scan_scope/1"
+    },
+    "endedAtMs": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+    },
+    "method": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+    },
+    "portSet": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+    },
+    "profile": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+    },
+    "queuedAtMs": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+    },
+    "scope": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+    },
+    "state": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+    },
+    "ticket": {
+      "confidence": "high",
+      "label": "observed",
+      "source": "agent"
+    }
+  },
+  "id": "sj-1765700000000-0",
+  "method": "tcp_connect",
+  "portSet": "top100",
+  "profile": "normal",
+  "queuedAtMs": 1765700000500,
+  "requested": [
+    "192.0.2.0/28"
+  ],
+  "scope": "lab",
+  "state": "failed",
+  "ticket": "CHG-1",
+  "type": "scan_job"
+}

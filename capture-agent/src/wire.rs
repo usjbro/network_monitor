@@ -1210,15 +1210,23 @@ pub enum ScanFailureReason {
     LocalError,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ScanFailureJson {
     pub reason: ScanFailureReason,
     pub detail: String,
+    /// KAN-215: set only on a sent copy (`labelled`), never stored or read.
+    #[serde(
+        rename = "fieldProvenance",
+        default,
+        skip_deserializing,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub field_provenance: Option<crate::model::FieldProvenance>,
 }
 
 /// `requested` is the request's targets as sent; `effectiveCount` the
 /// address count after authorization. `failure` only when `failed`.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanJobJson {
     pub id: String,
@@ -1240,17 +1248,25 @@ pub struct ScanJobJson {
     /// KAN-403: epoch ms when it ended; absent while it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at_ms: Option<u64>,
+    /// KAN-215: set only on a sent copy (`labelled`), never stored or read.
+    #[serde(
+        rename = "fieldProvenance",
+        default,
+        skip_deserializing,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub field_provenance: Option<crate::model::FieldProvenance>,
 }
 
 /// KAN-403: `list_scan_jobs`'s reply.
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct ScanJobListJson {
     pub jobs: Vec<ScanJobJson>,
 }
 
 /// KAN-403: `get_scan_job`'s reply. At most 1,000 results;
 /// `resultsTruncated` when the store held more.
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanJobDetailJson {
     pub job: ScanJobJson,
@@ -1304,16 +1320,24 @@ pub enum ScanPortState {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ScanPortJson {
     pub port: u16,
     pub transport: ScanTransport,
     pub state: ScanPortState,
     /// What the state rests on, e.g. `connected`, `refused`, `no_reply`.
     pub evidence: String,
+    /// KAN-215: set only on a sent copy (`labelled`), never stored or read.
+    #[serde(
+        rename = "fieldProvenance",
+        default,
+        skip_deserializing,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub field_provenance: Option<crate::model::FieldProvenance>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanResultJson {
     pub job_id: String,
@@ -1321,6 +1345,14 @@ pub struct ScanResultJson {
     pub ports: Vec<ScanPortJson>,
     /// Epoch ms.
     pub at: u64,
+    /// KAN-215: set only on a sent copy (`labelled`), never stored or read.
+    #[serde(
+        rename = "fieldProvenance",
+        default,
+        skip_deserializing,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub field_provenance: Option<crate::model::FieldProvenance>,
 }
 
 /// Spec §4's change events.
@@ -1336,7 +1368,7 @@ pub enum ScanChangeKind {
     ScanCoverageDropped,
 }
 
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanChangeJson {
     pub kind: ScanChangeKind,
@@ -1349,6 +1381,107 @@ pub struct ScanChangeJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
     pub at: u64,
+    /// KAN-215: set only on a sent copy (`labelled`).
+    #[serde(rename = "fieldProvenance", skip_serializing_if = "Option::is_none")]
+    pub field_provenance: Option<crate::model::FieldProvenance>,
+}
+
+/// KAN-215 phase 4: never labelled. `jobId` is a reference, like `flowId`;
+/// `requested` and `clientRef` are request echoes, structural everywhere.
+pub const SCAN_STRUCTURAL: &[&str] = &["type", "id", "jobId", "requested", "clientRef"];
+
+fn scan_measured() -> crate::model::ProvenanceEntry {
+    crate::model::ProvenanceEntry::new(crate::model::Label::Measured, "scan")
+}
+
+impl ScanJobJson {
+    /// KAN-215: a copy labelled for sending; the stored job stays bare.
+    pub fn labelled(&self) -> ScanJobJson {
+        use crate::model::ProvenanceEntry as E;
+        let mut job = self.clone();
+        let requested = agent_observed();
+        let scope = agent_observed();
+        let mut m = FieldProvenance::new();
+        m.insert(
+            "effectiveCount",
+            E::calculated(
+                "scan_scope/1",
+                &[("requested", &requested), ("scope", &scope)],
+            ),
+        );
+        m.insert("scope", scope);
+        for k in ["method", "portSet", "profile", "state", "queuedAtMs"] {
+            m.insert(k, agent_observed());
+        }
+        if job.ticket.is_some() {
+            m.insert("ticket", agent_observed());
+        }
+        if job.ended_at_ms.is_some() {
+            m.insert("endedAtMs", agent_observed());
+        }
+        if let Some(f) = job.failure.as_mut() {
+            let mut fm = FieldProvenance::new();
+            fm.insert("reason", agent_observed());
+            fm.insert("detail", agent_observed());
+            f.field_provenance = Some(fm);
+        }
+        job.field_provenance = Some(m);
+        job
+    }
+}
+
+impl ScanResultJson {
+    /// KAN-215: a copy labelled for sending, each port included; the
+    /// stored result stays bare.
+    pub fn labelled(&self) -> ScanResultJson {
+        use crate::model::{Label, ProvenanceEntry as E};
+        let mut r = self.clone();
+        let mut m = FieldProvenance::new();
+        m.insert("host", agent_observed());
+        m.insert("at", agent_observed());
+        if r.ports.is_empty() {
+            m.insert("ports", agent_observed());
+        }
+        for p in &mut r.ports {
+            let mut pm = FieldProvenance::new();
+            pm.insert("port", agent_observed());
+            pm.insert("transport", agent_observed());
+            pm.insert("evidence", scan_measured());
+            pm.insert(
+                "state",
+                E::new(Label::Inferred, "scan").method("port_state/1"),
+            );
+            p.field_provenance = Some(pm);
+        }
+        r.field_provenance = Some(m);
+        r
+    }
+}
+
+impl ScanChangeJson {
+    /// KAN-215: a copy labelled for sending (KAN-410 sends these).
+    pub fn labelled(&self) -> ScanChangeJson {
+        use crate::model::{Label, ProvenanceEntry as E};
+        let mut c = self.clone();
+        let mut m = FieldProvenance::new();
+        m.insert(
+            "kind",
+            E::new(Label::Inferred, "scan").method("scan_diff/1"),
+        );
+        m.insert("host", agent_observed());
+        m.insert("at", agent_observed());
+        if c.port.is_some() {
+            m.insert("port", agent_observed());
+        }
+        if c.before.is_some() {
+            m.insert("before", scan_measured());
+        }
+        if c.after.is_some() {
+            m.insert("after", scan_measured());
+        }
+        c.field_provenance = Some(m);
+        c
+    }
 }
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -4775,6 +4908,200 @@ mod tests {
         let gaps = crate::model::provenance::uncovered(&v, COVERAGE_STRUCTURAL);
         assert!(gaps.is_empty(), "{gaps:?}");
     }
+
+    // KAN-215 phase 4: security findings.
+    fn open_security_finding() -> crate::security::model::FindingJson {
+        let v: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/security-wire/security_finding.open.json"
+        ))
+        .unwrap();
+        serde_json::from_value(v["finding"].clone()).unwrap()
+    }
+
+    fn acknowledged_security_finding(labelled: bool) -> AgentEvent {
+        use crate::security::model::{ChangedBy, FindingState};
+        let mut f = open_security_finding();
+        f.state = FindingState::Acknowledged;
+        f.state_changed_at = Some(1_765_700_040_000);
+        f.state_changed_by = Some(ChangedBy {
+            via: "session".into(),
+            subject: Some("ops".into()),
+            field_provenance: None,
+        });
+        AgentEvent::SecurityFinding {
+            finding: if labelled { f.labelled() } else { f },
+        }
+    }
+
+    #[test]
+    fn security_finding_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/security_finding.json"),
+            &acknowledged_security_finding(true),
+            &acknowledged_security_finding(false),
+            crate::security::model::FINDING_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    // Final review: the detector writes the summary (findings.rs copies
+    // `draft.summary`); the agent derives nothing from `code`.
+    fn security_finding_summary_is_the_detectors_text() {
+        let v = encoded(&acknowledged_security_finding(true));
+        assert_eq!(
+            v["finding"]["fieldProvenance"]["summary"],
+            json!({"label": "inferred", "confidence": "medium", "source": "detector"})
+        );
+        assert_eq!(
+            v["finding"]["confidence"]["fieldProvenance"]["level"],
+            json!({"label": "inferred", "confidence": "medium", "source": "detector"})
+        );
+    }
+
+    #[test]
+    fn an_open_finding_has_no_state_changed_entries() {
+        let v = encoded(&AgentEvent::SecurityFinding {
+            finding: open_security_finding().labelled(),
+        });
+        let m = &v["finding"]["fieldProvenance"];
+        assert!(m.get("stateChangedAt").is_none(), "{m}");
+        assert!(m.get("stateChangedBy").is_none(), "{m}");
+        assert!(crate::model::provenance::uncovered(
+            &v,
+            crate::security::model::FINDING_STRUCTURAL
+        )
+        .is_empty());
+    }
+
+    // KAN-215 phase 4: scan events.
+    fn scan_job(labelled: bool) -> AgentEvent {
+        let job = ScanJobJson {
+            id: "sj-1765700000000-0".into(),
+            method: "tcp_connect".into(),
+            state: State::Failed,
+            scope: "lab".into(),
+            requested: vec!["192.0.2.0/28".into()],
+            effective_count: 16,
+            port_set: "top100".into(),
+            profile: "normal".into(),
+            ticket: Some("CHG-1".into()),
+            client_ref: Some("ui-1".into()),
+            failure: Some(ScanFailureJson {
+                reason: ScanFailureReason::MethodUnavailable,
+                detail: "this build has no tcp_connect probes".into(),
+                field_provenance: None,
+            }),
+            queued_at_ms: 1_765_700_000_500,
+            ended_at_ms: Some(1_765_700_000_501),
+            field_provenance: None,
+        };
+        AgentEvent::ScanJob(if labelled { job.labelled() } else { job })
+    }
+
+    fn scan_port(
+        port: u16,
+        transport: ScanTransport,
+        state: ScanPortState,
+        evidence: &str,
+    ) -> ScanPortJson {
+        ScanPortJson {
+            port,
+            transport,
+            state,
+            evidence: evidence.into(),
+            field_provenance: None,
+        }
+    }
+
+    fn scan_result_json(ports: Vec<ScanPortJson>) -> ScanResultJson {
+        ScanResultJson {
+            job_id: "sj-1765700000000-0".into(),
+            host: "192.0.2.7".into(),
+            ports,
+            at: 1_765_700_001_000,
+            field_provenance: None,
+        }
+    }
+
+    fn scan_result(labelled: bool) -> AgentEvent {
+        let r = scan_result_json(vec![
+            scan_port(22, ScanTransport::Tcp, ScanPortState::Open, "connected"),
+            scan_port(53, ScanTransport::Udp, ScanPortState::Unknown, "no_reply"),
+        ]);
+        AgentEvent::ScanResult(if labelled { r.labelled() } else { r })
+    }
+
+    fn scan_change(labelled: bool) -> AgentEvent {
+        let c = ScanChangeJson {
+            kind: ScanChangeKind::PortOpened,
+            job_id: "sj-1765700000000-0".into(),
+            host: "192.0.2.7".into(),
+            port: Some(22),
+            before: Some("closed".into()),
+            after: Some("open".into()),
+            at: 1_765_700_001_000,
+            field_provenance: None,
+        };
+        AgentEvent::ScanChange(if labelled { c.labelled() } else { c })
+    }
+
+    #[test]
+    fn scan_job_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/scan_job.json"),
+            &scan_job(true),
+            &scan_job(false),
+            SCAN_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn scan_result_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/scan_result.json"),
+            &scan_result(true),
+            &scan_result(false),
+            SCAN_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn scan_change_fixture() {
+        check_fixture(
+            include_str!("../tests/fixtures/provenance/scan_change.json"),
+            &scan_change(true),
+            &scan_change(false),
+            SCAN_STRUCTURAL,
+        );
+    }
+
+    #[test]
+    fn scan_result_with_no_ports_labels_the_empty_array() {
+        let v = encoded(&AgentEvent::ScanResult(scan_result_json(vec![]).labelled()));
+        assert_eq!(
+            v["fieldProvenance"]["ports"],
+            json!({"label": "observed", "confidence": "high", "source": "agent"})
+        );
+    }
+
+    // `requested` and `clientRef` are request echoes, structural on every
+    // event (docs/data-model.md).
+    #[test]
+    fn scan_job_request_echoes_are_structural() {
+        let v = encoded(&scan_job(true));
+        assert!(v["fieldProvenance"].get("requested").is_none());
+        assert!(v["fieldProvenance"].get("clientRef").is_none());
+        assert!(SCAN_STRUCTURAL.contains(&"requested") && SCAN_STRUCTURAL.contains(&"clientRef"));
+    }
+
+    #[test]
+    fn scan_job_effective_count_is_calculated_from_the_request() {
+        let v = encoded(&scan_job(true));
+        assert_eq!(
+            v["fieldProvenance"]["effectiveCount"],
+            json!({"label": "calculated", "confidence": "high", "method": "scan_scope/1", "from": ["requested", "scope"]})
+        );
+    }
 }
 
 /// First-line handshake, separate from normal controls. Never log this message.
@@ -6056,9 +6383,11 @@ mod scan_wire_tests {
             failure: Some(ScanFailureJson {
                 reason: ScanFailureReason::MethodUnavailable,
                 detail: "this build has no tcp_connect probes".into(),
+                field_provenance: None,
             }),
             queued_at_ms: 1_765_700_000_500,
             ended_at_ms: Some(1_765_700_000_501),
+            field_provenance: None,
         };
         assert_encodes(
             AgentEvent::ScanJob(job.clone()),
@@ -6078,6 +6407,7 @@ mod scan_wire_tests {
             failure: None,
             queued_at_ms: 1_765_700_000_600,
             ended_at_ms: None,
+            field_provenance: None,
         };
         assert_encodes(
             AgentEvent::ScanJob(queued.clone()),
@@ -6128,15 +6458,18 @@ mod scan_wire_tests {
                     transport: ScanTransport::Tcp,
                     state: ScanPortState::Open,
                     evidence: "connected".into(),
+                    field_provenance: None,
                 },
                 ScanPortJson {
                     port: 53,
                     transport: ScanTransport::Udp,
                     state: ScanPortState::Unknown,
                     evidence: "no_reply".into(),
+                    field_provenance: None,
                 },
             ],
             at: 1_765_700_001_000,
+            field_provenance: None,
         };
         assert_encodes(
             AgentEvent::ScanResult(result.clone()),
@@ -6159,6 +6492,7 @@ mod scan_wire_tests {
                 before: Some("closed".into()),
                 after: Some("open".into()),
                 at: 1_765_700_001_000,
+                field_provenance: None,
             }),
             fixture!("scan_change.json"),
         );

@@ -1,3 +1,17 @@
+# KAN-215 phase 3 merged; phase 4 started — 2026-12-21
+
+**Shipped:** #429 (`a925e9d`): `fieldProvenance` on `packet` (and every field row), `finding`, `capture_stats`, `delivery_status` (agent, and the relay's per-tab one) and `capture_config`, behind `PROVENANCE=1` (off by default; flag-off output byte-identical). Packet cost: labels add 56–66% to a packet line (`.ai/TEST_STATUS.md`).
+
+**Checks:** CI 10/10 on `10d0b1c`, main CI green on `a925e9d`; SonarCloud gate passed (0 issues, 0% new duplication). Opus whole-branch review (1 Important: `ifDropped` off Linux, fixed), `/code-review` (1 Important: unanswered-request timestamp clock, fixed), `/security-review` (no findings), Codex clean on `19e2b6c`. Known: the 5 macOS `follow-replay-audit` failures.
+
+**Left open:** KAN-445 (deferred minors from phases 1–3). James to decide: io_buckets `capture_drops` on every line of a batch (phase 2; a revert is `cecefdb`, `5676280`).
+
+**Now:** phase 4 (`scan_job`, `scan_result`, `scan_change`, `security_finding`), worktree `.worktrees/provenance-phase4`, branch `KAN-215-provenance-phase4`. Plan to James first. Then the phase 5 close-out (`docs/feature-flags.md` to "shipped, off by default").
+
+**After all four phases:** reorder the backlog dashboard-first (show James first); KAN-354 folds into that order.
+
+---
+
 # KAN-215 phase 2 merged; phase 3 started — 2026-12-21
 
 **Shipped:** #428 (`bdf62f2`): `fieldProvenance` on `endpoint_rollup`, `conversation_rollup`, `protocol_hierarchy_update`, `service_time_update`, `io_buckets`, `tcp_samples`, behind `PROVENANCE=1` (off by default; flag-off output byte-identical). io_buckets and tcp_samples line bounds still hold with labels on.

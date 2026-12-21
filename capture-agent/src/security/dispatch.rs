@@ -65,6 +65,8 @@ pub struct SecurityFindings {
     /// Set while store writes fail (other than a full store), so the
     /// failure is logged once rather than on every finding.
     write_failing: std::sync::atomic::AtomicBool,
+    /// KAN-215: `PROVENANCE=1`; labels go only on what is sent.
+    provenance: bool,
     /// Makes every new finding's store write fail with this rule (tests
     /// only).
     #[cfg(test)]
@@ -99,6 +101,7 @@ impl SecurityFindings {
             dropped: AtomicU64::new(0),
             registry: CODES,
             write_failing: std::sync::atomic::AtomicBool::new(false),
+            provenance: false,
             #[cfg(test)]
             fail_new: Mutex::new(None),
         }
@@ -122,6 +125,20 @@ impl SecurityFindings {
         self
     }
 
+    /// KAN-215: labels every finding this sends, broadcast or reply.
+    pub fn with_provenance(mut self, on: bool) -> SecurityFindings {
+        self.provenance = on;
+        self
+    }
+
+    fn sent(&self, finding: FindingJson) -> FindingJson {
+        if self.provenance {
+            finding.labelled()
+        } else {
+            finding
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, FindingSet> {
         self.set.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -142,7 +159,7 @@ impl SecurityFindings {
             return;
         }
         let _ = self.events.send(encode_event(&AgentEvent::SecurityFinding {
-            finding: finding.clone(),
+            finding: self.sent(finding.clone()),
         }));
     }
 
@@ -254,11 +271,16 @@ impl SecurityFindings {
                 since,
                 limit,
                 state,
-            } => Some(AgentEvent::SecurityFindingList {
-                findings: self.lock().list(since, limit, state),
-            }),
+            } => {
+                let findings = self.lock().list(since, limit, state);
+                Some(AgentEvent::SecurityFindingList {
+                    findings: findings.into_iter().map(|f| self.sent(f)).collect(),
+                })
+            }
             ControlMessage::GetSecurityFinding { id } => Some(match self.lock().get(&id) {
-                Some(finding) => AgentEvent::SecurityFindingDetail { finding },
+                Some(finding) => AgentEvent::SecurityFindingDetail {
+                    finding: self.sent(finding),
+                },
                 None => not_found(request, &id),
             }),
             _ => None,
@@ -277,13 +299,16 @@ impl SecurityFindings {
             Ok(r) => ChangedBy {
                 via: r.via,
                 subject: r.subject,
+                field_provenance: None,
             },
             Err(detail) => return Some(error(request, SecurityErrorReason::Invalid, detail)),
         };
         let mut set = self.lock();
         match set.set_state(id, to, by, now_ms) {
             StateChange::NotFound => Some(not_found(request, id)),
-            StateChange::Unchanged(finding) => Some(AgentEvent::SecurityFindingDetail { finding }),
+            StateChange::Unchanged(finding) => Some(AgentEvent::SecurityFindingDetail {
+                finding: self.sent(finding),
+            }),
             StateChange::Changed(finding) => {
                 if let Ok(store) = &self.store {
                     set.due_for_store(&finding.id, true, now_ms);
@@ -444,6 +469,7 @@ mod tests {
             confidence: Confidence {
                 level: ConfidenceLevel::High,
                 reason: "seen".into(),
+                field_provenance: None,
             },
             visibility_gaps: vec![],
             summary: "observed".into(),
@@ -816,5 +842,131 @@ mod tests {
                 mac: None
             }]
         );
+    }
+
+    // KAN-215 phase 4: labels go on what is sent, never on what is stored.
+    fn labelled(name: &str) -> H {
+        let mut hh = h(name);
+        hh.sec = hh.sec.with_provenance(true);
+        hh
+    }
+
+    fn ack(id: &str) -> ControlMessage {
+        ControlMessage::AckSecurityFinding {
+            id: id.into(),
+            requested_by: by(),
+        }
+    }
+
+    #[test]
+    fn a_finding_is_broadcast_labelled_when_the_flag_is_on() {
+        let mut hh = labelled("prov-on");
+        hh.record("10.0.0.1", NOW);
+        let got = hh.broadcasts();
+        assert_eq!(got.len(), 1);
+        let f = &got[0]["finding"];
+        assert_eq!(f["fieldProvenance"]["grade"]["method"], "grade_ladder/1");
+        assert_eq!(
+            f["confidence"]["fieldProvenance"]["level"]["source"],
+            "detector"
+        );
+    }
+
+    #[test]
+    fn a_finding_is_broadcast_unlabelled_when_the_flag_is_off() {
+        let mut hh = h("prov-off");
+        hh.record("10.0.0.1", NOW);
+        let id = hh.only_id();
+        assert_eq!(hh.send(ack(&id)), None);
+        for b in hh.broadcasts() {
+            assert!(!b.to_string().contains("fieldProvenance"), "{b}");
+        }
+        assert!(!hh
+            .send(list())
+            .unwrap()
+            .to_string()
+            .contains("fieldProvenance"));
+    }
+
+    #[test]
+    fn list_and_detail_replies_label_their_findings() {
+        let first = h("prov-replies");
+        first.record("10.0.0.1", NOW);
+        let id = first.only_id();
+        assert_eq!(first.send(ack(&id)), None);
+        // Reloaded from the store by a labelled agent.
+        let mut hh = open(Dir(first.dir.0.clone()), true, None, NOW);
+        std::mem::forget(first.dir);
+        hh.sec = hh.sec.with_provenance(true);
+        let list = hh.send(list()).unwrap();
+        let f = &list["findings"][0];
+        assert_eq!(f["id"], id.as_str());
+        assert_eq!(
+            f["stateChangedBy"]["fieldProvenance"]["via"]["source"],
+            "relay"
+        );
+        let detail = hh
+            .send(ControlMessage::GetSecurityFinding { id: id.clone() })
+            .unwrap();
+        assert_eq!(
+            detail["finding"]["fieldProvenance"]["state"]["source"],
+            "agent"
+        );
+        // An ack that changes nothing answers with the finding as it is.
+        let unchanged = hh.send(ack(&id)).unwrap();
+        assert_eq!(unchanged["type"], "security_finding_detail");
+        assert_eq!(
+            unchanged["finding"]["fieldProvenance"]["state"]["source"],
+            "agent"
+        );
+    }
+
+    #[test]
+    fn the_prune_expired_broadcast_is_labelled() {
+        let mut hh = labelled("prov-prune");
+        hh.record("10.0.0.1", NOW - 4 * DAY_MS);
+        hh.broadcasts();
+        hh.sec.prune(NOW);
+        let got = hh.broadcasts();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["finding"]["state"], "expired");
+        assert_eq!(
+            got[0]["finding"]["fieldProvenance"]["state"]["source"],
+            "agent"
+        );
+    }
+
+    #[test]
+    fn an_ack_with_the_flag_on_writes_an_unlabelled_store_line() {
+        let hh = labelled("prov-store");
+        hh.record("10.0.0.1", NOW);
+        let id = hh.only_id();
+        assert_eq!(hh.send(ack(&id)), None);
+        let lines = hh.dir.lines();
+        assert!(lines.len() >= 2, "{lines:?}");
+        assert!(lines
+            .iter()
+            .any(|l| l["finding"]["state"] == "acknowledged"));
+        for l in &lines {
+            assert!(!l.to_string().contains("fieldProvenance"), "{l}");
+        }
+    }
+
+    #[test]
+    fn a_store_line_with_a_map_reads_without_it() {
+        let first = h("prov-read");
+        first.record("10.0.0.1", NOW);
+        let path = first.dir.store_dir().join(FINDINGS_FILE);
+        let mut v: Value =
+            serde_json::from_str(fs::read_to_string(&path).unwrap().lines().next().unwrap())
+                .unwrap();
+        v["finding"]["fieldProvenance"] = serde_json::json!({"state": "observed"});
+        v["finding"]["confidence"]["fieldProvenance"] = serde_json::json!({"level": "observed"});
+        fs::write(&path, format!("{v}\n")).unwrap();
+        let hh = open(Dir(first.dir.0.clone()), true, None, NOW);
+        std::mem::forget(first.dir);
+        let list = hh.send(list()).unwrap();
+        assert_eq!(list["findings"].as_array().unwrap().len(), 1);
+        assert!(!list.to_string().contains("fieldProvenance"), "{list}");
     }
 }
