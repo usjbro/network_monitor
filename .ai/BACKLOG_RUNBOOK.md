@@ -37,31 +37,25 @@ Jira is the source of truth for status. If this file and Jira disagree, Jira win
 
 Four tracks are open: protocol coverage (KAN-22, spec #405), active scanning (KAN-400, spec #406), security findings (KAN-295, spec #408 plus specs 2–5) and the dashboard (KAN-325, `.ai/DASHBOARD_RUNBOOK.md`). One agent works them, so they share one order. Built from Jira Blocks links on 2026-12-14.
 
-**How it was decided:**
-- **Critical path first.** The longest chain is KAN-226 → KAN-210 → KAN-215 → KAN-327 → KAN-328 → KAN-421 → KAN-423, and it ends at the first usable dashboard. KAN-226 also unblocks scanning (KAN-401, KAN-402) and 13 other measurement issues. It is the root that matters most.
-- **Specs go early.** A spec waits on James's review, so draft it before implementation work and build something else while it's reviewed.
-- **Data before UI.** The Security panel (KAN-415) and scan UI (KAN-412) are built once, as gadgets, after the gadget engine (KAN-421, KAN-422). Building them in today's fixed layout means building them twice.
-- **Small independent work fills gaps** while a spec is in review.
+**Dashboard first (James, 2026-12-21).** KAN-215 is done, so the dashboard path comes before any new producer: every producer that lands after it shows up in a gadget at once. Each producer issue's acceptance includes its dashboard gadget. This replaces the 2026-12-14 wave table (in git history).
 
-| Wave | Work, in order | Track | Unblocked by |
+| # | Work, in order | Track | Unblocked by |
 |---|---|---|---|
-| 0 | Close out: KAN-45 (James marks 14 SonarCloud findings); dashboard runbook and catalog PR; James approves security spec 2 | all | James |
-| 1 | 1. Draft the KAN-326 architecture spec (review runs in parallel) | dashboard | nothing (KAN-125 done) |
-| 1 | 2. KAN-362 → KAN-363 → KAN-364: protocol naming | protocols | nothing |
-| 1 | 3. KAN-226: measurement result model and framework | scanning, dashboard | nothing |
-| 1 | 4. KAN-414: security finding model | security | nothing |
-| 2 | 5. KAN-401 scan policy, KAN-402 flag and wire, KAN-403 scan store | scanning | KAN-226 |
-| 2 | 6. KAN-210 data model → KAN-215 provenance (KAN-32, missing from the dashboard runbook) | dashboard | KAN-226 |
-| 2 | 7. KAN-418 configuration model; KAN-331 layout engine | dashboard | KAN-326 |
-| 2 | 8. Security spec 2 detectors (issues filed on approval) | security | KAN-414 |
-| 3 | 9. KAN-404 to KAN-409 scanning phases 1–4 | scanning | KAN-401, KAN-402 |
-| 3 | 10. KAN-327 capture catalog → KAN-328 query service | dashboard | KAN-215, KAN-326 |
-| 3 | 11. KAN-365 description format, KAN-368 redaction and fuzz | protocols | nothing (filler) |
-| 4 | 12. KAN-421 gadget engine, KAN-422 client data layer → KAN-431 visualizations → KAN-423 existing views as gadgets | dashboard | KAN-328, KAN-418 |
-| 4 | 13. KAN-415 Security panel and KAN-412 scan UI, as gadgets | security, scanning | KAN-421, KAN-422 |
-| 5 | 14. Dashboard phases 5–6 (KAN-329, KAN-330, KAN-341, KAN-342); then the first-release check | dashboard | KAN-328 |
-| 6 | 15. Security specs 3 and 4; KAN-425 ingestion → security spec 5 with KAN-427 syslog; dashboard phases 8–10 | all | KAN-425 for spec 5 |
+| 1 | KAN-418 configuration model | dashboard | nothing (KAN-326 done) |
+| 2 | KAN-331 layout engine (`react-grid-layout`, approved) | dashboard | KAN-418 |
+| 3 | KAN-422 client data layer, KAN-424 extension registry | dashboard | KAN-418 |
+| 4 | KAN-327 capture catalog → KAN-328 query service | dashboard | KAN-215 (done), KAN-326 |
+| 5 | KAN-421 gadget engine → KAN-431 visualizations | dashboard | KAN-328, KAN-418 |
+| 6 | KAN-423 existing views as gadgets, plus the Network Operations system dashboard | dashboard | KAN-421, KAN-422 |
+| 7 | Gadgets for data with no UI yet: KAN-415 Security panel, KAN-412 scan UI, a measurement-sessions gadget | security, scanning | KAN-421, KAN-422 |
+| 8 | KAN-354 capture health, with its gadget (James approved it as next after KAN-215; placed here so it lands in a gadget) | dashboard | KAN-421 |
+| 9 | New producers, each with its gadget: KAN-404 → KAN-410 scanning; security spec 2 detectors | scanning, security | KAN-401, KAN-402, KAN-414 |
+| 10 | KAN-419/KAN-420 management and navigation; KAN-329, KAN-330, KAN-341, KAN-342 live, historical and filters; then the first-release check | dashboard | KAN-418, KAN-328 |
+| 11 | Security specs 3 and 4; KAN-425 ingestion → security spec 5 with KAN-427 syslog; dashboard phases 8–10 | all | KAN-425 for spec 5 |
+| Filler | KAN-365 description format, KAN-368 redaction and fuzz | protocols | nothing |
 | Long | KAN-194 → KAN-201 → KAN-366 → KAN-143 → KAN-367; KAN-255 → KAN-258; then the KAN-370 pilot and every protocol family | protocols | Wireshark parity baseline |
+
+**Still true:** specs go early (draft one while other work is in review); small independent work fills gaps.
 
 **Chains to know about:**
 - **The protocol description engine is the slowest track.** The KAN-370 pilot, which gates every protocol family, waits on the parity baseline (KAN-194) and the tshark differential harness (KAN-255). Naming (KAN-362 to KAN-364) doesn't, so it ships first.
@@ -164,3 +158,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-21: KAN-215 phase 2 merged (#428, `bdf62f2`); minors in KAN-445. Phase 3 (capture and coverage) started; plan to James first.
 - 2026-12-21: KAN-215 phase 3 merged (#429, `a925e9d`); minors in KAN-445. Phase 4 (scan and security) started; plan to James first.
 - 2026-12-21: KAN-215 phase 4 merged (#430, `c83c7e5`); minors in KAN-445, reply byte bound in KAN-406. Close-out PR: provenance shipped, off by default. Next: the dashboard-first reorder, to James first.
+- 2026-12-21: James approved the dashboard-first order (above). Next: KAN-418.

@@ -6,7 +6,7 @@
 
 **Left open:** KAN-445 (deferred minors from phases 1–4). James to decide: io_buckets `capture_drops` on every line of a batch (phase 2).
 
-**Now:** the dashboard-first backlog reorder (KAN-418 → KAN-422/KAN-424 → KAN-327 → KAN-328 → KAN-421 → KAN-423, KAN-354 folded in), shown to James before it is written.
+**Now:** James approved the dashboard-first order (`.ai/BACKLOG_RUNBOOK.md` "Order across runbooks"). Next: KAN-418, configuration model.
 
 ---
 
