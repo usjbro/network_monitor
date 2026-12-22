@@ -11,7 +11,7 @@ const push = vi.fn();
 vi.mock('next/navigation', () => ({ notFound: () => notFound(), useRouter: () => ({ push }) }));
 vi.mock('next/link', () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
-    <a href={href} {...rest}>
+    <a href={href} data-client-route="" {...rest}>
       {children}
     </a>
   ),
@@ -98,6 +98,11 @@ describe('DashboardSignIn', () => {
     render(<DashboardSignIn initial="signed-out" />);
     expect(screen.getByRole('alert').textContent).toContain('Not signed in');
     expect(screen.getByRole('link', { name: 'Open Network Monitor' }).getAttribute('href')).toBe('/');
+  });
+
+  it('the recovery link is a full page load, so the draft\'s leave prompt (beforeunload) covers unsaved edits', () => {
+    render(<DashboardSignIn initial="signed-out" />);
+    expect(screen.getByRole('link', { name: 'Open Network Monitor' }).hasAttribute('data-client-route')).toBe(false);
   });
 
   it('signed-in shows nothing', () => {
