@@ -12,7 +12,6 @@ import {
   Users,
 } from 'lucide-react';
 import {
-  NetworkConnection,
   TerminalTheme,
   ThemeConfig,
   OSILayerNumber,
@@ -46,10 +45,10 @@ import { CommandLineBar } from '@/components/CommandLineBar';
 import { compileDisplayFilter, type CompiledDisplayFilter } from '@/lib/display-filter';
 import { IoGraphView, type SetIoSeriesMessage } from '@/components/IoGraphView';
 import { drillDown, type IoInterval } from '@/lib/io-graph';
-import { TcpGraphsView, type PanelTab } from '@/components/TcpGraphsView';
+import { TcpGraphsView } from '@/components/TcpGraphsView';
 import { FlowLadderView } from '@/components/FlowLadderView';
-import { emptyState as emptyTcpGraphState, type TcpGraphState } from '@/lib/tcp-graphs';
-import { TcpSamplesPoller, fetchTcpSamples } from '@/lib/tcp-samples-poll';
+import { useTcpGraphs } from '@/lib/datalayer/use-tcp-graphs';
+import { useFollowStream } from '@/lib/datalayer/use-follow-stream';
 
 // KAN-314: a tab with no complete tick for longer than this is stale.
 const STALE_AFTER_MS = 5_000;
@@ -66,14 +65,13 @@ function TerminalAppInner() {
   const layer = useDataLayer();
   // Application State
   const [activeTab, setTab] = useState<'dashboard' | 'layer' | 'connections' | 'hosts' | 'packets' | 'topology' | 'findings' | 'io'>('dashboard');
-  const [followConnection, setFollowConnection] = useState<NetworkConnection | null>(null);
-  const closeFollowOnSelectionChange = useCallback((id: string | undefined) => {
-    setFollowConnection(current => current?.id === id ? current : null);
-  }, []);
+  // Follow Stream: which connection it shows (lib/datalayer/use-follow-stream.ts).
+  const follow = useFollowStream();
+  const { connection: followConnection, close: closeFollow } = follow;
   const setActiveTab = useCallback((tab: typeof activeTab) => {
-    if (tab !== 'connections') setFollowConnection(null);
+    if (tab !== 'connections') closeFollow();
     setTab(tab);
-  }, []);
+  }, [closeFollow]);
   // JAM-18 IO graph: the shared series set (latest io_series_status) and the
   // bucket history. The history is one stable object (fixed-capacity typed
   // arrays mutated in place by the feed); its version re-renders.
@@ -237,25 +235,13 @@ function TerminalAppInner() {
 
   // KAN-129: the TCP graphs panel for one flow, polled from
   // /api/tcp-samples while it is open and the capture is live.
-  const [tcpGraphsFor, setTcpGraphsFor] = useState<string | null>(null);
-  const [tcpGraphState, setTcpGraphState] = useState<TcpGraphState | null>(null);
-  const [tcpGraphError, setTcpGraphError] = useState<number | null>(null);
-  const tcpPoller = useRef<TcpSamplesPoller | null>(null);
   // Polled only while it is on screen: the panel lives in the Sockets tab.
   const tcpGraphsLive = agentConnected && !isPaused && activeTab === 'connections';
-  // KAN-130 plan P8: the panel's tab; both tabs read the one poller's state.
-  const [tcpPanelTab, setTcpPanelTab] = useState<PanelTab>('graphs');
+  const tcpGraphs = useTcpGraphs(tcpGraphsLive);
+  const { openFor: tcpGraphsFor, state: tcpGraphState } = tcpGraphs;
   // KAN-130 plan P7: a frame the Packets view is asked to select.
   const [focusPacketId, setFocusPacketId] = useState<string | undefined>(undefined);
   const clearFocusPacket = useCallback(() => setFocusPacketId(undefined), []);
-  const openTcpGraphs = (connectionId: string, tab: PanelTab = 'graphs') => {
-    setTcpPanelTab(tab);
-    // Already open: its poller holds the samples, so keep what is shown.
-    if (connectionId === tcpGraphsFor) return;
-    setTcpGraphsFor(connectionId);
-    setTcpGraphState(emptyTcpGraphState(connectionId));
-    setTcpGraphError(null);
-  };
   // KAN-130 spec D4 / plan P7: a linked ladder arrow opens its frame in the
   // Packets view. The lookup is repeated here, at click time.
   const openLadderFrame = (packetId: string): string | null => {
@@ -269,21 +255,6 @@ function TerminalAppInner() {
     setActiveTab('packets');
     return null;
   };
-  useEffect(() => {
-    if (tcpGraphsFor === null) return;
-    const poller = new TcpSamplesPoller(tcpGraphsFor, fetchTcpSamples, { onState: setTcpGraphState, onError: setTcpGraphError });
-    tcpPoller.current = poller;
-    return () => {
-      poller.stop();
-      tcpPoller.current = null;
-    };
-  }, [tcpGraphsFor]);
-  useEffect(() => {
-    const poller = tcpPoller.current;
-    if (!poller) return;
-    if (tcpGraphsLive) poller.start();
-    else poller.stop();
-  }, [tcpGraphsFor, tcpGraphsLive]);
 
   // KAN-105: sign-in state. A 401 from any API call reports signed-out; a
   // token stored by another tab (npm run open) reloads a signed-out page so
@@ -303,15 +274,6 @@ function TerminalAppInner() {
     };
   }, [setSignInState]);
 
-  // KAN-422: the live feed is the data layer's (lib/datalayer/feed.ts). The
-  // page's own state that an event touches is updated here, after the
-  // layer's slices have taken the event.
-  useEffect(() => {
-    const offInterface = layer.on('interface_changed', () => setFollowConnection(null));
-    return () => {
-      offInterface();
-    };
-  }, [layer]);
 
   // JAM-18 Task 4: open one series' interval in the Packets view, with the
   // agent's counts for it captured now (the header compares them with the
@@ -513,7 +475,7 @@ function TerminalAppInner() {
       setConnections([]);
       setPackets([]);
       setDecryptedSegments([]);
-      setFollowConnection(null);
+      closeFollow();
       setFindings([]);
     } else if (mainCmd === 'geoip' && arg1 === 'enable') {
       void sendGeoIpControl('enable');
@@ -805,7 +767,7 @@ function TerminalAppInner() {
             setConnections([]);
             setPackets([]);
             setDecryptedSegments([]);
-            setFollowConnection(null);
+            closeFollow();
             setFindings([]);
           }}
           crtEnabled={crtEnabled}
@@ -943,7 +905,7 @@ function TerminalAppInner() {
           )}
 
           {activeTab === 'connections' && followConnection && (
-            <FollowStreamView connection={followConnection} onClose={() => setFollowConnection(null)} />
+            <FollowStreamView connection={followConnection} onClose={closeFollow} />
           )}
 
           {activeTab === 'connections' && (
@@ -959,10 +921,10 @@ function TerminalAppInner() {
               traceroute={traceroute}
               traceInFlight={traceInFlight}
               onTraceRoute={handleTraceRoute}
-              onOpenTcpGraphs={(id) => openTcpGraphs(id, 'graphs')}
-              onOpenLadder={(id) => openTcpGraphs(id, 'ladder')}
-              onFollowStream={setFollowConnection}
-              onSelectionChange={closeFollowOnSelectionChange}
+              onOpenTcpGraphs={(id) => tcpGraphs.open(id, 'graphs')}
+              onOpenLadder={(id) => tcpGraphs.open(id, 'ladder')}
+              onFollowStream={follow.follow}
+              onSelectionChange={follow.closeOnSelectionChange}
               captureDegraded={captureDegraded}
               totalObserved={captureStats?.totalConnectionsObserved}
               capacityEvictions={captureStats?.capacityEvictions}
@@ -978,12 +940,12 @@ function TerminalAppInner() {
             <TcpGraphsView
               key={tcpGraphsFor}
               state={tcpGraphState}
-              error={tcpGraphError}
+              error={tcpGraphs.error}
               theme={themeConfig}
               latencyMs={connections.find((c) => c.id === tcpGraphsFor)?.latencyMs}
-              onClose={() => setTcpGraphsFor(null)}
-              tab={tcpPanelTab}
-              onTab={setTcpPanelTab}
+              onClose={tcpGraphs.close}
+              tab={tcpGraphs.tab}
+              onTab={tcpGraphs.setTab}
               ladder={
                 <FlowLadderView
                   state={tcpGraphState}
