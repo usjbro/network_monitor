@@ -166,7 +166,8 @@ function TerminalAppInner() {
   // keep it visible until the user dismisses it.
   const captureFileError = useSlice('captureFileError');
   const setCaptureFileError = layer.slice('captureFileError').set;
-  const [controlError, setControlError] = useState<string | null>(null);
+  const controlError = useSlice('controlError');
+  const setControlError = layer.slice('controlError').set;
   // KAN-105: whether this browser is signed in to a relay that requires it.
   const signInState = useSlice('signInState');
   const setSignInState = layer.slice('signInState').set;
@@ -385,13 +386,9 @@ function TerminalAppInner() {
     }
   };
 
-  // KAN-290: a new request clears only its own earlier failure, so opening
-  // the interface picker or starting a trace doesn't wipe an unrelated
-  // error before it has been read.
-  const clearControlErrorStartingWith = (prefix: string) => {
-    setControlError((prev) => (prev?.startsWith(prefix) ? null : prev));
-  };
-  const clearOwnControlError = (label: string) => clearControlErrorStartingWith(`${label} request failed`);
+  // KAN-290: a new request clears only its own earlier failure (DataLayer).
+  const clearControlErrorStartingWith = (prefix: string) => layer.clearControlErrorStartingWith(prefix);
+  const clearOwnControlError = (label: string) => layer.clearOwnControlError(label);
 
   // Sends a pause/resume control message to the capture agent via the relay.
   const sendControl = async (type: 'pause' | 'resume') => {

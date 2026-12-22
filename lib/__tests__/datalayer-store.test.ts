@@ -86,6 +86,20 @@ describe('DataLayer', () => {
     expect(layer.slice('packets').get()).toHaveLength(0);
   });
 
+  it('clears the control error only when it starts with the given prefix', () => {
+    const layer = new DataLayer();
+    layer.setControlError('Enrichment control request failed.');
+    layer.clearControlErrorStartingWith('Traceroute');
+    expect(layer.slice('controlError').get()).toBe('Enrichment control request failed.');
+    layer.clearControlErrorStartingWith('Enrichment ');
+    expect(layer.slice('controlError').get()).toBeNull();
+    layer.setControlError('Traceroute request failed (HTTP 500).');
+    layer.clearOwnControlError('Ownership lookup');
+    expect(layer.slice('controlError').get()).toBe('Traceroute request failed (HTTP 500).');
+    layer.clearOwnControlError('Traceroute');
+    expect(layer.slice('controlError').get()).toBeNull();
+  });
+
   it('initial values match the page defaults', () => {
     const layer = new DataLayer();
     expect(layer.slice('endpoints').get()).toEqual({ status: 'waiting' });

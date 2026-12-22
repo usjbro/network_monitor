@@ -104,6 +104,24 @@ export class DataLayer {
     return { applied, clamped: applied < n };
   }
 
+  /** The page's control error banner (one message at a time). */
+  setControlError(message: string | null): void {
+    this.slice('controlError').set(message);
+  }
+
+  /**
+   * KAN-290: a new request clears only its own earlier failure, so opening
+   * the interface picker or starting a trace doesn't wipe an unrelated
+   * error before it has been read.
+   */
+  clearControlErrorStartingWith(prefix: string): void {
+    this.slice('controlError').set((prev) => (prev?.startsWith(prefix) ? null : prev));
+  }
+
+  clearOwnControlError(label: string): void {
+    this.clearControlErrorStartingWith(`${label} request failed`);
+  }
+
   /** Listen for one event type; runs after the slices have taken the event. */
   on(type: string, listener: Listener): () => void {
     let set = this.listeners.get(type);
