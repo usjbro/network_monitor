@@ -160,3 +160,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-21: KAN-215 phase 4 merged (#430, `c83c7e5`); minors in KAN-445, reply byte bound in KAN-406. Close-out PR: provenance shipped, off by default. Next: the dashboard-first reorder, to James first.
 - 2026-12-21: James approved the dashboard-first order (above). Next: KAN-418.
 - 2026-12-22: KAN-418 merged (#432, `a333b2b`) and Done; minors in KAN-446. parse5 audit fix #433. KAN-331 (layout engine) started; spec and plan to James first.
+- 2026-12-22: KAN-331 merged (#434, `18ecb36`) and Done; minors in KAN-446. Next: KAN-422 (client data layer); spec and plan to James first.
