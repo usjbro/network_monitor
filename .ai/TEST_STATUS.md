@@ -6,7 +6,7 @@ Branch `KAN-215-provenance-phase4`, macOS, local:
 - Web: `npx vitest run` 2,776 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass (run from the main checkout's `node_modules`, which the worktree lacks).
 - `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing.
 - Fresh whole-branch review (Opus): 0 Critical, 1 Important (a security finding's `summary` labelled `calculated` from `code`, but it is the detector's own text) fixed test-first; 4 Minor deferred. After the fix: `cargo test --locked` lib 1,168 passed, clippy clean.
-- Not run yet: `/security-review`, `/code-review`. Not run: Playwright (no UI change), `deploy/test-mtls-rejection.sh` (no deploy change).
+- `/security-review`: no findings. `/code-review medium 430`: 1 Important (a `get_scan_job` detail reply can exceed the relay's 16 MiB line cap; flag-independent, unreachable until KAN-406), deferred to KAN-406. Codex: no major issues on `13b91cb`. PR #430 CI 10/10; main CI green on `c83c7e5`. Not run: Playwright (no UI change), `deploy/test-mtls-rejection.sh` (no deploy change).
 
 ---
 
