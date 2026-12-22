@@ -1,6 +1,6 @@
 # Client data layer (KAN-422, dashboard D5) — design
 
-Status: draft for James's review, 2026-12-22. Runbook: `.ai/DASHBOARD_RUNBOOK.md`, Phase 4.
+Status: approved by James 2026-12-22, with the `buffer` ceiling at 10,000. Runbook: `.ai/DASHBOARD_RUNBOOK.md`, Phase 4.
 
 ## Intent
 
@@ -36,9 +36,9 @@ James chose (2026-12-22): **rewrite the main page around the layer** (option C),
 - A store of record in the browser. The layer's buffers are rolling views of recent data, as today.
 - A cap raised above today's value (Standing Rule 7).
 
-## The one visible change (needs James)
+## The one visible change (approved: 10,000)
 
-The `buffer packets|connections|decrypted <n>` command (`app/page.tsx` ~1233) accepts any positive integer today, so one tab's packet or decrypted buffer can grow without bound. The goal "memory stays bounded" needs a ceiling. Proposal: clamp at 10,000 packets, 10,000 decrypted segments and 10,000 connection display rows (a display limit, since the connections slice holds every live row anyway), and say so in the command's reply ("buffer packets: limited to 10,000"). Defaults stay 100 / 200 / 100. This only lowers what was unbounded.
+The `buffer packets|connections|decrypted <n>` command (`app/page.tsx` ~1233) accepts any positive integer today, so one tab's packet or decrypted buffer can grow without bound. The goal "memory stays bounded" needs a ceiling. James approved (2026-12-22): clamp at 10,000 packets, 10,000 decrypted segments and 10,000 connection display rows (a display limit, since the connections slice holds every live row anyway), and say so in the command's reply ("buffer packets: limited to 10,000"). Defaults stay 100 / 200 / 100. This only lowers what was unbounded.
 
 ## Constraints
 
