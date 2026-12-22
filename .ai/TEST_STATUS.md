@@ -1,3 +1,15 @@
+# KAN-422 client data layer, stage 2 (Connections group) — 2026-12-22
+
+Branch `KAN-422-stage2-connections`, macOS, local:
+
+- New tests: enrichment controller 7, traceroute controller 3, TCP graph and Follow Stream hooks 4, ConnectionsTab 3, control error 1. Existing page, connections-view, flow-ladder and follow-stream tests unchanged.
+- Web: `vitest run` 2,974 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched), including the stage 1 memory test. `tsc --noEmit`, `npm run lint`: pass.
+- Playwright, production builds (`E2E_PRODUCTION=1`): default 12 passed, `playwright.relay-auth.config.ts` 5 passed, `playwright.dashboards.config.ts` 5 passed.
+- Follow Stream acceptance (`CONTRIBUTING.md`): `npm run build` ok; `test_follow_stream_live.py` 6 passed; `cargo test --test follow_replay` 4 passed; `follow_loopback` builds; `playwright.follow-real.config.ts` 18 passed. Live recapture (`run-follow-stream-live.py` with `setcap`) not run: it needs Linux capture capabilities.
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing. No Rust change.
+
+---
+
 # KAN-422 client data layer, stage 1 (core and feed) — 2026-12-22
 
 Branch `KAN-422-dashboard-data-layer`, macOS, local:
