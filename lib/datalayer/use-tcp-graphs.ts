@@ -4,8 +4,7 @@
 // and returning to the Connections tab; polled from /api/tcp-samples only
 // while `live` (open, on screen and the capture running).
 import { useEffect, useRef, useState } from 'react';
-import type { PanelTab } from '@/components/TcpGraphsView';
-import { emptyState as emptyTcpGraphState, type TcpGraphState } from '@/lib/tcp-graphs';
+import { emptyState as emptyTcpGraphState, type PanelTab, type TcpGraphState } from '@/lib/tcp-graphs';
 import { TcpSamplesPoller, fetchTcpSamples } from '@/lib/tcp-samples-poll';
 
 export function useTcpGraphs(live: boolean) {

@@ -9,7 +9,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, X } from 'lucide-react';
 import type { ThemeConfig } from '@/lib/types';
-import { heldValues, series, throughput, throughputIntervalUs, timeRange, type Direction, type LinePoint, type TcpGraphState } from '@/lib/tcp-graphs';
+import { heldValues, series, throughput, throughputIntervalUs, timeRange, type Direction, type LinePoint, type PanelTab, type TcpGraphState } from '@/lib/tcp-graphs';
 import { clock, plotFraction, ticks, zoomView, type TimeView } from '@/lib/time-axis';
 
 interface TcpGraphsViewProps {
@@ -31,7 +31,7 @@ interface TcpGraphsViewProps {
   ladder?: React.ReactNode;
 }
 
-export type PanelTab = 'graphs' | 'ladder';
+export type { PanelTab } from '@/lib/tcp-graphs';
 
 const W = 800;
 const H = 130;
