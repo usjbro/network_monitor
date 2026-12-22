@@ -193,6 +193,31 @@ describe('grid moves', () => {
     valid(moved);
   });
 
+  it('keyboardStep swaps gadgets stacked in one column, down and up, as a mouse drag would', () => {
+    const stacked = (top: number, bottom: number) => {
+      const d = validDashboard();
+      d.layout.tabs[0].sections[0].items = [
+        { gadgetId: G1, x: 0, y: 0, w: 12, h: top },
+        { gadgetId: G2, x: 0, y: top, w: 12, h: bottom },
+      ];
+      return d;
+    };
+    const down = keyboardStep(stacked(2, 2), S1, G1, 'down', 'move');
+    expect(itemOf(down, G2)).toMatchObject({ y: 0 });
+    expect(itemOf(down, G1)).toMatchObject({ y: 2 });
+    valid(down);
+    const up = keyboardStep(stacked(2, 2), S1, G2, 'up', 'move');
+    expect(itemOf(up, G2)).toMatchObject({ y: 0 });
+    expect(itemOf(up, G1)).toMatchObject({ y: 2 });
+    const shortOverTall = keyboardStep(stacked(1, 3), S1, G1, 'down', 'move');
+    expect(itemOf(shortOverTall, G2)).toMatchObject({ y: 0 });
+    expect(itemOf(shortOverTall, G1)).toMatchObject({ y: 3 });
+    // The bottom gadget can't go further down, the top one can't go further up.
+    expect(keyboardStep(stacked(2, 2), S1, G2, 'down', 'move')).toEqual(stacked(2, 2));
+    const top = stacked(2, 2);
+    expect(keyboardStep(top, S1, G1, 'up', 'move')).toBe(top);
+  });
+
   it('keyboardStep resize right stops at the grid edge; resize up stops at h 1', () => {
     const d = validDashboard();
     expect(keyboardStep(d, S1, G2, 'right', 'resize')).toBe(d); // G2 already reaches column 12
@@ -236,13 +261,13 @@ describe('grid moves', () => {
     valid(d);
   });
 
-  it("adjacentSectionId crosses into the next tab's first section and returns null at the ends", () => {
+  it('adjacentSectionId stays inside its tab and returns null at the ends', () => {
     const d = twoTabs();
     const t2s = d.layout.tabs[1].sections[0].id;
     expect(adjacentSectionId(d, S1, -1)).toBeNull();
     expect(adjacentSectionId(d, S1, 1)).toBe(S2);
-    expect(adjacentSectionId(d, S2, 1)).toBe(t2s);
-    expect(adjacentSectionId(d, t2s, 1)).toBeNull();
+    expect(adjacentSectionId(d, S2, 1)).toBeNull(); // the next tab is not reachable from here
+    expect(adjacentSectionId(d, t2s, -1)).toBeNull();
   });
 
   it('gadgetsInReadingOrder sorts by y, then x', () => {

@@ -9,7 +9,7 @@ import GridLayout, { useContainerWidth, type Layout } from 'react-grid-layout';
 import { verticalCompactor } from 'react-grid-layout/core';
 import 'react-grid-layout/css/styles.css';
 import type { Dashboard, Section } from '@/lib/dashboards/schema';
-import { adjacentSectionId, applyGridLayout, keyboardStep, moveToSection, type Step } from '@/lib/dashboards/layout-ops';
+import { adjacentSectionId, applyGridLayout, gadgetsInReadingOrder, keyboardStep, moveToSection, type Step } from '@/lib/dashboards/layout-ops';
 import { GadgetFrame, type GadgetAction } from './GadgetFrame';
 
 export type EditOp = (d: Dashboard) => Dashboard;
@@ -98,6 +98,7 @@ export function SectionGrid({ dashboard, section, mode, onEdit, announce, onMaxi
       onEdit((d) => keyboardStep(d, section.id, gadgetId, step, resize ? 'resize' : 'move'));
       const item = next.layout.tabs.flatMap((t) => t.sections).flatMap((s) => s.items).find((i) => i.gadgetId === gadgetId)!;
       announce(resize ? `${title} resized to ${item.w} by ${item.h}` : `${title} moved to column ${item.x + 1}, row ${item.y + 1}`);
+      focusGadget(gadgetId); // reading order may have moved its element, which drops focus
     }
   };
 
@@ -123,7 +124,8 @@ export function SectionGrid({ dashboard, section, mode, onEdit, announce, onMaxi
         onDragStop={commitGrid}
         onResizeStop={commitGrid}
       >
-        {section.items.map((i) => {
+        {/* Reading order (row, then column) so Tab follows the screen; the grid places items from layout. */}
+        {gadgetsInReadingOrder(section).map((i) => {
           const gadget = dashboard.gadgets.find((g) => g.id === i.gadgetId);
           if (!gadget) return null;
           return (

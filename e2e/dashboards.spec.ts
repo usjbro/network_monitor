@@ -104,3 +104,31 @@ test('narrow viewport: one column and no Edit button', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Edit' })).toHaveCount(0);
   if (CHECK_CSP) expect(csp).toEqual([]);
 });
+
+test('keyboard swaps stacked gadgets and keeps focus through the reorder', async ({ page }) => {
+  await newDashboard(page);
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await addGadget(page, 'Main', 'Top', 'line-chart');
+  await addGadget(page, 'Main', 'Bottom', 'line-chart');
+  await expect(cell(page, 'Bottom')).toHaveAttribute('data-grid-y', '3');
+  await page.getByRole('group', { name: /^Bottom, / }).focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowUp'); // swaps: Bottom now comes first in the page
+  await expect(cell(page, 'Bottom')).toHaveAttribute('data-grid-y', '0');
+  await expect(cell(page, 'Top')).toHaveAttribute('data-grid-y', '3');
+  await page.keyboard.press('ArrowRight'); // still picked up and focused
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('status')).toContainText('Bottom dropped');
+  await expect(cell(page, 'Bottom')).toHaveAttribute('data-grid-x', '1');
+});
+
+test('after a Save, one Back leaves the dashboard', async ({ page }) => {
+  await newDashboard(page);
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByRole('button', { name: 'Add section' }).click();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Unsaved changes')).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/dashboards$/);
+  await expect(page.getByRole('button', { name: 'New dashboard' })).toBeVisible();
+});

@@ -233,7 +233,23 @@ export function keyboardStep(d: Dashboard, sectionId: string, gadgetId: string, 
     const x = item.x + dx;
     const y = item.y + dy;
     if (x < 0 || x + item.w > cols || y < 0) return d;
-    result = verticalCompactor.compact(moveElement(grid, target, x, y, true, false, 'vertical', cols), cols);
+    const moveTo = (ty: number) => {
+      const fresh = toGrid(section.items); // moveElement changes the layout it is given
+      const self = fresh.find((g) => g.i === gadgetId)!;
+      return verticalCompactor.compact(moveElement(fresh, self, x, ty, true, false, 'vertical', cols), cols);
+    };
+    result = moveTo(y);
+    // One row up or down between gadgets stacked in a column compacts straight
+    // back. A mouse drag swaps them once the pointer passes the neighbour, so
+    // the keyboard jumps past the nearest neighbour in that direction too.
+    if (dy !== 0 && unchanged(section.items, result)) {
+      const overlapsColumns = (o: LayoutItem) => o.gadgetId !== gadgetId && o.x < item.x + item.w && item.x < o.x + o.w;
+      const neighbours = section.items.filter((o) => overlapsColumns(o) && (dy > 0 ? o.y >= item.y + item.h : o.y + o.h <= item.y));
+      if (neighbours.length > 0) {
+        const n = neighbours.reduce((a, b) => (dy > 0 ? (b.y < a.y ? b : a) : (b.y > a.y ? b : a)));
+        result = moveTo(dy > 0 ? n.y + n.h : n.y);
+      }
+    }
   } else {
     const w = item.w + (step === 'right' ? 1 : step === 'left' ? -1 : 0);
     const h = item.h + (step === 'down' ? 1 : step === 'up' ? -1 : 0);
@@ -241,11 +257,14 @@ export function keyboardStep(d: Dashboard, sectionId: string, gadgetId: string, 
     const resized = grid.map((g) => (g.i === gadgetId ? { ...g, w, h } : g));
     result = verticalCompactor.compact(resized, cols);
   }
+  if (unchanged(section.items, result)) return d;
   const items = fromGrid(section.items, result);
-  if (items.every((it, k) => it.x === section.items[k].x && it.y === section.items[k].y && it.w === section.items[k].w && it.h === section.items[k].h)) {
-    return d;
-  }
   return checked(d, mapSection(d, sectionId, (s) => ({ ...s, items })));
+}
+
+function unchanged(items: readonly LayoutItem[], grid: readonly GridItem[]): boolean {
+  const next = fromGrid(items, grid);
+  return next.every((it, k) => it.x === items[k].x && it.y === items[k].y && it.w === items[k].w && it.h === items[k].h);
 }
 
 /** Move a gadget to the bottom of another section, expanding it if collapsed. */
@@ -266,9 +285,14 @@ export function moveToSection(d: Dashboard, gadgetId: string, toSectionId: strin
   return checked(d, next);
 }
 
-/** The previous or next section in tab order, across tabs; null at the ends. */
+/**
+ * The previous or next section on the same tab; null at the tab's ends. A
+ * keyboard move never carries a gadget onto a tab that isn't showing (the
+ * gadget menu's "Move to section…" reaches other tabs).
+ */
 export function adjacentSectionId(d: Dashboard, sectionId: string, delta: -1 | 1): string | null {
-  const all = d.layout.tabs.flatMap((t) => t.sections.map((s) => s.id));
+  const tab = d.layout.tabs.find((t) => t.sections.some((s) => s.id === sectionId));
+  const all = tab ? tab.sections.map((s) => s.id) : [];
   const i = all.indexOf(sectionId);
   if (i < 0) return null;
   return all[i + delta] ?? null;

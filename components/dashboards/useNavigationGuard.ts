@@ -22,9 +22,15 @@ export function useNavigationGuard(dirty: boolean, confirm: Confirm = browserCon
   });
 
   useEffect(() => {
-    if (!dirty) return;
+    const onGuardEntry = (window.history.state as { guard?: boolean } | null)?.guard === true;
+    if (!dirty) {
+      // Saved or discarded while the guard entry is current: step back off it,
+      // so Back afterwards leaves at once instead of landing on a dead entry.
+      if (onGuardEntry) window.history.back();
+      return;
+    }
     let leaving = false;
-    window.history.pushState({ guard: true }, '');
+    if (!onGuardEntry) window.history.pushState({ guard: true }, '');
     const onPop = () => {
       if (leaving || !dirtyRef.current) return;
       if (confirmRef.current(LEAVE_MESSAGE)) {

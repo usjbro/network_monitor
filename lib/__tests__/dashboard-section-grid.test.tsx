@@ -118,6 +118,34 @@ describe('SectionGrid', () => {
     expect(log[1]).toBe('Bandwidth moved to section Details');
   });
 
+  it('Alt+ArrowDown from the last section of a tab stays put', () => {
+    const log: string[] = [];
+    const initial = base();
+    initial.layout.tabs[0].sections.pop(); // only one section on this tab
+    initial.layout.tabs.push({ id: '77777777-7777-4777-8777-777777777777', title: 'TCP', sections: [
+      { id: '88888888-8888-4888-8888-888888888888', title: 'Other', collapsed: false, items: [] },
+    ] });
+    const holder = { current: initial };
+    render(<Harness mode="edit" log={log} initial={initial} onState={(d) => { holder.current = d; }} />);
+    const frame = screen.getByRole('group', { name: 'Bandwidth, Line chart' });
+    act(() => { fireEvent.keyDown(frame, { key: 'Enter' }); });
+    act(() => { fireEvent.keyDown(frame, { key: 'ArrowDown', altKey: true }); });
+    expect(holder.current.layout.tabs[0].sections[0].items.map((i) => i.gadgetId)).toContain(G1);
+    expect(log[1]).toBe("Bandwidth can't go further");
+  });
+
+  it('gadgets come in reading order in the page (Tab order), whatever order they were added', () => {
+    const initial = base();
+    initial.layout.tabs[0].sections[0].items = [
+      { gadgetId: G1, x: 0, y: 3, w: 4, h: 3 },
+      { gadgetId: G2, x: 0, y: 0, w: 4, h: 3 },
+    ];
+    render(<Harness mode="edit" log={[]} initial={initial} />);
+    const labels = screen.getAllByRole('group').map((g) => g.getAttribute('aria-label') ?? '');
+    expect(labels[0]).toMatch(/^DNS errors, /);
+    expect(labels[1]).toMatch(/^Bandwidth, /);
+  });
+
   it('Delete in edit mode asks to remove through the menu handler', () => {
     const onMenu = vi.fn();
     const { key } = setup('edit', onMenu);

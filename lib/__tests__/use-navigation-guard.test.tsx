@@ -24,6 +24,7 @@ function popstate() {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  window.history.replaceState(null, ''); // no guard entry carried into the next test
 });
 
 describe('useNavigationGuard', () => {
@@ -60,6 +61,18 @@ describe('useNavigationGuard', () => {
     rerender({ dirty: false });
     popstate();
     expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('after a save or discard, steps back off the guard entry and never stacks a second one', () => {
+    window.history.replaceState(null, '');
+    const push = vi.spyOn(window.history, 'pushState');
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    const { rerender } = renderHook(({ dirty }) => useNavigationGuard(dirty, vi.fn(() => false)), { initialProps: { dirty: true } });
+    expect(push).toHaveBeenCalledTimes(1);
+    rerender({ dirty: false }); // saved: the guard entry is still current
+    expect(back).toHaveBeenCalledTimes(1);
+    rerender({ dirty: true }); // edited again before back() landed: no second entry
+    expect(push).toHaveBeenCalledTimes(1);
   });
 
   it('confirmLeave asks only while dirty', () => {

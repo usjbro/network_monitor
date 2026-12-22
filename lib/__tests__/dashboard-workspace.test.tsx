@@ -102,6 +102,25 @@ describe('DashboardWorkspace', () => {
     expect(f).toHaveBeenCalled();
   });
 
+  it('a gadget picked up before Save is dropped by the Save; Escape afterwards changes nothing', async () => {
+    await open((url, init) => {
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        return json(200, { ok: true, dashboard: { ...body.dashboard, revision: 1 } });
+      }
+      return getOk()(url, init);
+    });
+    click('Edit');
+    const frame = () => screen.getByRole('group', { name: /^Bandwidth, / });
+    act(() => { fireEvent.keyDown(frame(), { key: 'Enter' }); });
+    act(() => { fireEvent.keyDown(frame(), { key: 'ArrowDown', shiftKey: true }); });
+    expect(screen.getByText('Unsaved changes')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
+    await waitFor(() => expect(screen.queryByText('Unsaved changes')).toBeNull());
+    act(() => { fireEvent.keyDown(frame(), { key: 'Escape' }); });
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
+  });
+
   it('Discard reverts', async () => {
     await open();
     click('Edit');

@@ -100,6 +100,10 @@ export function DashboardWorkspace({ id, fetcher, width }: { id: string; fetcher
   const [pending, setPending] = useState<Pending | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [maximized, setMaximized] = useState<string | null>(null);
+  // Bumped by Discard. With the saved revision and the mode it keys each
+  // section's grid, so a keyboard pick-up never outlives a Save, a Discard or
+  // a mode switch (its Escape would put back a layout from before them).
+  const [discards, setDiscards] = useState(0);
   const dirty = draft.state?.dirty === true;
   useNavigationGuard(dirty);
 
@@ -125,6 +129,7 @@ export function DashboardWorkspace({ id, fetcher, width }: { id: string; fetcher
   if (!draft.state) return <p className="p-6 text-sm text-slate-400">Loading…</p>;
 
   const d: Dashboard = draft.state.draft;
+  const savedRevision = draft.state.saved.revision;
   const mode: 'view' | 'edit' = narrow ? 'view' : requestedMode;
   const tab = d.layout.tabs.find((t) => t.id === activeTab) ?? d.layout.tabs[0];
   const gadgetsIn = (sectionIds: string[]) =>
@@ -244,7 +249,7 @@ export function DashboardWorkspace({ id, fetcher, width }: { id: string; fetcher
               <button type="button" className={PRIMARY} onClick={() => void save()} disabled={!dirty}>
                 Save
               </button>
-              <button type="button" className={SECONDARY} onClick={() => { draft.discard(); setSaveMessage(null); }} disabled={!dirty}>
+              <button type="button" className={SECONDARY} onClick={() => { draft.discard(); setDiscards((n) => n + 1); setSaveMessage(null); }} disabled={!dirty}>
                 Discard
               </button>
               <button type="button" className={SECONDARY} onClick={leaveEdit}>
@@ -293,7 +298,7 @@ export function DashboardWorkspace({ id, fetcher, width }: { id: string; fetcher
       <div role="tabpanel" aria-label={tabTitle(tab)} className="pt-3">
         {tab.sections.map((s, i) => (
           <SectionPanel
-            key={s.id}
+            key={`${s.id}:${mode}:${savedRevision}:${discards}`}
             dashboard={d}
             section={s}
             index={i}
@@ -417,6 +422,7 @@ export function DashboardWorkspace({ id, fetcher, width }: { id: string; fetcher
               className={SECONDARY}
               onClick={() => {
                 draft.discard();
+                setDiscards((n) => n + 1);
                 setSaveMessage(null);
                 setPending(null);
                 setMode('view');
