@@ -9,8 +9,30 @@ import { CURRENT_SCHEMA_VERSION, validateDashboard, type Dashboard } from './sch
 /** Upgrades a document from version n (its registry key) to n + 1. */
 export type Migration = (doc: Record<string, unknown>) => Record<string, unknown>;
 
-/** Version n → migration from n to n + 1. Empty while v1 is the only version. */
-export const MIGRATIONS: Readonly<Record<number, Migration>> = Object.freeze({});
+/**
+ * v1 → v2 (KAN-331): the one flat grid becomes one tab "Main" holding one
+ * section "Main", with the items unchanged. Returns a new object.
+ */
+const v1ToV2: Migration = (doc) => {
+  const layout = (doc.layout ?? {}) as Record<string, unknown>;
+  return {
+    ...doc,
+    schemaVersion: 2,
+    layout: {
+      cols: layout.cols,
+      tabs: [
+        {
+          id: crypto.randomUUID(),
+          title: 'Main',
+          sections: [{ id: crypto.randomUUID(), title: 'Main', collapsed: false, items: layout.items }],
+        },
+      ],
+    },
+  };
+};
+
+/** Version n → migration from n to n + 1. */
+export const MIGRATIONS: Readonly<Record<number, Migration>> = Object.freeze({ 1: v1ToV2 });
 
 export type MigrateResult =
   | { status: 'ok'; dashboard: Dashboard; migratedFrom: number | null }

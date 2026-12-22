@@ -13,6 +13,7 @@ import { atomicWriteJson, SerialWrites, tempPathFor } from '@/lib/enrichment/fs-
 import { MIGRATIONS, migrate, type MigrateResult, type Migration } from './migrate';
 import {
   CURRENT_SCHEMA_VERSION,
+  defaultLayout,
   LIMITS,
   UUID_RE,
   validateDashboard,
@@ -121,7 +122,7 @@ export class DashboardStore {
         revision: 0,
         createdAt: at,
         updatedAt: at,
-        layout: { cols: 12, items: [] },
+        layout: defaultLayout(() => crypto.randomUUID()),
         gadgets: [],
       };
       const checked = validateDashboard(draft);
