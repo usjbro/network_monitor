@@ -4,9 +4,9 @@ import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DashboardStore } from '@/lib/dashboards/store';
-import type { Migration } from '@/lib/dashboards/migrate';
+import { MIGRATIONS, type Migration } from '@/lib/dashboards/migrate';
 import { LIMITS, type Dashboard } from '@/lib/dashboards/schema';
-import { validDashboard } from './helpers/dashboards';
+import { validDashboard, validDashboardV1 } from './helpers/dashboards';
 
 let root: string;
 let dir: string;
@@ -40,8 +40,7 @@ describe('DashboardStore', () => {
   it('create writes <id>.json mode 0600 in a 0700 dir, and get returns it', async () => {
     const s = store();
     const d = await created(s);
-    expect(d).toMatchObject({ schemaVersion: 1, name: 'Home', folder: null, kind: 'personal', revision: 0 });
-    expect(d.layout).toEqual({ cols: 12, items: [] });
+    expect(d).toMatchObject({ schemaVersion: 2, name: 'Home', folder: null, kind: 'personal', revision: 0 });
     expect(d.gadgets).toEqual([]);
     expect(await mode(dir)).toBe(0o700);
     expect(await mode(file(d.id))).toBe(0o600);
@@ -93,7 +92,7 @@ describe('DashboardStore', () => {
   it('a future-version file opens read_only and save and delete refuse it', async () => {
     const s = store();
     const d = await created(s);
-    await fs.writeFile(file(d.id), JSON.stringify({ ...d, schemaVersion: 2 }), { mode: 0o600 });
+    await fs.writeFile(file(d.id), JSON.stringify({ ...d, schemaVersion: 3 }), { mode: 0o600 });
     expect(await s.get(d.id)).toMatchObject({ status: 'read_only', reason: 'future_version' });
     expect(await s.save(d.id, d, 0)).toMatchObject({ ok: false, reason: 'read_only' });
     expect(await s.delete(d.id, 0)).toMatchObject({ ok: false, reason: 'read_only' });
@@ -101,22 +100,48 @@ describe('DashboardStore', () => {
 
   it('the first save after a migration keeps the old file as <id>.v0.json', async () => {
     const d = await created(store());
-    const { name, ...rest } = d;
+    const { name, ...rest } = { ...validDashboardV1(), id: d.id } as Record<string, unknown>;
     const v0 = JSON.stringify({ ...rest, schemaVersion: 0, title: name });
     await fs.writeFile(file(d.id), v0, { mode: 0o600 });
     const rename: Migration = ({ title, ...doc }) => ({ ...doc, schemaVersion: 1, name: title });
-    const s = store({ registry: { 0: rename }, current: 1 });
+    const s = store({ registry: { 0: rename, 1: MIGRATIONS[1] } });
 
     const got = await s.get(d.id);
     expect(got).toMatchObject({ status: 'ok', migratedFrom: 0 });
     expect(await fs.readFile(file(d.id), 'utf8')).toBe(v0); // get never writes
 
-    expect(await s.save(d.id, d, 0)).toMatchObject({ ok: true });
+    if (got.status !== 'ok') throw new Error('not ok');
+    expect(await s.save(d.id, got.dashboard, 0)).toMatchObject({ ok: true });
     const backup = join(dir, `${d.id}.v0.json`);
     expect(await fs.readFile(backup, 'utf8')).toBe(v0);
     expect(await mode(backup)).toBe(0o600);
-    expect(JSON.parse(await fs.readFile(file(d.id), 'utf8')).schemaVersion).toBe(1);
+    expect(JSON.parse(await fs.readFile(file(d.id), 'utf8')).schemaVersion).toBe(2);
     expect((await s.list()).map((e) => e.id)).toEqual([d.id]); // the backup is not a dashboard
+  });
+
+  it('the first save after a v1 -> v2 migration writes v2 and keeps <id>.v1.json byte-identical', async () => {
+    const s = store();
+    const d = await created(s);
+    const v1 = JSON.stringify({ ...validDashboardV1(), id: d.id }, null, 2);
+    await fs.writeFile(file(d.id), v1, { mode: 0o600 });
+
+    const got = await s.get(d.id);
+    expect(got).toMatchObject({ status: 'ok', migratedFrom: 1 });
+    if (got.status !== 'ok') throw new Error('not ok');
+    expect(await s.save(d.id, got.dashboard, 0)).toMatchObject({ ok: true });
+
+    expect(await fs.readFile(join(dir, `${d.id}.v1.json`), 'utf8')).toBe(v1);
+    const saved = JSON.parse(await fs.readFile(file(d.id), 'utf8'));
+    expect(saved.schemaVersion).toBe(2);
+    expect(saved.layout.tabs[0].sections[0].items).toEqual((validDashboardV1().layout as { items: unknown }).items);
+  });
+
+  it('create writes a v2 dashboard with one tab and one empty section', async () => {
+    const d = await created(store());
+    expect(d.schemaVersion).toBe(2);
+    expect(d.layout.cols).toBe(12);
+    expect(d.layout.tabs).toHaveLength(1);
+    expect(d.layout.tabs[0]).toMatchObject({ title: 'Main', sections: [{ title: 'Main', collapsed: false, items: [] }] });
   });
 
   it.skipIf(process.getuid?.() === 0)('an unreadable file is reported corrupt and the others still list', async () => {
@@ -141,19 +166,17 @@ describe('DashboardStore', () => {
 
   it('a failed backup write leaves no partial backup and the main file unchanged', async () => {
     const d = await created(store());
-    const { name, ...rest } = d;
-    const v0 = JSON.stringify({ ...rest, schemaVersion: 0, title: name });
-    await fs.writeFile(file(d.id), v0, { mode: 0o600 });
-    const rename: Migration = ({ title, ...doc }) => ({ ...doc, schemaVersion: 1, name: title });
-    const s = store({ registry: { 0: rename }, current: 1 });
+    const v1 = JSON.stringify({ ...validDashboardV1(), id: d.id });
+    await fs.writeFile(file(d.id), v1, { mode: 0o600 });
+    const s = store();
     const realLink = fs.link;
     const spy = vi.spyOn(fs, 'link').mockRejectedValueOnce(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
     await expect(s.save(d.id, d, 0)).rejects.toThrow('disk full');
-    expect(await fs.readFile(file(d.id), 'utf8')).toBe(v0);
-    expect((await fs.readdir(dir)).filter((n) => n.includes('.v0.'))).toEqual([]);
+    expect(await fs.readFile(file(d.id), 'utf8')).toBe(v1);
+    expect((await fs.readdir(dir)).filter((n) => n.includes('.v1.'))).toEqual([]);
     spy.mockImplementation(realLink);
     expect(await s.save(d.id, d, 0)).toMatchObject({ ok: true });
-    expect(await fs.readFile(join(dir, `${d.id}.v0.json`), 'utf8')).toBe(v0);
+    expect(await fs.readFile(join(dir, `${d.id}.v1.json`), 'utf8')).toBe(v1);
   });
 
   it('a symlinked file is reported corrupt and never read', async () => {

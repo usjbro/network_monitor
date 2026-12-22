@@ -9,8 +9,55 @@ import { CURRENT_SCHEMA_VERSION, validateDashboard, type Dashboard } from './sch
 /** Upgrades a document from version n (its registry key) to n + 1. */
 export type Migration = (doc: Record<string, unknown>) => Record<string, unknown>;
 
-/** Version n → migration from n to n + 1. Empty while v1 is the only version. */
-export const MIGRATIONS: Readonly<Record<number, Migration>> = Object.freeze({});
+/**
+ * v1 → v2 (KAN-331): the one flat grid becomes one tab "Main" holding one
+ * section "Main", with the items unchanged. v2 places every gadget exactly
+ * once, which v1 didn't check, so a repeated item is dropped (the first
+ * stays) and an unplaced gadget is added at the bottom. Returns a new object.
+ */
+const v1ToV2: Migration = (doc) => {
+  const layout = (doc.layout ?? {}) as Record<string, unknown>;
+  return {
+    ...doc,
+    schemaVersion: 2,
+    layout: {
+      cols: layout.cols,
+      tabs: [
+        {
+          id: crypto.randomUUID(),
+          title: 'Main',
+          sections: [{ id: crypto.randomUUID(), title: 'Main', collapsed: false, items: placeEveryGadget(doc.gadgets, layout.items, layout.cols) }],
+        },
+      ],
+    },
+  };
+};
+
+function placeEveryGadget(gadgets: unknown, items: unknown, cols: unknown): unknown {
+  if (!Array.isArray(items) || !Array.isArray(gadgets)) return items; // the validator reports the shape
+  const seen = new Set<unknown>();
+  const kept = items.filter((item) => {
+    const id = (item as { gadgetId?: unknown } | null)?.gadgetId;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+  let bottom = kept.reduce((max: number, item) => {
+    const { y, h } = (item ?? {}) as { y?: unknown; h?: unknown };
+    return typeof y === 'number' && typeof h === 'number' ? Math.max(max, y + h) : max;
+  }, 0);
+  for (const g of gadgets) {
+    const id = (g as { id?: unknown } | null)?.id;
+    if (typeof id !== 'string' || seen.has(id)) continue;
+    seen.add(id);
+    kept.push({ gadgetId: id, x: 0, y: bottom, w: cols === 24 ? 8 : 4, h: 3 });
+    bottom += 3;
+  }
+  return kept;
+}
+
+/** Version n → migration from n to n + 1. */
+export const MIGRATIONS: Readonly<Record<number, Migration>> = Object.freeze({ 1: v1ToV2 });
 
 export type MigrateResult =
   | { status: 'ok'; dashboard: Dashboard; migratedFrom: number | null }

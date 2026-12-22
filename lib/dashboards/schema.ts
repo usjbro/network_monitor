@@ -6,7 +6,8 @@
 // options, display) are bounded JSON that nothing ever evaluates, renders as
 // HTML or uses as a URL. Plan: docs/superpowers/plans/2026-12-21-dashboard-config-model.md.
 
-export const CURRENT_SCHEMA_VERSION = 1;
+// v2 (KAN-331): layout is tabs of sections, each section its own grid.
+export const CURRENT_SCHEMA_VERSION = 2;
 
 // Size caps are UTF-8 bytes, as stored and sent; TextEncoder runs in the browser and Node alike.
 const UTF8 = new TextEncoder();
@@ -14,6 +15,8 @@ const UTF8 = new TextEncoder();
 export const LIMITS = {
   maxFileBytes: 1024 * 1024,
   maxGadgets: 200,
+  maxTabs: 20,
+  maxSectionsPerTab: 20,
   maxDashboards: 500,
   maxText: 120,
   maxLinks: 16,
@@ -69,8 +72,26 @@ export interface Dashboard {
   revision: number;
   createdAt: number;
   updatedAt: number;
-  layout: { cols: 12 | 24; items: LayoutItem[] };
+  layout: { cols: 12 | 24; tabs: Tab[] };
   gadgets: Gadget[];
+}
+
+export interface Section {
+  id: string;
+  title: string;
+  collapsed: boolean;
+  items: LayoutItem[];
+}
+
+export interface Tab {
+  id: string;
+  title: string;
+  sections: Section[];
+}
+
+/** The layout of a new dashboard: one tab and one empty section, both "Main". */
+export function defaultLayout(uuid: () => string): Dashboard['layout'] {
+  return { cols: 12, tabs: [{ id: uuid(), title: 'Main', sections: [{ id: uuid(), title: 'Main', collapsed: false, items: [] }] }] };
 }
 
 export type ValidateResult = { ok: true; dashboard: Dashboard } | { ok: false; errors: string[] };
@@ -121,6 +142,12 @@ class Checker {
 
   ident(v: unknown, path: string): void {
     if (typeof v !== 'string' || !IDENT_RE.test(v)) this.fail(path, 'not an identifier');
+  }
+
+  // Tab and section titles: like text, but may be empty.
+  label(v: unknown, path: string): void {
+    if (typeof v !== 'string') this.fail(path, 'not a string');
+    else if (v.length > LIMITS.maxText) this.fail(path, `longer than ${LIMITS.maxText} characters`);
   }
 
   uuid(v: unknown, path: string): void {
@@ -285,26 +312,59 @@ export function validateDashboard(value: unknown): ValidateResult {
     });
   }
 
-  if (c.obj(d.layout, 'layout', ['cols', 'items'])) {
+  if (c.obj(d.layout, 'layout', ['cols', 'tabs'])) {
     const cols = d.layout.cols;
     if (cols !== 12 && cols !== 24) c.fail('layout.cols', 'not 12 or 24');
-    if (c.array(d.layout.items, 'layout.items', LIMITS.maxGadgets)) {
-      d.layout.items.forEach((item, i) => {
-        const ip = `layout.items[${i}]`;
-        if (!c.obj(item, ip, ['gadgetId', 'x', 'y', 'w', 'h'])) return;
-        c.uuid(item.gadgetId, at(ip, 'gadgetId'));
-        if (typeof item.gadgetId === 'string' && UUID_RE.test(item.gadgetId) && !ids.has(item.gadgetId)) {
-          c.fail(at(ip, 'gadgetId'), 'unknown gadget');
-        }
-        const maxCols = cols === 24 ? 24 : 12;
-        c.int(item.x, at(ip, 'x'), 0, maxCols - 1);
-        c.int(item.y, at(ip, 'y'), 0);
-        c.int(item.w, at(ip, 'w'), 1, maxCols);
-        c.int(item.h, at(ip, 'h'), 1);
-        if (typeof item.x === 'number' && typeof item.w === 'number' && item.x + item.w > maxCols) {
-          c.fail(ip, `x + w exceeds ${maxCols} columns`);
-        }
+    const maxCols = cols === 24 ? 24 : 12;
+    const placed = new Set<string>();
+    const layoutIds = new Set<string>();
+    const layoutId = (v: unknown, path: string) => {
+      c.uuid(v, path);
+      if (typeof v !== 'string') return;
+      if (layoutIds.has(v)) c.fail(path, 'duplicate id');
+      layoutIds.add(v);
+    };
+    const checkItem = (item: unknown, ip: string) => {
+      if (!c.obj(item, ip, ['gadgetId', 'x', 'y', 'w', 'h'])) return;
+      c.uuid(item.gadgetId, at(ip, 'gadgetId'));
+      if (typeof item.gadgetId === 'string' && UUID_RE.test(item.gadgetId)) {
+        if (!ids.has(item.gadgetId)) c.fail(at(ip, 'gadgetId'), 'unknown gadget');
+        else if (placed.has(item.gadgetId)) c.fail(at(ip, 'gadgetId'), 'placed twice');
+        placed.add(item.gadgetId);
+      }
+      c.int(item.x, at(ip, 'x'), 0, maxCols - 1);
+      c.int(item.y, at(ip, 'y'), 0);
+      c.int(item.w, at(ip, 'w'), 1, maxCols);
+      c.int(item.h, at(ip, 'h'), 1);
+      if (typeof item.x === 'number' && typeof item.w === 'number' && item.x + item.w > maxCols) {
+        c.fail(ip, `x + w exceeds ${maxCols} columns`);
+      }
+    };
+    if (c.array(d.layout.tabs, 'layout.tabs', LIMITS.maxTabs)) {
+      if (d.layout.tabs.length === 0) c.fail('layout.tabs', 'empty');
+      d.layout.tabs.forEach((t, ti) => {
+        const tp = `layout.tabs[${ti}]`;
+        if (!c.obj(t, tp, ['id', 'title', 'sections'])) return;
+        layoutId(t.id, at(tp, 'id'));
+        c.label(t.title, at(tp, 'title'));
+        if (!c.array(t.sections, at(tp, 'sections'), LIMITS.maxSectionsPerTab)) return;
+        if (t.sections.length === 0) c.fail(at(tp, 'sections'), 'empty');
+        t.sections.forEach((sec, si) => {
+          const sp = `${tp}.sections[${si}]`;
+          if (!c.obj(sec, sp, ['id', 'title', 'collapsed', 'items'])) return;
+          layoutId(sec.id, at(sp, 'id'));
+          c.label(sec.title, at(sp, 'title'));
+          if (typeof sec.collapsed !== 'boolean') c.fail(at(sp, 'collapsed'), 'not a boolean');
+          if (c.array(sec.items, at(sp, 'items'), LIMITS.maxGadgets)) {
+            sec.items.forEach((item, ii) => checkItem(item, `${sp}.items[${ii}]`));
+          }
+        });
       });
+      if (Array.isArray(d.gadgets)) {
+        d.gadgets.forEach((g, i) => {
+          if (isObj(g) && typeof g.id === 'string' && !placed.has(g.id)) c.fail(`gadgets[${i}]`, 'not placed');
+        });
+      }
     }
   }
 
