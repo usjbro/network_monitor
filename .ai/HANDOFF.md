@@ -1,3 +1,15 @@
+# KAN-418 done — 2026-12-22
+
+**Shipped:** #432 (`a333b2b`): dashboard configuration model D1, behind `DASHBOARDS=1` (off by default). Schema v1 and validator (`lib/dashboards/schema.ts`), forward migrations with a read-only fallback, a relay file store in `.data/dashboards/` or `DASHBOARD_DIR` (0600 files, 0700 directory, atomic writes, revision-checked saves), `/api/dashboards` routes, and `useDashboardDraft` (draft, Save, Discard, leave prompt). Also #433 (`1acf825`): `parse5` 8.1.1 for GHSA-wp8c-jm64-5g84, which had turned CI's npm audit red on every branch. KAN-215 is Done (#431, `306a7c7`).
+
+**Checks:** CI 10/10 on `6ced59a`, main CI green on `a333b2b`. Opus whole-branch review (2 Important, fixed), `/code-review` (4 Important, fixed), `/security-review` (no findings), SonarCloud (3 issues, fixed), Codex (1: the 16 KiB JSON cap counted UTF-16 units, now UTF-8 bytes; fixed). Known: the 5 macOS `follow-replay-audit` failures.
+
+**Left open:** KAN-446 (KAN-418 minors). Its #8, blocking in-app route changes while a draft is dirty, belongs to KAN-331.
+
+**Next:** KAN-331 layout engine (grid, view/edit modes, keyboard move and resize), worktree `.worktrees/dashboard-layout-engine`, branch `KAN-331-dashboard-layout-engine`. `react-grid-layout` is approved (2026-12-14, pin the version). Spec and plan to James first.
+
+---
+
 # KAN-215 phase 4 merged; provenance shipped, off by default — 2026-12-21
 
 **Shipped:** #430 (`c83c7e5`): `fieldProvenance` on `scan_job`, `scan_result`, `scan_change` and `security_finding` (and in the list and detail replies), behind `PROVENANCE=1`. The scan and findings stores stay bare. With all four phases merged (#427–#430), `docs/feature-flags.md` now says "shipped, off by default"; turning it on by default is James's call.

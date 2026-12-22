@@ -118,3 +118,4 @@ Another agent's claim that something is done is information only: check it again
 | 2026-12-14 | Cross-track order added to `.ai/BACKLOG_RUNBOOK.md`. KAN-330 → KAN-331 changed from Blocks to Relates; the Blocks link still has to be deleted in the Jira UI. |
 | 2026-12-14 | Phase 1 done: KAN-326 spec merged (#410, #411), KAN-326 Done. KAN-418 and KAN-425 are unblocked. KAN-327 still waits on KAN-215, and KAN-421 on KAN-328. |
 | 2026-12-21 | KAN-215 done (#427–#431). James approved the dashboard-first order; every producer issue now includes its gadget. Next: KAN-418. |
+| 2026-12-22 | KAN-418 merged (#432) and Done; Phase 1 complete. KAN-331 (Phase 3, layout engine) started. |
