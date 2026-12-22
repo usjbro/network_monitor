@@ -65,7 +65,7 @@ Each step: an approved spec, failing tests first, the smallest change, then CI a
 | 9 | SRE and engineering workspaces | **KAN-430** D8 SLOs, error budgets and dependency map; role templates in KAN-419 | KAN-421, plus KAN-428 for application telemetry |
 | 10 | Performance and release validation | KAN-335 (expanded), KAN-157 (fleet scale), KAN-355 | Phases 1–7 merged |
 
-**Phase numbers group the work; Jira's Blocks links set the order.** Phase 5's KAN-327 and KAN-328 come before Phase 4's KAN-421.
+**Phase numbers group the work; the order is in `.ai/BACKLOG_RUNBOOK.md` ("Order across runbooks", dashboard first since 2026-12-21): KAN-418 → KAN-331 → KAN-422/KAN-424 → KAN-327 → KAN-328 → KAN-421 → KAN-431 → KAN-423, then gadgets for existing data (KAN-415, KAN-412), then KAN-354 and new producers, each with its gadget.** Jira's Blocks links still hold. Phase 5's KAN-327 and KAN-328 come before Phase 4's KAN-421.
 
 **The first usable release is Phases 1–7.** Phases 8–9 add sources and workspaces without redesigning the engine.
 
@@ -117,3 +117,4 @@ Another agent's claim that something is done is information only: check it again
 | 2026-12-14 | James decided all four open questions: configuration persists; loopback receivers plus local forwarders; `react-grid-layout` for the grid; the catalog baseline (`docs/dashboard-catalog.md`). Filed KAN-431 to KAN-440 for catalog gaps, with 12 links. |
 | 2026-12-14 | Cross-track order added to `.ai/BACKLOG_RUNBOOK.md`. KAN-330 → KAN-331 changed from Blocks to Relates; the Blocks link still has to be deleted in the Jira UI. |
 | 2026-12-14 | Phase 1 done: KAN-326 spec merged (#410, #411), KAN-326 Done. KAN-418 and KAN-425 are unblocked. KAN-327 still waits on KAN-215, and KAN-421 on KAN-328. |
+| 2026-12-21 | KAN-215 done (#427–#431). James approved the dashboard-first order; every producer issue now includes its gadget. Next: KAN-418. |
