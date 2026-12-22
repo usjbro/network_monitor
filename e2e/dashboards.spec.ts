@@ -31,7 +31,8 @@ async function addGadget(page: Page, section: string, title: string, type: strin
   const dialog = page.getByRole('dialog', { name: 'Add gadget' });
   await dialog.getByLabel('Title').fill(title);
   await dialog.getByLabel('Visualization').selectOption(type);
-  await dialog.getByLabel('Visualization').press('Enter');
+  // Enter on the Add button: Enter inside a <select> doesn't submit the form in Linux Chromium.
+  await dialog.getByRole('button', { name: 'Add' }).press('Enter');
   await expect(page.getByRole('group', { name: new RegExp(`^${title}, `) })).toBeVisible();
 }
 

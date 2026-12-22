@@ -246,7 +246,7 @@ export function keyboardStep(d: Dashboard, sectionId: string, gadgetId: string, 
       const overlapsColumns = (o: LayoutItem) => o.gadgetId !== gadgetId && o.x < item.x + item.w && item.x < o.x + o.w;
       const neighbours = section.items.filter((o) => overlapsColumns(o) && (dy > 0 ? o.y >= item.y + item.h : o.y + o.h <= item.y));
       if (neighbours.length > 0) {
-        const n = neighbours.reduce((a, b) => (dy > 0 ? (b.y < a.y ? b : a) : (b.y > a.y ? b : a)));
+        const n = neighbours.reduce((a, b) => (dy > 0 ? (b.y < a.y ? b : a) : (b.y > a.y ? b : a)), neighbours[0]);
         result = moveTo(dy > 0 ? n.y + n.h : n.y);
       }
     }
