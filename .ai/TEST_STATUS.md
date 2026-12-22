@@ -1,3 +1,15 @@
+# KAN-422 client data layer, stage 1 (core and feed) — 2026-12-22
+
+Branch `KAN-422-dashboard-data-layer`, macOS, local:
+
+- New tests: data layer store 6, hooks 2, historical 3, feed 13, provider 1, memory 1; one new page case (`buffer packets 50000` clamps to 10,000 and says so). Every existing page test passes with no change to what it asserts.
+- Memory (`datalayer-memory.test.ts`, 1,000,000 events, 20 subscribers, a complete tick of 200 connections and both rollups every 1,000 events): heapUsed after gc 58.6 MB at 100,000 events, 58.8 MB at 1,000,000; packets, decrypted, findings and connections stayed at or under their caps at every 100,000-event check. Runs in about 2 s.
+- Web: `vitest run` 2,955 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass.
+- Playwright, production builds (`E2E_PRODUCTION=1`): default 12 passed (IO graph key update median 3.2 ms, TCP graphs 2.8 ms, both within a frame); `playwright.relay-auth.config.ts` 5 passed; `playwright.dashboards.config.ts` 5 passed.
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing. No Rust change.
+
+---
+
 # KAN-331 dashboard layout engine — 2026-12-22
 
 Branch `KAN-331-dashboard-layout-engine`, macOS, local:
