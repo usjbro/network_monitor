@@ -1,6 +1,6 @@
 'use client';
 // KAN-331: one section's grid. The only file that imports react-grid-layout's
-// React component. Mouse drag and resize report through onLayoutChange; the
+// React component. Mouse drag and resize report when they end; the
 // keyboard goes through the same layout operations (lib/dashboards/layout-ops),
 // so both produce the same layouts. Render it client-only: the grid sets
 // positions as inline styles, which the CSP allows only from script.
@@ -101,6 +101,14 @@ export function SectionGrid({ dashboard, section, mode, onEdit, announce, onMaxi
     }
   };
 
+  // Positions come from the grid only when a mouse drag or resize ends. Its
+  // onLayoutChange also fires with its internal, older layout after our layout
+  // prop changes, which would undo keyboard edits.
+  const commitGrid = (next: Layout) => {
+    if (mode !== 'edit' || sameItems(section, next)) return;
+    onEdit((d) => applyGridLayout(d, section.id, next));
+  };
+
   const layout: Layout = section.items.map((i) => ({ i: i.gadgetId, x: i.x, y: i.y, w: i.w, h: i.h }));
 
   return (
@@ -112,16 +120,14 @@ export function SectionGrid({ dashboard, section, mode, onEdit, announce, onMaxi
         dragConfig={{ enabled: mode === 'edit', handle: '.gadget-drag-handle' }}
         resizeConfig={{ enabled: mode === 'edit' }}
         compactor={verticalCompactor}
-        onLayoutChange={(next) => {
-          if (mode !== 'edit' || sameItems(section, next)) return;
-          onEdit((d) => applyGridLayout(d, section.id, next));
-        }}
+        onDragStop={commitGrid}
+        onResizeStop={commitGrid}
       >
         {section.items.map((i) => {
           const gadget = dashboard.gadgets.find((g) => g.id === i.gadgetId);
           if (!gadget) return null;
           return (
-            <div key={i.gadgetId}>
+            <div key={i.gadgetId} data-grid-x={i.x} data-grid-y={i.y} data-grid-w={i.w} data-grid-h={i.h}>
               <GadgetFrame
                 gadget={gadget}
                 mode={mode}
