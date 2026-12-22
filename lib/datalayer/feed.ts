@@ -36,7 +36,7 @@ import { mapDecryptedPayloadEvent } from '@/lib/decrypted-mapping';
 import { applyEnrichmentEvent, readEnrichmentProvenance, replaceConnections } from '@/lib/enrichment-mapping';
 import { ClosedTombstones } from '@/lib/closed-tombstones';
 import { CompleteTick, TickAssembler } from '@/lib/tick-assembler';
-import { EnrichmentMap, replaceHostRows, withEnrichment } from '@/lib/rollup-state';
+import { replaceHostRows, withEnrichment } from '@/lib/rollup-state';
 import { endedTraceTarget, isTraceComplete, mergeGeoHopUpdate, mergeTracerouteHop } from '@/lib/traceroute-state';
 import { ingestBuckets, ingestStatus } from '@/lib/io-graph';
 import { timed } from '@/components/IoGraphView';
@@ -87,14 +87,15 @@ export function startFeed(layer: DataLayer): () => void {
   const closedTombstones = { current: new ClosedTombstones() };
   const interfaceEpoch = { current: 0 };
   const lastTick: { current: number | null } = { current: null };
-  const endpointRows: { current: Endpoint[] } = { current: [] };
-  const conversationRows: { current: Conversation[] } = { current: [] };
-  const rollupEnrichment = { current: new EnrichmentMap() };
+  const endpointRows = { get current() { return layer.endpointRows; }, set current(rows: Endpoint[]) { layer.endpointRows = rows; } };
+  const conversationRows = { get current() { return layer.conversationRows; }, set current(rows: Conversation[]) { layer.conversationRows = rows; } };
+  const rollupEnrichment = { current: layer.rollupEnrichment };
   const targetIpToConnectionId = { current: layer.traceTargets };
   const enrichmentCleared = { get current() { return layer.enrichmentCleared; } };
   const packetBufferLimitRef = { get current() { return layer.slice('bufferLimits').get().packets; } };
   const decryptedBufferLimitRef = { get current() { return layer.slice('bufferLimits').get().decrypted; } };
-  const ioHistory = layer.slice('io').get().history;
+  // Read each time: an evicted io slice starts a fresh history.
+  const ioHistory = () => layer.slice('io').get().history;
 
   // KAN-105: over fetch, not EventSource, so it can carry the session token.
   let source: { close(): void } | null = null;
@@ -107,7 +108,7 @@ export function startFeed(layer: DataLayer): () => void {
     if (ioFrame !== null) return;
     ioFrame = requestAnimationFrame(() => {
       ioFrame = null;
-      setIo({ history: ioHistory, version: ioHistory.version });
+      setIo((prev) => ({ history: prev.history, version: prev.history.version }));
     });
   };
 
@@ -343,14 +344,14 @@ export function startFeed(layer: DataLayer): () => void {
     }
     if (data.type === 'io_series_status') {
       const status = mapIoSeriesStatusEvent(data);
-      ingestStatus(ioHistory, status);
+      ingestStatus(ioHistory(), status);
       setIoStatus(status);
       scheduleIoRender();
       return;
     }
     if (data.type === 'io_buckets') {
       const buckets = mapIoBucketsEvent(data);
-      timed('io-graph-ingest', () => ingestBuckets(ioHistory, buckets));
+      timed('io-graph-ingest', () => ingestBuckets(ioHistory(), buckets));
       scheduleIoRender();
       return;
     }

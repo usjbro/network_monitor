@@ -12,63 +12,16 @@ import {
   Users,
 } from 'lucide-react';
 import {
-  AgentStatus,
-  CaptureConfig,
-  CaptureFileStatus,
-  CaptureStats,
-  Conversation,
-  DecryptedPayloadSegment,
-  Endpoint,
-  Finding,
-  OSILayerInfo,
   NetworkConnection,
-  NetworkInterface,
-  PacketFrame,
-  ProtocolNode,
-  RollupState,
-  ServiceTimeSummary,
-  SystemStats,
   TerminalTheme,
   ThemeConfig,
   OSILayerNumber,
   TracerouteHop,
-  IoSeriesStatus,
 } from '@/lib/types';
 import { THEMES } from '@/lib/osi-engine';
-import { appendBandwidthSample } from '@/lib/bandwidth-history';
-import {
-  mapAgentStatusEvent,
-  mapCaptureConfigErrorEvent,
-  mapCaptureConfigEvent,
-  mapCaptureFileStatusEvent,
-  mapCaptureStatsEvent,
-  mapConnectionClosedEvent,
-  mapConnectionsSnapshotEvent,
-  mapConversationRollupEvent,
-  mapEndpointRollupEvent,
-  mapFindingEvent,
-  mapInterfaceErrorEvent,
-  mapInterfaceListEvent,
-  mapPacketEvent,
-  mapProtocolHierarchyEvent,
-  mapServiceTimeUpdateEvent,
-  mapSystemStatsEvent,
-  mapMeasurementErrorEvent,
-  mapMeasurementStateEvent,
-  mapTracerouteHopEvent,
-  mergeLayerStats,
-  mapIoBucketsEvent,
-  mapIoSeriesStatusEvent,
-  mapInterfaceChangedEpoch,
-  mapDeliveryStatusEvent,
-  type DeliveryLoss,
-} from '@/lib/agent-mapping';
-import { mapDecryptedPayloadEvent } from '@/lib/decrypted-mapping';
-import { applyEnrichmentEvent, readEnrichmentProvenance, replaceConnections, withoutEnrichment } from '@/lib/enrichment-mapping';
-import { ClosedTombstones } from '@/lib/closed-tombstones';
-import { CompleteTick, TickAssembler } from '@/lib/tick-assembler';
-import { EnrichmentMap, replaceHostRows, withEnrichment } from '@/lib/rollup-state';
-import { endedTraceTarget, isTraceComplete, mergeGeoHopUpdate, mergeTracerouteHop } from '@/lib/traceroute-state';
+import { mergeLayerStats } from '@/lib/agent-mapping';
+import { withoutEnrichment } from '@/lib/enrichment-mapping';
+import { withEnrichment } from '@/lib/rollup-state';
 import { HeaderBar } from '@/components/HeaderBar';
 import { DashboardView } from '@/components/DashboardView';
 import { LayerDetailView } from '@/components/LayerDetailView';
@@ -81,9 +34,9 @@ import { ServiceTimeView } from '@/components/ServiceTimeView';
 import { EndpointsView } from '@/components/EndpointsView';
 import { InstallModal } from '@/components/InstallModal';
 import { SignInNotice } from '@/components/SignInNotice';
-import { openEventStream } from '@/lib/sse-reader';
+import { DataLayerProvider } from '@/lib/datalayer/provider';
+import { useDataLayer, useSlice } from '@/lib/datalayer/hooks';
 import {
-  beginSignIn,
   initialSignInState,
   nextSignInState,
   onSignInStateChange,
@@ -93,19 +46,26 @@ import {
 } from '@/lib/relay-session';
 import { CommandLineBar } from '@/components/CommandLineBar';
 import { compileDisplayFilter, type CompiledDisplayFilter } from '@/lib/display-filter';
-import { IoGraphView, timed, type SetIoSeriesMessage } from '@/components/IoGraphView';
-import { createHistory, drillDown, ingestBuckets, ingestStatus, type IoInterval } from '@/lib/io-graph';
+import { IoGraphView, type SetIoSeriesMessage } from '@/components/IoGraphView';
+import { drillDown, type IoInterval } from '@/lib/io-graph';
 import { TcpGraphsView, type PanelTab } from '@/components/TcpGraphsView';
 import { FlowLadderView } from '@/components/FlowLadderView';
 import { emptyState as emptyTcpGraphState, type TcpGraphState } from '@/lib/tcp-graphs';
 import { TcpSamplesPoller, fetchTcpSamples } from '@/lib/tcp-samples-poll';
 
-// KAN-314: a tab with no complete tick for longer than this is stale; a
-// rising delivery_status count keeps its banner up this long.
+// KAN-314: a tab with no complete tick for longer than this is stale.
 const STALE_AFTER_MS = 5_000;
-const DELIVERY_BANNER_CLEAR_MS = 10_000;
 
 export default function TerminalApp() {
+  return (
+    <DataLayerProvider retainAll>
+      <TerminalAppInner />
+    </DataLayerProvider>
+  );
+}
+
+function TerminalAppInner() {
+  const layer = useDataLayer();
   // Application State
   const [activeTab, setTab] = useState<'dashboard' | 'layer' | 'connections' | 'hosts' | 'packets' | 'topology' | 'findings' | 'io'>('dashboard');
   const [followConnection, setFollowConnection] = useState<NetworkConnection | null>(null);
@@ -118,10 +78,9 @@ export default function TerminalApp() {
   }, []);
   // JAM-18 IO graph: the shared series set (latest io_series_status) and the
   // bucket history. The history is one stable object (fixed-capacity typed
-  // arrays mutated in place by the stream handler); ioVersion re-renders.
-  const [ioStatus, setIoStatus] = useState<IoSeriesStatus | null>(null);
-  const [ioHistory] = useState(createHistory);
-  const [ioVersion, setIoVersion] = useState(0);
+  // arrays mutated in place by the feed); its version re-renders.
+  const ioStatus = useSlice('ioStatus');
+  const { history: ioHistory, version: ioVersion } = useSlice('io');
   // JAM-18 Task 4: an IO graph interval opened in the Packets view. While
   // set, it replaces the shared display filter there with the series' own
   // filter (the shared filter itself is left as it was).
@@ -136,40 +95,39 @@ export default function TerminalApp() {
   const pausePending = useRef(false);
   const [crtEnabled, setCrtEnabled] = useState(false);
   const [isInstallOpen, setIsInstallOpen] = useState(false);
-  const [agentConnected, setAgentConnected] = useState(false);
+  const agentConnected = useSlice('agentConnected');
   // Live/replay mode (epic #55/JAM-133) — null until the agent's first
   // agent_status tick arrives, same "no placeholder" discipline as
   // stats/captureConfig below. Orthogonal to agentConnected: that answers
   // "is the TCP socket to the agent up at all," this answers "what mode is
   // the agent in" — see the three-state banner derivation below.
-  const [agentMode, setAgentMode] = useState<AgentStatus | null>(null);
+  const agentMode = useSlice('agentMode');
   // Capture-to-file status (epic #55/JAM-132/GitHub #70, ring rotation
   // JAM-5/GitHub #72) — null until the agent's first capture_file_status
   // tick arrives.
-  const [captureFileStatus, setCaptureFileStatus] = useState<CaptureFileStatus | null>(null);
-  const [liveLayers, setLiveLayers] = useState<Record<OSILayerNumber, Partial<OSILayerInfo>>>({} as never);
+  const captureFileStatus = useSlice('captureFileStatus');
+  const liveLayers = useSlice('liveLayers');
   const layers = useMemo(() => mergeLayerStats(liveLayers), [liveLayers]);
   // JAM-13: measured protocol hierarchy. null until the agent's first
   // protocol_hierarchy_update tick arrives — ProtocolMatrixView shows an
   // honest "not yet measured" state for that gap, never a fabricated one.
-  const [protocolHierarchy, setProtocolHierarchy] = useState<ProtocolNode | null>(null);
+  const protocolHierarchy = useSlice('protocolHierarchy');
   // JAM-14/KAN-131: per-host/per-pair traffic rollups, aggregated in the agent
   // so totals survive flow eviction — see docs/wire-protocol.md's
   // endpoint_rollup/conversation_rollup events. Each tick's event carries a
   // bounded part of the agent's table and replaces the previous one wholesale.
-  const [endpoints, setEndpoints] = useState<RollupState<Endpoint>>({ status: 'waiting' });
-  const [conversations, setConversations] = useState<RollupState<Conversation>>({ status: 'waiting' });
+  const endpoints = useSlice('endpoints');
+  const setEndpoints = layer.slice('endpoints').set;
+  const conversations = useSlice('conversations');
+  const setConversations = layer.slice('conversations').set;
   // The rows as received, before enrichment, so a later result can be applied
   // to them; empty unless that table is ready.
-  const endpointRows = useRef<Endpoint[]>([]);
-  const conversationRows = useRef<Conversation[]>([]);
-  const rollupEnrichment = useRef(new EnrichmentMap());
   // JAM-15: per-protocol service response time, replaced wholesale each
   // tick. null until the first service_time_update arrives.
-  const [serviceTimes, setServiceTimes] = useState<ServiceTimeSummary[] | null>(null);
+  const serviceTimes = useSlice('serviceTimes');
   // Capture health (issue #61) — null until the agent's first capture_stats
   // tick arrives, distinct from "zero drops so far" (a real, healthy state).
-  const [captureStats, setCaptureStats] = useState<CaptureStats | null>(null);
+  const captureStats = useSlice('captureStats');
   const captureDegraded =
     captureStats !== null &&
     (captureStats.dropped > 0 ||
@@ -181,7 +139,7 @@ export default function TerminalApp() {
   // system_stats tick arrives; every field is then a real measurement, not
   // a placeholder. HeaderBar/DashboardView render an explicit "—" for
   // anything not yet received.
-  const [stats, setStats] = useState<SystemStats | null>(null);
+  const stats = useSlice('stats');
 
   // Capture-time controls (issue #68) — null until the first capture_config
   // arrives, same "no placeholder" discipline as `stats` above.
@@ -189,8 +147,9 @@ export default function TerminalApp() {
   // dismissed explicitly (see its banner's button), not auto-cleared by the
   // next capture_config, since a re-send of the same still-unchanged config
   // isn't evidence the rejection was resolved.
-  const [captureConfig, setCaptureConfig] = useState<CaptureConfig | null>(null);
-  const [captureConfigError, setCaptureConfigError] = useState<string | null>(null);
+  const captureConfig = useSlice('captureConfig');
+  const captureConfigError = useSlice('captureConfigError');
+  const setCaptureConfigError = layer.slice('captureConfigError').set;
   const [displayFilter, setDisplayFilter] = useState<{ expression: string; predicate: CompiledDisplayFilter } | null>(null);
   const [displayFilterError, setDisplayFilterError] = useState<string | null>(null);
 
@@ -200,62 +159,57 @@ export default function TerminalApp() {
   // app's existing "opt-in trigger" pattern for enrichment/geoip.
   // `interfaceError` is a one-off rejection signal, same dismiss-don't-
   // auto-clear discipline as `captureConfigError` above.
-  const [availableInterfaces, setAvailableInterfaces] = useState<NetworkInterface[]>([]);
-  const [interfaceError, setInterfaceError] = useState<string | null>(null);
+  const availableInterfaces = useSlice('availableInterfaces');
+  const interfaceError = useSlice('interfaceError');
+  const setInterfaceError = layer.slice('interfaceError').set;
   // A rejected capture-to-file request is an explicit one-off agent signal;
   // keep it visible until the user dismisses it.
-  const [captureFileError, setCaptureFileError] = useState<string | null>(null);
+  const captureFileError = useSlice('captureFileError');
+  const setCaptureFileError = layer.slice('captureFileError').set;
   const [controlError, setControlError] = useState<string | null>(null);
   // KAN-105: whether this browser is signed in to a relay that requires it.
-  const [signInState, setSignInState] = useState<SignInState>('unknown');
+  const signInState = useSlice('signInState');
+  const setSignInState = layer.slice('signInState').set;
   // For the storage listener, which must not reload from inside a state updater.
   const signInStateRef = useRef<SignInState>('unknown');
   useEffect(() => {
     signInStateRef.current = signInState;
   }, [signInState]);
 
-  // Connections & Packets State (populated from the live capture stream)
-  const [connections, setConnections] = useState<NetworkConnection[]>([]);
-  const [packets, setPackets] = useState<PacketFrame[]>([]);
-  // Expert Info (JAM-12) — capped the same way `packets` is, reusing
-  // packetBufferLimitRef rather than introducing a second buffer-limit
-  // command verb for one more stream.
-  const [findings, setFindings] = useState<Finding[]>([]);
-  const [historyRx, setHistoryRx] = useState<(number | null)[]>([]);
-  const [historyTx, setHistoryTx] = useState<(number | null)[]>([]);
+  // Live data and capture status: slices of the data layer (KAN-422),
+  // written by its feed (lib/datalayer/feed.ts).
+  const connections = useSlice('connections');
+  const setConnections = layer.slice('connections').set;
+  const packets = useSlice('packets');
+  const setPackets = layer.slice('packets').set;
+  // Expert Info (JAM-12) — capped by the packets buffer limit.
+  const findings = useSlice('findings');
+  const setFindings = layer.slice('findings').set;
+  const historyRx = useSlice('historyRx');
+  const historyTx = useSlice('historyTx');
   // KAN-314: when this tab last got a complete tick (browser clock), and
   // how long ago that was once it is over STALE_AFTER_MS; null while live.
-  const [lastCompleteTickAt, setLastCompleteTickAt] = useState<number | null>(null);
-  const [stale, setStale] = useState(false);
+  const lastCompleteTickAt = useSlice('lastCompleteTickAt');
+  const stale = useSlice('stale');
+  const setStale = layer.slice('stale').set;
   const staleSince = stale ? lastCompleteTickAt : null;
   // After interface_changed, until a tick from the new interface arrives.
-  const [interfaceLoading, setInterfaceLoading] = useState(false);
+  const interfaceLoading = useSlice('interfaceLoading');
   // This tab's own losses (delivery_status), shown while they keep rising.
-  const [deliveryLoss, setDeliveryLoss] = useState<DeliveryLoss | null>(null);
+  const deliveryLoss = useSlice('deliveryLoss');
   // Tier B (opt-in decrypted TLS content) — same 100-entry cap discipline
   // as `packets` above, so one busy decrypt-eligible connection can't grow
   // this buffer without bound for the life of the browser tab.
-  const [decryptedSegments, setDecryptedSegments] = useState<DecryptedPayloadSegment[]>([]);
+  const decryptedSegments = useSlice('decryptedSegments');
+  const setDecryptedSegments = layer.slice('decryptedSegments').set;
 
   // How many recent items this browser tab keeps, per view (JAM-6/GitHub
   // #73's `buffer packets|connections|decrypted <n>` command-bar verbs).
-  // Purely client-side: changing one re-caps what the SSE handler below
-  // retains going forward, and never sends anything to the agent — the
-  // agent's own flow-table ceiling is `MAX_FLOWS`, a separate, server-side
-  // knob. Defaults are the literals these buffers were hard-capped at
-  // before this became adjustable.
-  const [packetBufferLimit, setPacketBufferLimit] = useState(100);
-  const [connectionBufferLimit, setConnectionBufferLimit] = useState(200);
-  const [decryptedBufferLimit, setDecryptedBufferLimit] = useState(100);
+  // Purely client-side, held by the data layer (KAN-422, at most
+  // BUFFER_CEILING), and never sent to the agent — the agent's own
+  // flow-table ceiling is `MAX_FLOWS`, a separate, server-side knob.
+  const { packets: packetBufferLimit, connections: connectionBufferLimit } = useSlice('bufferLimits');
 
-  // The SSE effect below has an empty dependency array (deliberately — it
-  // must open exactly one feed for the life of the component), so
-  // its message handler's closure captures whatever these values were on the
-  // first render and would never see a later `buffer ...` command. Reading
-  // them through refs instead is what actually makes the command take
-  // effect; the state copies above exist for rendering (the horizon text)
-  // and are the single writer of these refs, kept in sync below.
-  const packetBufferLimitRef = useRef(packetBufferLimit);
   // KAN-314: no complete tick for over STALE_AFTER_MS marks the tables
   // stale; StaleMarker counts the seconds itself, so the page re-renders
   // once when it goes stale, not every second.
@@ -263,19 +217,7 @@ export default function TerminalApp() {
     if (lastCompleteTickAt === null) return;
     const timeout = setTimeout(() => setStale(true), STALE_AFTER_MS + 1);
     return () => clearTimeout(timeout);
-  }, [lastCompleteTickAt]);
-  // KAN-314: closed flows an older tick must not bring back, and the
-  // highest interface epoch seen. Both restart with the agent connection.
-  const closedTombstones = useRef(new ClosedTombstones());
-  const interfaceEpoch = useRef(0);
-  // The last complete tick applied; null after a switch or a reconnect, so
-  // a counter that restarts never reads as skipped ticks.
-  const lastTick = useRef<number | null>(null);
-  const decryptedBufferLimitRef = useRef(decryptedBufferLimit);
-  useEffect(() => {
-    packetBufferLimitRef.current = packetBufferLimit;
-    decryptedBufferLimitRef.current = decryptedBufferLimit;
-  }, [packetBufferLimit, decryptedBufferLimit]);
+  }, [lastCompleteTickAt, setStale]);
 
   // Ownership enrichment state (spec Components §7's five-state Ownership
   // display, and §1's opt-in disclosure). `enrichmentMode` mirrors the
@@ -286,27 +228,25 @@ export default function TerminalApp() {
   const [enrichmentMode, setEnrichmentMode] = useState<'off' | 'on-demand' | 'background'>('off');
   // KAN-323: set by a clear, until enrichment is turned on again here. A
   // result already on its way when the clear ran would otherwise reappear.
-  const enrichmentCleared = useRef(false);
   const [disclosureText, setDisclosureText] = useState<string | null>(null);
   const [lookingUpIds, setLookingUpIds] = useState<Set<string>>(new Set());
   const [unavailableIds, setUnavailableIds] = useState<Set<string>>(new Set());
   // Per-connectionId lookup timers, keyed outside React state since they're
   // an implementation detail (not rendered) and need synchronous
-  // set/clear access from both requestLookup and the SSE handler below.
+  // set/clear access from both requestLookup and the enrichment listener.
   const controlSeq = useRef(new Map<string, number>());
   const lookupTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   // Traceroute state (on-demand only — see handleTraceRoute below, the sole
   // trigger). Keyed by connectionId, matching ConnectionsView's props.
-  const [traceroute, setTraceroute] = useState<Record<string, TracerouteHop[]>>({});
-  const [traceInFlight, setTraceInFlight] = useState<Record<string, boolean>>({});
+  const traceroute = useSlice('traceroute');
+  const setTraceroute = layer.slice('traceroute').set;
+  const traceInFlight = useSlice('traceInFlight');
+  const setTraceInFlight = layer.slice('traceInFlight').set;
   // The traceroute_hop/geo_hop_update wire events only carry targetIp, not
-  // connectionId — this ref remembers which connection asked for a trace
-  // against a given target IP so the SSE handler below can route hops back
-  // to the right connection. Populated in handleTraceRoute, read-only from
-  // the SSE effect. A ref (not state) because it's write-once-per-trace
-  // bookkeeping that should never itself trigger a re-render.
-  const targetIpToConnectionId = useRef<Map<string, string>>(new Map());
+  // connectionId: layer.traceTargets remembers which connection asked for a
+  // trace against a given target IP, so the feed can route hops back to the
+  // right connection. Written in handleTraceRoute.
 
   // KAN-129: the TCP graphs panel for one flow, polled from
   // /api/tcp-samples while it is open and the capture is live.
@@ -374,399 +314,43 @@ export default function TerminalApp() {
       off();
       window.removeEventListener('storage', onStorage);
     };
-  }, []);
+  }, [setSignInState]);
 
-  // Live Capture Stream — replaces the old simulation loop
+  // KAN-422: the live feed is the data layer's (lib/datalayer/feed.ts). The
+  // page's own state that an event touches is updated here, after the
+  // layer's slices have taken the event.
   useEffect(() => {
-    // KAN-105: over fetch, not EventSource, so it can carry the session token.
-    let source: { close(): void } | null = null;
-    let disposed = false;
-    // JAM-18 (spec D8): IO graph events only mutate the history; the view
-    // re-renders at most once per animation frame, however many io_buckets
-    // and io_series_status events arrive in it.
-    let ioFrame: number | null = null;
-    const scheduleIoRender = () => {
-      if (ioFrame !== null) return;
-      ioFrame = requestAnimationFrame(() => {
-        ioFrame = null;
-        setIoVersion(ioHistory.version);
+    const offInterface = layer.on('interface_changed', () => setFollowConnection(null));
+    const offEnrichment = layer.on('connection_enrichment', (data) => {
+      if (layer.enrichmentCleared) return;
+      const connectionId = data.connectionId as string;
+      // A result arrived for this connectionId — it's no longer "in
+      // flight," and if it had previously timed out into "unavailable"
+      // (e.g. a slow background-mode lookup that finished late), a real
+      // result should supersede that state rather than leave it stuck.
+      const timer = lookupTimers.current.get(connectionId);
+      if (timer) {
+        clearTimeout(timer);
+        lookupTimers.current.delete(connectionId);
+      }
+      setLookingUpIds((prev) => {
+        if (!prev.has(connectionId)) return prev;
+        const next = new Set(prev);
+        next.delete(connectionId);
+        return next;
       });
-    };
-
-    // KAN-131: replace one table. Only that table's state changes; the other
-    // table's hosts are passed along so their enrichment is kept.
-    const trackCurrentHosts = () =>
-      rollupEnrichment.current.setCurrentHosts(
-        endpointRows.current.map((e) => e.host),
-        conversationRows.current.map((c) => c.remoteAddr),
-      );
-    const showEndpoints = (next: RollupState<Endpoint>) => {
-      endpointRows.current = next.status === 'ready' ? next.rows : [];
-      trackCurrentHosts();
-      setEndpoints(next.status === 'ready' ? { ...next, rows: withEnrichment(next.rows, rollupEnrichment.current) } : next);
-    };
-    const showConversations = (next: RollupState<Conversation>) => {
-      conversationRows.current = next.status === 'ready' ? next.rows : [];
-      trackCurrentHosts();
-      setConversations(
-        next.status === 'ready' ? { ...next, rows: withEnrichment(next.rows, rollupEnrichment.current) } : next,
-      );
-    };
-
-    // One event's effect on the page. A tick's state events reach it only
-    // once the whole tick has arrived (applyTick below); stream events reach
-    // it at once.
-    // An agent built before KAN-314 sends connection_update, which this page
-    // no longer reads; the connection list would stay empty without a word.
-    let warnedOldAgent = false;
-    // Ticks this tab skipped before the one being applied (applyTick).
-    let ticksSkipped = 0;
-    let lastDeliveryLoss: DeliveryLoss | null = null;
-    // The counts when the banner last cleared; it shows the loss since.
-    let deliveryLossBase: DeliveryLoss = { stateTicksSkipped: 0, streamEventsDropped: 0, sinceMs: 0 };
-    // The interfaceEpoch of the last tick applied; null after a reconnect.
-    let lastAppliedEpoch: number | null = null;
-    let deliveryLossTimer: ReturnType<typeof setTimeout> | undefined;
-    const applyEvent = (data: ReturnType<typeof JSON.parse>) => {
-      if (data.type === 'connection_update' && !warnedOldAgent) {
-        warnedOldAgent = true;
-        console.error('capture-agent: this agent sends connection_update, which this UI no longer reads; rebuild capture-agent from this checkout');
-      }
-      if (data.type === 'delivery_status') {
-        // Shown only while a count keeps rising; it clears
-        // DELIVERY_BANNER_CLEAR_MS after the last increase, and names the
-        // loss since it last cleared. A new sinceMs is a new connection
-        // (the feed reconnected), whose counts start at 0 again.
-        const next = mapDeliveryStatusEvent(data);
-        const zero = { stateTicksSkipped: 0, streamEventsDropped: 0, sinceMs: next.sinceMs };
-        if (lastDeliveryLoss?.sinceMs !== next.sinceMs) {
-          lastDeliveryLoss = zero;
-          deliveryLossBase = zero;
-        }
-        const rose = next.stateTicksSkipped > lastDeliveryLoss.stateTicksSkipped || next.streamEventsDropped > lastDeliveryLoss.streamEventsDropped;
-        lastDeliveryLoss = next;
-        if (rose) {
-          const base = deliveryLossBase;
-          setDeliveryLoss({
-            stateTicksSkipped: next.stateTicksSkipped - base.stateTicksSkipped,
-            streamEventsDropped: next.streamEventsDropped - base.streamEventsDropped,
-            sinceMs: next.sinceMs,
-          });
-          clearTimeout(deliveryLossTimer);
-          deliveryLossTimer = setTimeout(() => {
-            deliveryLossBase = lastDeliveryLoss ?? zero;
-            setDeliveryLoss(null);
-          }, DELIVERY_BANNER_CLEAR_MS);
-        }
-      }
-      if (data.type === 'connection_closed') {
-        const id = mapConnectionClosedEvent(data);
-        closedTombstones.current.close(id);
-        setConnections((prev) => prev.filter((c) => c.id !== id));
-      }
-      if (data.type === 'packet') {
-        const packet = mapPacketEvent(data.packet);
-        setPackets((prev) => [packet, ...prev.slice(0, packetBufferLimitRef.current - 1)]);
-      }
-      if (data.type === 'finding') {
-        const finding = mapFindingEvent(data);
-        setFindings((prev) => [finding, ...prev.slice(0, packetBufferLimitRef.current - 1)]);
-      }
-      if (data.type === 'decrypted_payload') {
-        const segment = mapDecryptedPayloadEvent(data);
-        setDecryptedSegments((prev) => [segment, ...prev.slice(0, decryptedBufferLimitRef.current - 1)]);
-      }
-      if (data.type === 'layer_update') {
-        setLiveLayers((prev) => {
-          const next = { ...prev };
-          for (const layer of data.layers) {
-            next[layer.layer as OSILayerNumber] = layer;
-          }
-          return next;
-        });
-      }
-      if (data.type === 'protocol_hierarchy_update') {
-        setProtocolHierarchy(mapProtocolHierarchyEvent(data));
-      }
-      // KAN-131: a rollup that cannot be read must not leave older rows on
-      // screen as if current, so each has its own catch.
-      if (data.type === 'endpoint_rollup') {
-        try {
-          showEndpoints({ status: 'ready', ...mapEndpointRollupEvent(data) });
-        } catch (err) {
-          console.error('capture-agent: unreadable endpoint_rollup', err);
-          showEndpoints({ status: 'unreadable' });
-        }
-      }
-      if (data.type === 'conversation_rollup') {
-        try {
-          showConversations({ status: 'ready', ...mapConversationRollupEvent(data) });
-        } catch (err) {
-          console.error('capture-agent: unreadable conversation_rollup', err);
-          showConversations({ status: 'unreadable' });
-        }
-      }
-      // Sent only by an agent older than this page; never rendered.
-      if (data.type === 'endpoint_update') showEndpoints({ status: 'agent-too-old' });
-      if (data.type === 'conversation_update') showConversations({ status: 'agent-too-old' });
-      if (data.type === 'service_time_update') {
-        setServiceTimes(mapServiceTimeUpdateEvent(data));
-      }
-      if (data.type === 'capture_stats') {
-        setCaptureStats(mapCaptureStatsEvent(data));
-      }
-      if (data.type === 'system_stats') {
-        const nextStats = mapSystemStatsEvent(data);
-        setStats(nextStats);
-        // One gap per tick this tab skipped since the last one it applied.
-        const skipped = ticksSkipped;
-        setHistoryRx((history) => appendBandwidthSample(history, nextStats.rxTotalMbps, skipped));
-        setHistoryTx((history) => appendBandwidthSample(history, nextStats.txTotalMbps, skipped));
-      }
-      if (data.type === 'agent_status') {
-        setAgentMode(mapAgentStatusEvent(data));
-      }
-      if (data.type === 'capture_file_status') {
-        setCaptureFileStatus(mapCaptureFileStatusEvent(data));
-      }
-      if (data.type === 'capture_file_error' && typeof data.message === 'string') {
-        setCaptureFileError(data.message);
-      }
-      if (data.type === 'capture_config') {
-        // KAN-314: sent on change, and re-sent on (re)connect and after
-        // a drop, so a tab always sees current values (issue #68's
-        // "always visible" requirement). Never auto-clears
-        // captureConfigError below: a re-send of the same unchanged
-        // config isn't evidence the earlier rejection was resolved. The
-        // error banner is dismissed explicitly instead (see its button).
-        setCaptureConfig(mapCaptureConfigEvent(data));
-      }
-      if (data.type === 'capture_config_error') {
-        setCaptureConfigError(mapCaptureConfigErrorEvent(data));
-      }
-      if (data.type === 'interface_list') {
-        setAvailableInterfaces(mapInterfaceListEvent(data));
-      }
-      if (data.type === 'interface_changed') {
-        // A tick still arriving, or already waiting, from before the
-        // switch is dropped when it completes (applyTick).
-        interfaceEpoch.current = Math.max(interfaceEpoch.current, mapInterfaceChangedEpoch(data));
-        setFollowConnection(null);
-        // KAN-314: the old interface's rows go now; Connections and Hosts
-        // show loading until a tick from the new interface (applyTick).
-        const switchedTo = mapInterfaceChangedEpoch(data);
-        // A tick from this interface was already applied: the event came
-        // late (it is a stream event), and those rows are the new ones.
-        if (switchedTo > 0 && lastAppliedEpoch !== null && lastAppliedEpoch >= switchedTo) return;
-        lastTick.current = null;
-        setInterfaceLoading(true);
-        setConnections([]);
-        showEndpoints({ status: 'waiting' });
-        showConversations({ status: 'waiting' });
-        // system_stats (above) is the enduring source of truth for the
-        // active interfaceName/ipAddress. Clear the previous interface's
-        // bandwidth samples and any rejected-switch banner immediately.
-        setHistoryRx([]);
-        setHistoryTx([]);
-        setInterfaceError(null);
-      }
-      if (data.type === 'interface_error') {
-        setInterfaceError(mapInterfaceErrorEvent(data));
-      }
-      if (data.type === 'connection_enrichment' && !enrichmentCleared.current) {
-        setConnections((prev) => applyEnrichmentEvent(prev, data));
-        // JAM-14: on-demand lookups use the host as connectionId, while
-        // background lookups use a real connection id. Both carry the
-        // shared remoteAddr field, so merge rollup metadata by that host.
-        // Cache hits repeat a result for every connections_snapshot tick, so
-        // an unchanged one leaves both tables alone.
-        const host = data.remoteAddr;
-        const changed = rollupEnrichment.current.record({
-          remoteAddr: host,
-          remoteHostname: data.remoteHostname,
-          // KAN-215: the same read as the connection rows get.
-          enrichment: data.enrichment && readEnrichmentProvenance(data.enrichment),
-        });
-        const received = endpointRows.current;
-        if (changed && received.some((e) => e.host === host)) {
-          setEndpoints((prev) =>
-            prev.status === 'ready'
-              ? { ...prev, rows: replaceHostRows(prev.rows, received, host, rollupEnrichment.current) }
-              : prev,
-          );
-        }
-        const receivedPairs = conversationRows.current;
-        if (changed && receivedPairs.some((c) => c.remoteAddr === host)) {
-          setConversations((prev) =>
-            prev.status === 'ready'
-              ? { ...prev, rows: replaceHostRows(prev.rows, receivedPairs, host, rollupEnrichment.current) }
-              : prev,
-          );
-        }
-        // A result arrived for this connectionId — it's no longer "in
-        // flight," and if it had previously timed out into "unavailable"
-        // (e.g. a slow background-mode lookup that finished late), a real
-        // result should supersede that state rather than leave it stuck.
-        const timer = lookupTimers.current.get(data.connectionId);
-        if (timer) {
-          clearTimeout(timer);
-          lookupTimers.current.delete(data.connectionId);
-        }
-        setLookingUpIds((prev) => {
-          if (!prev.has(data.connectionId)) return prev;
-          const next = new Set(prev);
-          next.delete(data.connectionId);
-          return next;
-        });
-        setUnavailableIds((prev) => {
-          if (!prev.has(data.connectionId)) return prev;
-          const next = new Set(prev);
-          next.delete(data.connectionId);
-          return next;
-        });
-      }
-      if (data.type === 'traceroute_hop') {
-        const hop = mapTracerouteHopEvent(data);
-        const connectionId = targetIpToConnectionId.current.get(hop.targetIp);
-        if (connectionId) {
-          setTraceroute((prev) => mergeTracerouteHop(prev, connectionId, hop));
-          if (isTraceComplete(hop, hop.targetIp)) {
-            setTraceInFlight((prev) => ({ ...prev, [connectionId]: false }));
-          }
-        }
-      }
-      // KAN-226 (MEASUREMENTS=1): a trace can end without a final hop.
-      if (data.type === 'measurement_state' || data.type === 'measurement_error') {
-        const target = endedTraceTarget(
-          data.type === 'measurement_state' ? mapMeasurementStateEvent(data) : mapMeasurementErrorEvent(data)
-        );
-        const connectionId = target === undefined ? undefined : targetIpToConnectionId.current.get(target);
-        if (connectionId) {
-          setTraceInFlight((prev) => ({ ...prev, [connectionId]: false }));
-        }
-      }
-      if (data.type === 'io_series_status') {
-        const status = mapIoSeriesStatusEvent(data);
-        ingestStatus(ioHistory, status);
-        setIoStatus(status);
-        scheduleIoRender();
-        return;
-      }
-      if (data.type === 'io_buckets') {
-        const buckets = mapIoBucketsEvent(data);
-        timed('io-graph-ingest', () => ingestBuckets(ioHistory, buckets));
-        scheduleIoRender();
-        return;
-      }
-      if (data.type === 'geo_hop_update') {
-        const connectionId = targetIpToConnectionId.current.get(data.targetIp);
-        if (connectionId) {
-          setTraceroute((prev) => mergeGeoHopUpdate(prev, connectionId, data.hopNumber, data.location ?? undefined));
-        }
-      }
-    };
-
-    // KAN-314: the agent frames each tick's state events; a tick is applied
-    // whole, as one React batch, or not at all (lib/tick-assembler.ts).
-    const ticks = new TickAssembler();
-    const applyTick = (tick: CompleteTick) => {
-      // Built before the last interface switch: the old interface's data.
-      if (tick.interfaceEpoch < interfaceEpoch.current) return;
-      const events = tick.events as Array<{ type: string }>;
-      // Every part is mapped before anything is applied, so a malformed one
-      // costs the whole tick rather than leaving part of a list on screen.
-      // A snapshot missing a part drops the whole tick, before any of it
-      // is applied.
-      const parts = events.filter((e) => e.type === 'connections_snapshot').map(mapConnectionsSnapshotEvent);
-      const whole = parts.length === 0 || (parts.length === parts[0].parts && parts.every((p, i) => p.part === i + 1 && p.parts === parts[0].parts && p.tick === tick.tick));
-      if (!whole) {
-        console.error('capture-agent: dropped a tick with an incomplete connections snapshot', tick.tick);
-        return;
-      }
-      ticksSkipped = lastTick.current !== null && tick.tick > lastTick.current + 1 ? tick.tick - lastTick.current - 1 : 0;
-      lastTick.current = tick.tick;
-      lastAppliedEpoch = tick.interfaceEpoch;
-      setLastCompleteTickAt(Date.now());
-      setStale(false);
-      setInterfaceLoading(false);
-      // One malformed event costs only itself, as it did before ticks.
-      for (const event of events) {
-        if (event.type === 'connections_snapshot') continue;
-        try {
-          applyEvent(event);
-        } catch (err) {
-          console.error('capture-agent: failed to process stream event', err, event);
-        }
-      }
-      ticksSkipped = 0;
-      if (parts.length === 0) return;
-      // A close may have arrived before this tick; a flow it names stays
-      // closed for the ticks that can predate it (lib/closed-tombstones.ts).
-      const rows = parts.flatMap((p) => p.connections).filter((c) => !closedTombstones.current.blocks(c.id));
-      setConnections((prev) => replaceConnections(prev, rows));
-    };
-
-    const handleMessage = (raw: string) => {
-      // A single malformed/unexpected event (e.g. an agent binary built
-      // before this UI, sending a payload missing a field the mappers now
-      // require) must not take down the whole feed handler — without this
-      // guard, one throw here would stop all later events from being
-      // processed, since the reader keeps calling the same handler.
-      try {
-        const data = JSON.parse(raw);
-        if (data.type === 'connection_status') {
-          setAgentConnected(data.connected);
-          if (!data.connected) {
-            // A restarted agent counts ticks and epochs from 0 again.
-            ticks.reset();
-            closedTombstones.current.clear();
-            interfaceEpoch.current = 0;
-            lastTick.current = null;
-            lastAppliedEpoch = null;
-          }
-          return;
-        }
-        const { stream, tick } = ticks.push(data);
-        // After push, which throws on a malformed tick_begin: only a real
-        // tick_begin ages the close tombstones.
-        if (data.type === 'tick_begin') closedTombstones.current.tickBegun();
-        if (stream !== undefined) applyEvent(stream);
-        if (tick) applyTick(tick);
-      } catch (err) {
-        console.error('capture-agent: failed to process stream event', err, raw);
-      }
-    };
-
-    const open = () => {
-      if (disposed) return;
-      source = openEventStream('/api/stream', {
-        onMessage: handleMessage,
-        onUnauthorized: () => setSignInState((current) => nextSignInState(current, 'signed-out')),
-        onFailed: (status) => console.error(`capture-agent: the live feed answered HTTP ${status}; reload the page to try again`),
+      setUnavailableIds((prev) => {
+        if (!prev.has(connectionId)) return prev;
+        const next = new Set(prev);
+        next.delete(connectionId);
+        return next;
       });
-    };
-    // KAN-105: a sign-in link (#auth=<code>) is traded for the session token
-    // before the feed opens; the fragment is gone from the address bar first.
-    // beginSignIn hands a second run of this effect (React Strict Mode) the
-    // same exchange, so the feed never opens ahead of it.
-    const signIn = beginSignIn(window);
-    if (signIn === null) {
-      open();
-    } else {
-      void signIn.then((state) => {
-        if (disposed) return;
-        setSignInState(state);
-        open();
-      });
-    }
-
+    });
     return () => {
-      disposed = true;
-      source?.close();
-      clearTimeout(deliveryLossTimer);
-      if (ioFrame !== null) cancelAnimationFrame(ioFrame);
+      offInterface();
+      offEnrichment();
     };
-  }, [ioHistory]); // ioHistory is one stable object; the stream is opened once
+  }, [layer]);
 
   // JAM-18 Task 4: open one series' interval in the Packets view, with the
   // agent's counts for it captured now (the header compares them with the
@@ -839,19 +423,19 @@ export default function TerminalApp() {
   // KAN-323: results already on screen go too, and results arriving before
   // enrichment is turned on again are ignored.
   const resetAfterClear = () => {
-    enrichmentCleared.current = true;
+    layer.setEnrichmentCleared(true);
     setEnrichmentMode('off');
     for (const timer of lookupTimers.current.values()) clearTimeout(timer);
     lookupTimers.current.clear();
     setLookingUpIds(new Set());
     setUnavailableIds(new Set());
-    rollupEnrichment.current.clear();
+    layer.rollupEnrichment.clear();
     setConnections(withoutEnrichment);
     setEndpoints((prev) =>
-      prev.status === 'ready' ? { ...prev, rows: withEnrichment(endpointRows.current, rollupEnrichment.current) } : prev,
+      prev.status === 'ready' ? { ...prev, rows: withEnrichment(layer.endpointRows, layer.rollupEnrichment) } : prev,
     );
     setConversations((prev) =>
-      prev.status === 'ready' ? { ...prev, rows: withEnrichment(conversationRows.current, rollupEnrichment.current) } : prev,
+      prev.status === 'ready' ? { ...prev, rows: withEnrichment(layer.conversationRows, layer.rollupEnrichment) } : prev,
     );
   };
 
@@ -882,7 +466,7 @@ export default function TerminalApp() {
       }
       const body = await res.json();
       if (body.disclosureText) setDisclosureText(body.disclosureText); // re-shown on every enable, per spec §1
-      if (action === 'enable' || action === 'enable_background') enrichmentCleared.current = false;
+      if (action === 'enable' || action === 'enable_background') layer.setEnrichmentCleared(false);
       if (action === 'enable') setEnrichmentMode('on-demand');
       if (action === 'enable_background') setEnrichmentMode('background');
       if (action === 'disable') setEnrichmentMode('off');
@@ -965,8 +549,8 @@ export default function TerminalApp() {
   // section and the implementation plan's Global Constraints).
   const handleTraceRoute = (connectionId: string, remoteAddr: string) => {
     let previousHops: TracerouteHop[] | undefined;
-    const previousOwner = targetIpToConnectionId.current.get(remoteAddr);
-    targetIpToConnectionId.current.set(remoteAddr, connectionId);
+    const previousOwner = layer.traceTargets.get(remoteAddr);
+    layer.traceTargets.set(remoteAddr, connectionId);
     setTraceroute((prev) => {
       previousHops = prev[connectionId];
       return { ...prev, [connectionId]: [] };
@@ -989,9 +573,9 @@ export default function TerminalApp() {
         setControlError('Traceroute request failed.');
       }
       // Hand late hops for this target back to whichever trace owned it.
-      if (targetIpToConnectionId.current.get(remoteAddr) === connectionId) {
-        if (previousOwner) targetIpToConnectionId.current.set(remoteAddr, previousOwner);
-        else targetIpToConnectionId.current.delete(remoteAddr);
+      if (layer.traceTargets.get(remoteAddr) === connectionId) {
+        if (previousOwner) layer.traceTargets.set(remoteAddr, previousOwner);
+        else layer.traceTargets.delete(remoteAddr);
       }
       setTraceroute((prev) => {
         // Restore only while nothing has been merged since the reset.
@@ -1236,21 +820,12 @@ export default function TerminalApp() {
       // than clamped, matching `snaplen <n>`'s own validation posture.
       const n = Number.parseInt(parts[2], 10);
       if (Number.isInteger(n) && n > 0) {
-        // Each branch also truncates what's already held. Without this, a
-        // LOWERED limit would only take effect on the next event of that
-        // kind — so `buffer packets 10` on an idle capture would leave 100
-        // packets on screen indefinitely, which reads as the command
-        // having been ignored. Raising a limit needs no equivalent (the
-        // dropped items are gone), it just lets the buffer grow again.
-        if (arg1 === 'packets') {
-          setPacketBufferLimit(n);
-          setPackets((prev) => prev.slice(0, n));
-        } else if (arg1 === 'connections') {
-          // KAN-314: a display limit only; every live row stays.
-          setConnectionBufferLimit(n);
-        } else if (arg1 === 'decrypted') {
-          setDecryptedBufferLimit(n);
-          setDecryptedSegments((prev) => prev.slice(0, n));
+        // The layer truncates what is already held at once (packets and
+        // decrypted; connections is a display limit only, KAN-314) and
+        // never keeps more than BUFFER_CEILING (KAN-422).
+        if (arg1 === 'packets' || arg1 === 'connections' || arg1 === 'decrypted') {
+          const { applied, clamped } = layer.setBufferLimit(arg1, n);
+          if (clamped) setControlError(`buffer ${arg1}: limited to ${applied.toLocaleString('en-US')}.`);
         }
       }
     }

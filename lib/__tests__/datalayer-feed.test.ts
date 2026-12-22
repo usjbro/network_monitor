@@ -155,6 +155,17 @@ describe('Feed: lifecycle and robustness', () => {
     expect(layer.slice('ioStatus').get()).toMatchObject({ revision: 2 });
   });
 
+  it('after the io slice is reset, IO events land in its new history', () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => { frames.push(cb); return frames.length; });
+    layer.slice('io').reset();
+    const fresh = layer.slice('io').get().history;
+    send({ type: 'io_series_status', revision: 1, epoch: 'aaaabbbb', replayWaiting: false, series: [{ id: 'dns', filter: 'dns', ok: true }] });
+    frames[0](0);
+    expect(layer.slice('io').get().history).toBe(fresh);
+    expect(fresh.version).toBeGreaterThan(0);
+  });
+
   it('a malformed event is logged and skipped; later events still apply', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     FakeStream.instances[0].onMessage('{not json');

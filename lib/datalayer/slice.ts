@@ -14,12 +14,12 @@ export class Slice<T> {
   get = (): T => this.value;
 
   /** Replace the value (or derive it from the previous one). An identical value changes nothing. */
-  set(next: T | ((prev: T) => T)): void {
+  set = (next: T | ((prev: T) => T)): void => {
     const value = typeof next === 'function' ? (next as (prev: T) => T)(this.value) : next;
     if (Object.is(value, this.value)) return;
     this.value = value;
     for (const listener of [...this.listeners]) listener();
-  }
+  };
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
