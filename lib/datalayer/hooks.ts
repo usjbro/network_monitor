@@ -38,3 +38,16 @@ export function useEnrichment() {
     dismissDisclosure: () => enrichment.dismissDisclosure(),
   };
 }
+
+/** On-demand traceroute: hops and in-flight state per connection, and the start action. */
+export function useTraceroute() {
+  const layer = useDataLayer();
+  const traceroute = useSlice('traceroute');
+  const traceInFlight = useSlice('traceInFlight');
+  const controller = layer.traceroute;
+  return {
+    traceroute,
+    traceInFlight,
+    start: (connectionId: string, remoteAddr: string) => controller.start(connectionId, remoteAddr),
+  };
+}

@@ -6,6 +6,7 @@
 import { Slice } from './slice';
 import { startFeed } from './feed';
 import { EnrichmentController } from './enrichment';
+import { TracerouteController } from './traceroute';
 import { EnrichmentMap } from '@/lib/rollup-state';
 import type { Conversation, Endpoint } from '@/lib/types';
 import { EVICTABLE, SLICE_INITIAL, type SliceKey, type SliceValues } from './slices';
@@ -26,18 +27,19 @@ export class DataLayer {
   private readonly listeners = new Map<string, Set<Listener>>();
   private stopFeed: (() => void) | null = null;
 
-  /** Traceroute targets (IP → connection id), written by the page when it starts a trace. */
-  readonly traceTargets = new Map<string, string>();
   /** The rollup rows as received (before enrichment), and the enrichment merged into them (KAN-131). */
   endpointRows: Endpoint[] = [];
   conversationRows: Conversation[] = [];
   readonly rollupEnrichment = new EnrichmentMap();
   /** Ownership lookups and the enrichment mode (KAN-422 stage 2). */
   readonly enrichment: EnrichmentController;
+  /** On-demand traceroute (KAN-422 stage 2). */
+  readonly traceroute: TracerouteController;
 
   constructor(options: { graceMs?: number } = {}) {
     this.graceMs = options.graceMs ?? 5000;
     this.enrichment = new EnrichmentController(this);
+    this.traceroute = new TracerouteController(this);
   }
 
   slice<K extends SliceKey>(key: K): Slice<SliceValues[K]> {

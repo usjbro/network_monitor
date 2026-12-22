@@ -90,7 +90,7 @@ export function startFeed(layer: DataLayer): () => void {
   const endpointRows = { get current() { return layer.endpointRows; }, set current(rows: Endpoint[]) { layer.endpointRows = rows; } };
   const conversationRows = { get current() { return layer.conversationRows; }, set current(rows: Conversation[]) { layer.conversationRows = rows; } };
   const rollupEnrichment = { current: layer.rollupEnrichment };
-  const targetIpToConnectionId = { current: layer.traceTargets };
+  const targetIpToConnectionId = { current: layer.traceroute.targets };
   const enrichmentCleared = { get current() { return layer.enrichment.cleared; } };
   const packetBufferLimitRef = { get current() { return layer.slice('bufferLimits').get().packets; } };
   const decryptedBufferLimitRef = { get current() { return layer.slice('bufferLimits').get().decrypted; } };

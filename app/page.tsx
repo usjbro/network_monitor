@@ -33,7 +33,7 @@ import { EndpointsView } from '@/components/EndpointsView';
 import { InstallModal } from '@/components/InstallModal';
 import { SignInNotice } from '@/components/SignInNotice';
 import { DataLayerProvider } from '@/lib/datalayer/provider';
-import { useDataLayer, useEnrichment, useSlice } from '@/lib/datalayer/hooks';
+import { useDataLayer, useEnrichment, useSlice, useTraceroute } from '@/lib/datalayer/hooks';
 import {
   initialSignInState,
   nextSignInState,
@@ -231,16 +231,9 @@ function TerminalAppInner() {
   } = useEnrichment();
   const controlSeq = useRef(new Map<string, number>());
 
-  // Traceroute state (on-demand only — see handleTraceRoute below, the sole
-  // trigger). Keyed by connectionId, matching ConnectionsView's props.
-  const traceroute = useSlice('traceroute');
-  const setTraceroute = layer.slice('traceroute').set;
-  const traceInFlight = useSlice('traceInFlight');
-  const setTraceInFlight = layer.slice('traceInFlight').set;
-  // The traceroute_hop/geo_hop_update wire events only carry targetIp, not
-  // connectionId: layer.traceTargets remembers which connection asked for a
-  // trace against a given target IP, so the feed can route hops back to the
-  // right connection. Written in handleTraceRoute.
+  // Traceroute (on-demand only): the data layer's TracerouteController,
+  // the sole trigger for a trace. Keyed by connectionId.
+  const { traceroute, traceInFlight, start: handleTraceRoute } = useTraceroute();
 
   // KAN-129: the TCP graphs panel for one flow, polled from
   // /api/tcp-samples while it is open and the capture is live.
@@ -385,51 +378,6 @@ function TerminalAppInner() {
   // one host today). The connection_enrichment handler applies the result to
   // all matching endpoint/conversation rows by the event's remoteAddr.
   const requestEndpointLookup = (host: string) => requestLookup(host, host);
-
-  // Traceroute is on-demand only — this is the sole trigger for a trace
-  // anywhere in the app (see the design spec's Explicitly out of scope
-  // section and the implementation plan's Global Constraints).
-  const handleTraceRoute = (connectionId: string, remoteAddr: string) => {
-    let previousHops: TracerouteHop[] | undefined;
-    const previousOwner = layer.traceTargets.get(remoteAddr);
-    layer.traceTargets.set(remoteAddr, connectionId);
-    setTraceroute((prev) => {
-      previousHops = prev[connectionId];
-      return { ...prev, [connectionId]: [] };
-    });
-    setTraceInFlight((prev) => ({ ...prev, [connectionId]: true }));
-    clearOwnControlError('Traceroute');
-    // KAN-290: a trace that never started sends no hops and no completion,
-    // so the button is re-enabled, the last trace is put back and the
-    // failure shown here.
-    void (async () => {
-      try {
-        const res = await relayFetch('/api/traceroute/start', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ connectionId, remoteAddr }),
-        });
-        if (res.ok) return;
-        setControlError(`Traceroute request failed (HTTP ${res.status}).`);
-      } catch {
-        setControlError('Traceroute request failed.');
-      }
-      // Hand late hops for this target back to whichever trace owned it.
-      if (layer.traceTargets.get(remoteAddr) === connectionId) {
-        if (previousOwner) layer.traceTargets.set(remoteAddr, previousOwner);
-        else layer.traceTargets.delete(remoteAddr);
-      }
-      setTraceroute((prev) => {
-        // Restore only while nothing has been merged since the reset.
-        if (prev[connectionId]?.length) return prev;
-        const next = { ...prev };
-        if (previousHops) next[connectionId] = previousHops;
-        else delete next[connectionId];
-        return next;
-      });
-      setTraceInFlight((prev) => ({ ...prev, [connectionId]: false }));
-    })();
-  };
 
   // GeoIP mode is opt-in and runtime-only (never persisted) — see
   // lib/geoip.ts and docs/geoip-protocol.md.
