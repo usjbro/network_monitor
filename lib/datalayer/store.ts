@@ -5,6 +5,7 @@
 // alive for its whole life, so nothing it holds today is dropped.
 import { Slice } from './slice';
 import { startFeed } from './feed';
+import { EnrichmentController } from './enrichment';
 import { EnrichmentMap } from '@/lib/rollup-state';
 import type { Conversation, Endpoint } from '@/lib/types';
 import { EVICTABLE, SLICE_INITIAL, type SliceKey, type SliceValues } from './slices';
@@ -27,23 +28,16 @@ export class DataLayer {
 
   /** Traceroute targets (IP → connection id), written by the page when it starts a trace. */
   readonly traceTargets = new Map<string, string>();
-  private cleared = false;
-
-  /** While true (after `enrich clear`), connection_enrichment results are ignored. */
-  get enrichmentCleared(): boolean {
-    return this.cleared;
-  }
-
-  setEnrichmentCleared(cleared: boolean): void {
-    this.cleared = cleared;
-  }
   /** The rollup rows as received (before enrichment), and the enrichment merged into them (KAN-131). */
   endpointRows: Endpoint[] = [];
   conversationRows: Conversation[] = [];
   readonly rollupEnrichment = new EnrichmentMap();
+  /** Ownership lookups and the enrichment mode (KAN-422 stage 2). */
+  readonly enrichment: EnrichmentController;
 
   constructor(options: { graceMs?: number } = {}) {
     this.graceMs = options.graceMs ?? 5000;
+    this.enrichment = new EnrichmentController(this);
   }
 
   slice<K extends SliceKey>(key: K): Slice<SliceValues[K]> {

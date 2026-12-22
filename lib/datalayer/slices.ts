@@ -75,6 +75,11 @@ export interface SliceValues {
   bufferLimits: BufferLimits;
   // the page's control/command error banner
   controlError: string | null;
+  // ownership enrichment (lib/datalayer/enrichment.ts)
+  enrichmentMode: 'off' | 'on-demand' | 'background';
+  disclosureText: string | null;
+  lookingUpIds: Set<string>;
+  unavailableIds: Set<string>;
 }
 
 export type SliceKey = keyof SliceValues;
@@ -115,6 +120,10 @@ export const SLICE_INITIAL: { [K in SliceKey]: () => SliceValues[K] } = {
   signInState: () => 'unknown',
   bufferLimits: () => ({ packets: 100, decrypted: 100, connections: 200 }),
   controlError: () => null,
+  enrichmentMode: () => 'off',
+  disclosureText: () => null,
+  lookingUpIds: () => new Set(),
+  unavailableIds: () => new Set(),
 };
 
 export const SLICE_KEYS = Object.keys(SLICE_INITIAL) as SliceKey[];

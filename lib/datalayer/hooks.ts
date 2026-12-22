@@ -2,6 +2,7 @@
 // KAN-422: reading the data layer from React.
 import { createContext, useContext, useEffect, useSyncExternalStore } from 'react';
 import type { DataLayer, SliceKey, SliceValues } from './store';
+import type { EnrichmentAction } from './enrichment';
 
 export const DataLayerContext = createContext<DataLayer | null>(null);
 
@@ -17,4 +18,23 @@ export function useSlice<K extends SliceKey>(key: K): SliceValues[K] {
   const slice = layer.slice(key);
   useEffect(() => layer.retain(key), [layer, key]);
   return useSyncExternalStore(slice.subscribe, slice.get, slice.get);
+}
+
+/** Ownership enrichment: the shared mode, lookup states and actions (KAN-422 stage 2). */
+export function useEnrichment() {
+  const layer = useDataLayer();
+  const mode = useSlice('enrichmentMode');
+  const disclosureText = useSlice('disclosureText');
+  const lookingUpIds = useSlice('lookingUpIds');
+  const unavailableIds = useSlice('unavailableIds');
+  const { enrichment } = layer;
+  return {
+    mode,
+    disclosureText,
+    lookingUpIds,
+    unavailableIds,
+    requestLookup: (connectionId: string, remoteAddr: string) => enrichment.requestLookup(connectionId, remoteAddr),
+    control: (action: EnrichmentAction) => enrichment.control(action),
+    dismissDisclosure: () => enrichment.dismissDisclosure(),
+  };
 }

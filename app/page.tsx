@@ -20,8 +20,6 @@ import {
 } from '@/lib/types';
 import { THEMES } from '@/lib/osi-engine';
 import { mergeLayerStats } from '@/lib/agent-mapping';
-import { withoutEnrichment } from '@/lib/enrichment-mapping';
-import { withEnrichment } from '@/lib/rollup-state';
 import { HeaderBar } from '@/components/HeaderBar';
 import { DashboardView } from '@/components/DashboardView';
 import { LayerDetailView } from '@/components/LayerDetailView';
@@ -35,7 +33,7 @@ import { EndpointsView } from '@/components/EndpointsView';
 import { InstallModal } from '@/components/InstallModal';
 import { SignInNotice } from '@/components/SignInNotice';
 import { DataLayerProvider } from '@/lib/datalayer/provider';
-import { useDataLayer, useSlice } from '@/lib/datalayer/hooks';
+import { useDataLayer, useEnrichment, useSlice } from '@/lib/datalayer/hooks';
 import {
   initialSignInState,
   nextSignInState,
@@ -220,23 +218,18 @@ function TerminalAppInner() {
     return () => clearTimeout(timeout);
   }, [lastCompleteTickAt, setStale]);
 
-  // Ownership enrichment state (spec Components §7's five-state Ownership
-  // display, and §1's opt-in disclosure). `enrichmentMode` mirrors the
-  // server-side EnrichmentClient's mode (kept in sync via the
-  // /api/enrichment/control responses below, not read back from the
-  // server); `disclosureText` drives a dismissible banner shown on every
-  // enable per spec §1 ("re-shown on every enable").
-  const [enrichmentMode, setEnrichmentMode] = useState<'off' | 'on-demand' | 'background'>('off');
-  // KAN-323: set by a clear, until enrichment is turned on again here. A
-  // result already on its way when the clear ran would otherwise reappear.
-  const [disclosureText, setDisclosureText] = useState<string | null>(null);
-  const [lookingUpIds, setLookingUpIds] = useState<Set<string>>(new Set());
-  const [unavailableIds, setUnavailableIds] = useState<Set<string>>(new Set());
-  // Per-connectionId lookup timers, keyed outside React state since they're
-  // an implementation detail (not rendered) and need synchronous
-  // set/clear access from both requestLookup and the enrichment listener.
+  // Ownership enrichment (spec Components §7 and §1): the data layer's
+  // EnrichmentController (lib/datalayer/enrichment.ts).
+  const {
+    mode: enrichmentMode,
+    disclosureText,
+    lookingUpIds,
+    unavailableIds,
+    requestLookup,
+    control: enrichmentControl,
+    dismissDisclosure,
+  } = useEnrichment();
   const controlSeq = useRef(new Map<string, number>());
-  const lookupTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   // Traceroute state (on-demand only — see handleTraceRoute below, the sole
   // trigger). Keyed by connectionId, matching ConnectionsView's props.
@@ -322,34 +315,8 @@ function TerminalAppInner() {
   // layer's slices have taken the event.
   useEffect(() => {
     const offInterface = layer.on('interface_changed', () => setFollowConnection(null));
-    const offEnrichment = layer.on('connection_enrichment', (data) => {
-      if (layer.enrichmentCleared) return;
-      const connectionId = data.connectionId as string;
-      // A result arrived for this connectionId — it's no longer "in
-      // flight," and if it had previously timed out into "unavailable"
-      // (e.g. a slow background-mode lookup that finished late), a real
-      // result should supersede that state rather than leave it stuck.
-      const timer = lookupTimers.current.get(connectionId);
-      if (timer) {
-        clearTimeout(timer);
-        lookupTimers.current.delete(connectionId);
-      }
-      setLookingUpIds((prev) => {
-        if (!prev.has(connectionId)) return prev;
-        const next = new Set(prev);
-        next.delete(connectionId);
-        return next;
-      });
-      setUnavailableIds((prev) => {
-        if (!prev.has(connectionId)) return prev;
-        const next = new Set(prev);
-        next.delete(connectionId);
-        return next;
-      });
-    });
     return () => {
       offInterface();
-      offEnrichment();
     };
   }, [layer]);
 
@@ -408,128 +375,6 @@ function TerminalAppInner() {
       setControlError('Capture control request failed.');
       return false;
     }
-  };
-
-  // Toggles ownership enrichment mode via /api/enrichment/control (Task 9's
-  // route, backed by Task 8's EnrichmentClient). Re-shows the disclosure
-  // banner on every enable (on-demand or background), per spec §1.
-  // Wipe any in-flight/unavailable bookkeeping along with the server-side
-  // cache+log clear — a stale "Looking up…" or "Unavailable" badge left over
-  // from before the clear would be misleading once enrichment is off and the
-  // cache is gone.
-  // KAN-323: results already on screen go too, and results arriving before
-  // enrichment is turned on again are ignored.
-  const resetAfterClear = () => {
-    layer.setEnrichmentCleared(true);
-    setEnrichmentMode('off');
-    for (const timer of lookupTimers.current.values()) clearTimeout(timer);
-    lookupTimers.current.clear();
-    setLookingUpIds(new Set());
-    setUnavailableIds(new Set());
-    layer.rollupEnrichment.clear();
-    setConnections(withoutEnrichment);
-    setEndpoints((prev) =>
-      prev.status === 'ready' ? { ...prev, rows: withEnrichment(layer.endpointRows, layer.rollupEnrichment) } : prev,
-    );
-    setConversations((prev) =>
-      prev.status === 'ready' ? { ...prev, rows: withEnrichment(layer.conversationRows, layer.rollupEnrichment) } : prev,
-    );
-  };
-
-  const enrichmentControl = async (action: string) => {
-    // Every enrichment message, including the "waiting for the disk" one,
-    // starts with "Enrichment ".
-    clearControlErrorStartingWith('Enrichment ');
-    try {
-      const res = await relayFetch('/api/enrichment/control', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
-      });
-      if (!res.ok) {
-        setControlError(`Enrichment control request failed (HTTP ${res.status}).`);
-        // The server turns lookups off before it wipes, so a clear it
-        // reports as failed or timed out has still turned them off (KAN-317,
-        // KAN-319). Any other failure may not have reached it, so the mode
-        // is left as it was.
-        if (action === 'clear' && res.status === 500) {
-          const failure = await res.json().catch(() => null);
-          if (failure?.error === 'clear failed' || failure?.error === 'clear timed out') resetAfterClear();
-          if (failure?.error === 'clear timed out') {
-            setControlError('Enrichment clear is waiting for the disk. Lookups are off; run enrich clear again later to confirm it finished.');
-          }
-        }
-        return;
-      }
-      const body = await res.json();
-      if (body.disclosureText) setDisclosureText(body.disclosureText); // re-shown on every enable, per spec §1
-      if (action === 'enable' || action === 'enable_background') layer.setEnrichmentCleared(false);
-      if (action === 'enable') setEnrichmentMode('on-demand');
-      if (action === 'enable_background') setEnrichmentMode('background');
-      if (action === 'disable') setEnrichmentMode('off');
-      if (action === 'disable_background') setEnrichmentMode('on-demand');
-      if (action === 'clear') resetAfterClear();
-    } catch {
-      setControlError('Enrichment control request failed.');
-    }
-  };
-
-  // How long to wait for a connection_enrichment event before treating a
-  // lookup as "Unavailable" rather than leaving it on "Looking up…"
-  // forever. Generous on purpose: RequestQueue can hold a lookup for up to
-  // ~10s of jittered spacing (lib/enrichment/request-queue.ts) before even
-  // dispatching it, on top of RdapClient's own 10s request timeout
-  // (lib/enrichment/rdap-client.ts) — 25s covers both with margin.
-  const LOOKUP_TIMEOUT_MS = 25_000;
-
-  const requestLookup = (connectionId: string, remoteAddr: string) => {
-    setLookingUpIds((prev) => new Set(prev).add(connectionId));
-    setUnavailableIds((prev) => {
-      if (!prev.has(connectionId)) return prev;
-      const next = new Set(prev);
-      next.delete(connectionId);
-      return next;
-    });
-
-    const existing = lookupTimers.current.get(connectionId);
-    if (existing) clearTimeout(existing);
-    // Ends this lookup as "Unavailable", unless a newer lookup for the same
-    // connection has replaced it.
-    const isCurrent = () => lookupTimers.current.get(connectionId) === timer;
-    const markUnavailable = () => {
-      if (!isCurrent()) return;
-      clearTimeout(timer);
-      lookupTimers.current.delete(connectionId);
-      setLookingUpIds((prev) => {
-        if (!prev.has(connectionId)) return prev;
-        const next = new Set(prev);
-        next.delete(connectionId);
-        return next;
-      });
-      setUnavailableIds((prev) => new Set(prev).add(connectionId));
-    };
-    const timer = setTimeout(markUnavailable, LOOKUP_TIMEOUT_MS);
-    lookupTimers.current.set(connectionId, timer);
-
-    // KAN-290: a lookup the server never accepted can't produce a result,
-    // so it's unavailable now rather than after LOOKUP_TIMEOUT_MS, and the
-    // banner says the request failed rather than that no data exists.
-    clearOwnControlError('Ownership lookup');
-    void (async () => {
-      try {
-        const res = await relayFetch('/api/enrichment/lookup', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ connectionId, remoteAddr }),
-        });
-        if (res.ok || !isCurrent()) return;
-        setControlError(`Ownership lookup request failed (HTTP ${res.status}).`);
-      } catch {
-        if (!isCurrent()) return;
-        setControlError('Ownership lookup request failed.');
-      }
-      markUnavailable();
-    })();
   };
 
   // JAM-14: ownership lookup for an Endpoints-table row. Reuses
@@ -974,7 +819,7 @@ function TerminalAppInner() {
         <div className="w-full bg-amber-900/40 border-b border-amber-700 text-amber-100 text-sm px-4 py-2 flex items-start justify-between gap-3">
           <span>{disclosureText}</span>
           <button
-            onClick={() => setDisclosureText(null)}
+            onClick={dismissDisclosure}
             className="shrink-0 text-amber-200 hover:text-white font-bold"
             aria-label="Dismiss disclosure"
           >
