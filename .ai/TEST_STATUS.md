@@ -1,3 +1,16 @@
+# KAN-418 dashboard configuration model — 2026-12-21
+
+Branch `KAN-418-dashboard-config-model`, macOS, local:
+
+- New tests: schema 11, migrations 9, store 17, routes 13 (plus the repo-wide unauthenticated-caller coverage, which now walks the two new routes), draft 7, hook 9.
+- Web: `npx vitest run` 2,843 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched), after the review fixes. `tsc --noEmit`, `npm run lint`: pass (main checkout's `node_modules`).
+- Playwright: default suite 10 passed, 1 skipped; `playwright.relay-auth.config.ts` 5 passed (required: new API routes).
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing. No Rust change.
+- Fresh whole-branch review (Opus): 0 Critical, 2 Important fixed test-first (edits made while a Save was in flight were dropped; one unreadable file made the whole list 503 instead of reporting it corrupt); 11 Minor deferred to a follow-up issue.
+- `/security-review`: no findings (the 503 body's absolute path noted, in KAN-446). `/code-review medium 432`: 4 Important fixed test-first (edit-then-save sent the old draft; the migration backup was not written atomically; Save threw on a network error; a Discard during a Save left a stale dirty draft); 2 nits left (a same-user lstat/readFile race; the 503 path, KAN-446).
+
+---
+
 # KAN-215 provenance phase 4 — 2026-12-21
 
 Branch `KAN-215-provenance-phase4`, macOS, local:
