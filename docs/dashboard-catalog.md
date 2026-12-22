@@ -211,7 +211,7 @@ A template is shown only when its sources exist. Otherwise it appears as unavail
 | Group | Capabilities | Issues |
 |---|---|---|
 | Dashboard management (1–15) | Create, edit, delete, duplicate, rename, descriptions, tags, folders, favorites, default, manual save, discard, save as template, create from template, search | KAN-418, KAN-419 |
-| Layout management (16–27) | Unrestricted grid, drag-and-drop, horizontal/vertical resize, duplicate/remove/maximize gadget, full-screen, tabs, sections, collapsible sections, responsive | KAN-331 (react-grid-layout) |
+| Layout management (16–27) | Unrestricted grid, drag-and-drop, horizontal/vertical resize, duplicate/remove/maximize gadget, full-screen, tabs, sections, collapsible sections, responsive | KAN-331 (react-grid-layout), behind `DASHBOARDS=1`: grid, drag/resize by mouse and keyboard, duplicate/remove/maximize, full screen, tabs, collapsible sections, one view-only column below 768 px |
 | Data and query configuration (28–45) | Independent sources/filters/series filters/time ranges/refresh; graphical builder; advanced editor; autocomplete; validation; field discovery; saved queries; variables; multiple series; transformations; expressions; aggregation; grouping/sorting; cross-source correlation | KAN-421, KAN-341, KAN-329, KAN-328 |
 | Presentation and interaction (46–60) | Titles, descriptions, colors, conditional formatting, thresholds, units, axes, legends, table columns, visualization switching, cross-gadget interaction, evidence drill-down, live/historical/replay modes | KAN-421, KAN-431, KAN-330, KAN-332, KAN-329, KAN-342 |
 

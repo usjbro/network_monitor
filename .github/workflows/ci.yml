@@ -382,6 +382,14 @@ jobs:
           E2E_PRODUCTION: '1'
         run: ./node_modules/.bin/playwright test --config playwright.relay-auth.config.ts
 
+      # KAN-331: the dashboard pages with DASHBOARDS=1 and a private temp
+      # DASHBOARD_DIR (playwright.dashboards.config.ts), after the suites
+      # above have released 127.0.0.1:9990.
+      - name: Run Playwright dashboards suite
+        env:
+          E2E_PRODUCTION: '1'
+        run: ./node_modules/.bin/playwright test --config playwright.dashboards.config.ts
+
       # Follow Stream acceptance uses a real Rust binary and its own private
       # credential/loopback Next processes, after the fake-agent suite exits.
       - name: Install real-replay capture dependencies

@@ -1,3 +1,14 @@
+# KAN-331 dashboard layout engine — 2026-12-22
+
+Branch `KAN-331-dashboard-layout-engine`, macOS, local:
+
+- Web: `vitest run` 2,919 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass.
+- Playwright, production builds (`E2E_PRODUCTION=1`): default suite 12 passed (includes the new flag-off 404 check); `playwright.relay-auth.config.ts` 5 passed; new `playwright.dashboards.config.ts` 3 passed (keyboard-only create/arrange/save/reload, leave prompt, narrow viewport; no CSP violations).
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing. No Rust change.
+- Not run yet: final whole-branch review, `/security-review`, `/code-review`.
+
+---
+
 # KAN-418 dashboard configuration model — 2026-12-21
 
 Branch `KAN-418-dashboard-config-model`, macOS, local:
