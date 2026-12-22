@@ -38,7 +38,7 @@ function sameItems(section: Section, layout: Layout): boolean {
 
 export function SectionGrid({ dashboard, section, mode, onEdit, announce, onMaximize, onMenu, width }: SectionGridProps) {
   const { width: measuredWidth, containerRef } = useContainerWidth();
-  const [picked, setPicked] = useState<{ gadgetId: string; snapshot: Dashboard } | null>(null);
+  const [picked, setPicked] = useState<{ gadgetId: string; snapshot: Section['items'] } | null>(null);
   const cols = dashboard.layout.cols;
   const titleOf = (id: string) => dashboard.gadgets.find((g) => g.id === id)?.title ?? 'Gadget';
 
@@ -54,7 +54,7 @@ export function SectionGrid({ dashboard, section, mode, onEdit, announce, onMaxi
     if (!isPicked) {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
-        setPicked({ gadgetId, snapshot: dashboard });
+        setPicked({ gadgetId, snapshot: section.items });
         announce(`Picked up ${title}. Arrow keys move, Shift and arrow keys resize, Enter drops, Escape cancels.`);
       } else if (event.key === 'Delete') {
         event.preventDefault();
@@ -69,9 +69,10 @@ export function SectionGrid({ dashboard, section, mode, onEdit, announce, onMaxi
       announce(`${title} dropped`);
     } else if (event.key === 'Escape') {
       event.preventDefault();
-      const snapshot = picked.snapshot;
+      // Put back this section's positions from the pick-up; other edits made meanwhile stay.
+      const grid = picked.snapshot.map((i) => ({ i: i.gadgetId, x: i.x, y: i.y, w: i.w, h: i.h }));
       setPicked(null);
-      onEdit(() => snapshot);
+      onEdit((d) => applyGridLayout(d, section.id, grid));
       announce('Move cancelled');
     } else if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
       event.preventDefault();

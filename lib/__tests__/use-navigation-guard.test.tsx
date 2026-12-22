@@ -75,6 +75,23 @@ describe('useNavigationGuard', () => {
     expect(push).toHaveBeenCalledTimes(1);
   });
 
+  it("the hook's own step back, landing after a new edit, doesn't ask and re-arms the guard", () => {
+    window.history.replaceState(null, '');
+    const push = vi.spyOn(window.history, 'pushState');
+    vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    const confirm = vi.fn(() => true);
+    const { rerender } = renderHook(({ dirty }) => useNavigationGuard(dirty, confirm), { initialProps: { dirty: true } });
+    rerender({ dirty: false }); // undo: back() queued
+    rerender({ dirty: true }); // a new edit before it lands
+    act(() => {
+      window.history.replaceState(null, ''); // where the queued back() lands
+      window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(push).toHaveBeenCalledTimes(2); // the guard entry again
+    expect((window.history.state as { guard?: boolean } | null)?.guard).toBe(true);
+  });
+
   it('confirmLeave asks only while dirty', () => {
     const confirm = vi.fn(() => false);
     const { result, rerender } = renderHook(({ dirty }) => useNavigationGuard(dirty, confirm), { initialProps: { dirty: false } });

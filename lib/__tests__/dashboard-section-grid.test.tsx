@@ -21,15 +21,18 @@ function base(): Dashboard {
   return d;
 }
 
-function Harness({ mode, onMenu = vi.fn(), log, initial, onState = () => {} }: {
+function Harness({ mode, onMenu = vi.fn(), log, initial, onState = () => {}, onReady }: {
   mode: 'view' | 'edit';
   onMenu?: (id: string, action: string) => void;
   log: string[];
   initial: Dashboard;
   onState?: (d: Dashboard) => void;
+  /** Receives an edit function, standing in for edits made elsewhere on the page. */
+  onReady?: (edit: (op: (d: Dashboard) => Dashboard) => void) => void;
 }) {
   const [d, setD] = useState(initial);
   useEffect(() => onState(d), [d, onState]);
+  useEffect(() => onReady?.((op) => setD((cur) => op(cur))), [onReady]);
   const section = d.layout.tabs[0].sections[0];
   return (
     <SectionGrid
@@ -108,6 +111,22 @@ describe('SectionGrid', () => {
     key('Escape');
     expect(item(G1)).toMatchObject({ x: 0, y: 0, w: 4, h: 3 });
     expect(log[log.length - 1]).toBe('Move cancelled');
+  });
+
+  it('Escape restores only this gadget section\'s positions, keeping edits made elsewhere meanwhile', () => {
+    const log: string[] = [];
+    const holder = { current: base() };
+    let edit: ((op: (d: Dashboard) => Dashboard) => void) | null = null;
+    const onReady = (e: typeof edit) => { edit = e; };
+    render(<Harness mode="edit" log={log} initial={holder.current} onState={(d) => { holder.current = d; }} onReady={onReady} />);
+    const frame = screen.getByRole('group', { name: 'Bandwidth, Line chart' });
+    act(() => { fireEvent.keyDown(frame, { key: 'Enter' }); });
+    act(() => { fireEvent.keyDown(frame, { key: 'ArrowRight' }); });
+    act(() => { edit!((d) => ({ ...d, name: 'Renamed meanwhile' })); });
+    act(() => { fireEvent.keyDown(frame, { key: 'Escape' }); });
+    expect(holder.current.name).toBe('Renamed meanwhile');
+    const g1 = holder.current.layout.tabs[0].sections[0].items.find((i) => i.gadgetId === G1)!;
+    expect(g1).toMatchObject({ x: 0, y: 0 });
   });
 
   it('Alt+ArrowDown while picked up moves to the next section and announces it', () => {

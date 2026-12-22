@@ -2,11 +2,11 @@
 
 Branch `KAN-331-dashboard-layout-engine`, macOS, local:
 
-- Web: `vitest run` 2,924 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass.
+- Web: `vitest run` 2,927 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass.
 - Playwright, production builds (`E2E_PRODUCTION=1`): default suite 12 passed (includes the new flag-off 404 check); `playwright.relay-auth.config.ts` 5 passed; new `playwright.dashboards.config.ts` 5 passed (keyboard-only create/arrange/save/reload, leave prompt, narrow viewport, keyboard swap of stacked gadgets keeping focus, one Back after Save; no CSP violations).
 - `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing. No Rust change.
 - Fresh whole-branch review (Opus): 0 Critical; 4 Important fixed test-first (keyboard couldn't swap stacked gadgets; a dead history entry after each save; Alt+Up/Down could carry a gadget onto a hidden tab; Tab order wasn't reading order), plus a Minor re-graded to Important and fixed (Escape after Save restored the pre-save layout); 8 Minor deferred.
-- Not run yet: `/security-review`, `/code-review`.
+- `/security-review`: no findings. `/code-review` (medium): 3 Important, all fixed test-first (a v1 file with an unplaced or repeated gadget would fail the upgrade; Escape restored the whole dashboard, dropping other edits; the guard's own step back could prompt after a new edit).
 
 ---
 

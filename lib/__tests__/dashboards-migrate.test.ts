@@ -91,4 +91,18 @@ describe('migrate', () => {
     expect(r).toMatchObject({ status: 'corrupt' });
     expect(r.status === 'corrupt' && r.detail).toContain('script: unknown key');
   });
+
+  it('v1 → v2 places gadgets the v1 layout left out and drops repeated items, so a valid v1 file still opens', () => {
+    const input = validDashboardV1() as unknown as { gadgets: { id: string }[]; layout: { items: { gadgetId: string; y: number; h: number }[] } };
+    const [g1, g2] = input.gadgets.map((g) => g.id);
+    const first = input.layout.items.find((i) => i.gadgetId === g1)!;
+    input.layout.items = [first, { ...first }]; // g1 twice, g2 not placed: v1 allowed both
+    const r = migrate(input);
+    expect(r.status).toBe('ok');
+    if (r.status !== 'ok') return;
+    const items = r.dashboard.layout.tabs[0].sections[0].items;
+    expect(items.map((i) => i.gadgetId)).toEqual([g1, g2]);
+    expect(items[0]).toEqual(first);
+    expect(items[1].y).toBeGreaterThanOrEqual(first.y + first.h);
+  });
 });

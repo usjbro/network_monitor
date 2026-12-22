@@ -21,20 +21,21 @@ export function useNavigationGuard(dirty: boolean, confirm: Confirm = browserCon
     confirmRef.current = confirm;
   });
 
+  // Set when the hook steps back off its own guard entry; that popstate is
+  // not the user leaving, even if a new edit arrived before it landed.
+  const selfBackRef = useRef(false);
+  const leavingRef = useRef(false);
+
   useEffect(() => {
-    const onGuardEntry = (window.history.state as { guard?: boolean } | null)?.guard === true;
-    if (!dirty) {
-      // Saved or discarded while the guard entry is current: step back off it,
-      // so Back afterwards leaves at once instead of landing on a dead entry.
-      if (onGuardEntry) window.history.back();
-      return;
-    }
-    let leaving = false;
-    if (!onGuardEntry) window.history.pushState({ guard: true }, '');
     const onPop = () => {
-      if (leaving || !dirtyRef.current) return;
+      if (selfBackRef.current) {
+        selfBackRef.current = false;
+        if (dirtyRef.current) window.history.pushState({ guard: true }, ''); // edited again meanwhile: re-arm
+        return;
+      }
+      if (leavingRef.current || !dirtyRef.current) return;
       if (confirmRef.current(LEAVE_MESSAGE)) {
-        leaving = true;
+        leavingRef.current = true;
         window.history.back(); // past the page's own entry, where the user was going
       } else {
         window.history.pushState({ guard: true }, ''); // stay
@@ -42,6 +43,21 @@ export function useNavigationGuard(dirty: boolean, confirm: Confirm = browserCon
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  useEffect(() => {
+    const onGuardEntry = (window.history.state as { guard?: boolean } | null)?.guard === true;
+    if (!dirty) {
+      // Saved or discarded while the guard entry is current: step back off it,
+      // so Back afterwards leaves at once instead of landing on a dead entry.
+      if (onGuardEntry && !selfBackRef.current) {
+        selfBackRef.current = true;
+        window.history.back();
+      }
+      return;
+    }
+    leavingRef.current = false;
+    if (!onGuardEntry && !selfBackRef.current) window.history.pushState({ guard: true }, '');
   }, [dirty]);
 
   const confirmLeave = useCallback(() => !dirtyRef.current || confirmRef.current(LEAVE_MESSAGE), []);
