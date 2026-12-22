@@ -262,6 +262,18 @@ describe('command bar: capture / buffer verbs', () => {
     expect(screen.getByText(/PACKET CAPTURE FEED/)).toHaveTextContent('10 FRAMES');
   });
 
+  it('buffer packets above 10,000 is clamped to 10,000 and says so (KAN-422)', () => {
+    render(<TerminalApp />);
+    const source = asAgent(FakeEventSource.instances[0]);
+    runCommand('buffer packets 50000');
+    expect(screen.getByText('buffer packets: limited to 10,000.')).toBeInTheDocument();
+    act(() => {
+      for (let i = 0; i < 10_050; i++) source.onmessage(packetEvent(i));
+    });
+    runCommand('pcap');
+    expect(screen.getByText(/PACKET CAPTURE FEED/)).toHaveTextContent('10000 FRAMES');
+  });
+
   it('ignores a buffer command with a non-positive or unparseable count', () => {
     render(<TerminalApp />);
     const source = asAgent(FakeEventSource.instances[0]);

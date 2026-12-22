@@ -1,3 +1,28 @@
+# KAN-331 done — 2026-12-22
+
+**Shipped:** #434 (`18ecb36`): dashboard layout engine (D2–D3), behind `DASHBOARDS=1` (off by default).
+- Pages `/dashboards` (list, new) and `/dashboards/<id>`. They render client-only because the CSP is `style-src 'self'`.
+- Each dashboard is tabs of collapsible sections, and each section is a react-grid-layout 3.1.0 grid (pinned).
+- View and edit modes.
+- Keyboard move and resize: Enter picks up, arrows move, Shift+arrows resize, Alt+Up/Down moves within the tab, Escape cancels. Keyboard moves use the library's move and compaction, and screen-reader announcements cover each step.
+- Manual Save. Back/Forward and links ask before dropping unsaved edits (`useNavigationGuard`, KAN-446 #8).
+- One view-only column below 768 px.
+- Saved format v2 (`lib/dashboards/schema.ts`). v1 files are upgraded on load, unplaced gadgets are placed, and `<id>.v1.json` is kept on the first save.
+- Pure layout ops are in `lib/dashboards/layout-ops.ts`.
+- Gadgets are placeholders. New gadgets have source `'none'`, which KAN-421 must treat as "no source yet".
+
+**Checks:**
+- CI 10/10 on `5576eea`.
+- New browser suite `playwright.dashboards.config.ts` (port 3102, temp `DASHBOARD_DIR`) runs as a CI step. Its CSP assertion runs only with `E2E_PRODUCTION=1`.
+- Reviews, all fixed: fresh Opus review (5), `/code-review` (3), Codex (1 new: sign-in recovery link), SonarCloud (1). `/security-review`: no findings.
+- Known: the 5 macOS `follow-replay-audit` failures.
+
+**Left open:** KAN-446 now also lists KAN-331's 8 deferred minors (comment 10326).
+
+**Next:** KAN-422 D5 client data layer (per-gadget bounded subscriptions replacing `app/page.tsx` global state). Worktree `.worktrees/dashboard-data-layer`, branch `KAN-422-dashboard-data-layer`. Spec and plan to James first.
+
+---
+
 # KAN-418 done — 2026-12-22
 
 **Shipped:** #432 (`a333b2b`): dashboard configuration model D1, behind `DASHBOARDS=1` (off by default). Schema v1 and validator (`lib/dashboards/schema.ts`), forward migrations with a read-only fallback, a relay file store in `.data/dashboards/` or `DASHBOARD_DIR` (0600 files, 0700 directory, atomic writes, revision-checked saves), `/api/dashboards` routes, and `useDashboardDraft` (draft, Save, Discard, leave prompt). Also #433 (`1acf825`): `parse5` 8.1.1 for GHSA-wp8c-jm64-5g84, which had turned CI's npm audit red on every branch. KAN-215 is Done (#431, `306a7c7`).
