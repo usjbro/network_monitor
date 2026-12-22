@@ -23,7 +23,7 @@ describe('dashboard draft', () => {
   });
 
   it('discard restores the saved version', () => {
-    const s1 = editDraft(openDraft(validDashboard()), (d) => ({ ...d, gadgets: [], layout: { cols: 12, items: [] } }));
+    const s1 = editDraft(openDraft(validDashboard()), (d) => ({ ...d, name: 'Changed' }));
     const s2 = discardDraft(s1);
     expect(s2.draft).toEqual(validDashboard());
     expect(s2.dirty).toBe(false);
