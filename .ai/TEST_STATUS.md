@@ -2,11 +2,12 @@
 
 Branch `KAN-422-dashboard-data-layer`, macOS, local:
 
-- New tests: data layer store 6, hooks 2, historical 3, feed 13, provider 1, memory 1; one new page case (`buffer packets 50000` clamps to 10,000 and says so). Every existing page test passes with no change to what it asserts.
-- Memory (`datalayer-memory.test.ts`, 1,000,000 events, 20 subscribers, a complete tick of 200 connections and both rollups every 1,000 events): heapUsed after gc 58.6 MB at 100,000 events, 58.8 MB at 1,000,000; packets, decrypted, findings and connections stayed at or under their caps at every 100,000-event check. Runs in about 2 s.
-- Web: `vitest run` 2,955 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass.
+- New tests: data layer store 7, hooks 2, historical 3, feed 13, provider 1, memory 1; one new page case (`buffer packets 50000` clamps to 10,000 and says so). Every existing page test passes with no change to what it asserts.
+- Memory (`datalayer-memory.test.ts`, 1,000,000 events, 20 subscribers, packet and decrypted buffers at the 10,000 ceiling, a complete tick of 200 connections and both rollups every 1,000 events): heapUsed after gc 66.1 MB at 100,000 events, 66.1–66.4 MB at every later 100,000-event checkpoint, 58.1 MB at the end; every buffer at or under its cap. The 5 MB limit fails with a leak of one small number per event injected into the feed (9.8 MB growth). Runs in about 27 s locally (each packet copies the 10,000-entry buffer).
+- Web: `vitest run` 2,956 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass.
 - Playwright, production builds (`E2E_PRODUCTION=1`): default 12 passed (IO graph key update median 3.2 ms, TCP graphs 2.8 ms, both within a frame); `playwright.relay-auth.config.ts` 5 passed; `playwright.dashboards.config.ts` 5 passed.
 - `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing. No Rust change.
+- Fresh whole-branch review (Opus): 0 Critical; 2 Important fixed test-first (eviction would have reset settings and state such as buffer limits and capture config; the memory test ran at the default buffers with a 20 MB margin); 4 Minor deferred.
 
 ---
 

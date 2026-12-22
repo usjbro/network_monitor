@@ -2,7 +2,8 @@
 // KAN-422 stage 1: memory stays bounded. One data layer takes 1,000,000
 // events (packets, decrypted payloads, findings, and a complete tick every
 // 1,000 events) with 20 subscribers; the held buffers never pass their caps
-// and the heap after the run is close to the heap early in it.
+// and the heap after the run is close to the heap early in it. The
+// packet and decrypted buffers run at the 10,000 ceiling.
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -40,6 +41,9 @@ it('1,000,000 events with 20 subscribers keep every buffer capped and the heap f
   });
   const layer = new DataLayer();
   layer.start();
+  // At the ceiling, so the bound under test is the largest a user can set.
+  layer.setBufferLimit('packets', 10_000);
+  layer.setBufferLimit('decrypted', 10_000);
   const keys: SliceKey[] = ['packets', 'decryptedSegments', 'findings', 'connections', 'endpoints', 'conversations', 'io', 'ioStatus', 'stats', 'captureStats'];
   let notified = 0;
   for (let i = 0; i < 20; i++) {
@@ -94,8 +98,11 @@ it('1,000,000 events with 20 subscribers keep every buffer capped and the heap f
   const late = heapAfterGc();
   console.log(`datalayer memory: heapUsed after gc at 100,000 events ${(early / MB).toFixed(1)} MB; after 1,000,000 events ${(late / MB).toFixed(1)} MB; ${notified} notifications`);
   expect(layer.slice('connections').get()).toHaveLength(200);
-  expect(layer.slice('packets').get()).toHaveLength(100);
+  expect(layer.slice('packets').get()).toHaveLength(10_000);
+  expect(layer.slice('decryptedSegments').get()).toHaveLength(10_000);
   expect(layer.slice('endpoints').get().status).toBe('ready');
-  expect(late - early).toBeLessThan(20 * MB);
+  // 5 MB over 900,000 events: under 6 bytes an event, so a leak of even one
+  // small number per event fails (checked: 9.8 MB growth).
+  expect(late - early).toBeLessThan(5 * MB);
   layer.stop();
 }, 120_000);

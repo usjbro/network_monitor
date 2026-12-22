@@ -115,3 +115,24 @@ export const SLICE_INITIAL: { [K in SliceKey]: () => SliceValues[K] } = {
 };
 
 export const SLICE_KEYS = Object.keys(SLICE_INITIAL) as SliceKey[];
+
+/**
+ * The slices eviction may reset: live data the feed refills. Settings and
+ * state (buffer limits, sign-in, capture config, connection and trace
+ * status) are never reset by eviction, since nothing would restore them
+ * until the agent happened to send them again.
+ */
+export const EVICTABLE: ReadonlySet<SliceKey> = new Set<SliceKey>([
+  'connections',
+  'packets',
+  'decryptedSegments',
+  'findings',
+  'historyRx',
+  'historyTx',
+  'liveLayers',
+  'protocolHierarchy',
+  'endpoints',
+  'conversations',
+  'serviceTimes',
+  'io',
+]);

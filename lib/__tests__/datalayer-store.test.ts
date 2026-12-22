@@ -71,6 +71,21 @@ describe('DataLayer', () => {
     expect(layer.slice('packets').get()).toHaveLength(0);
   });
 
+  it('eviction resets live data only; settings and state slices keep their values', () => {
+    vi.useFakeTimers();
+    const layer = new DataLayer();
+    layer.setBufferLimit('packets', 5000);
+    layer.slice('captureConfig').set({ bpfFilter: 'tcp' } as never);
+    layer.slice('traceInFlight').set({ c1: true });
+    for (const key of ['bufferLimits', 'captureConfig', 'traceInFlight', 'packets'] as const) layer.retain(key)();
+    layer.slice('packets').set([{ id: 'p1' } as never]);
+    vi.advanceTimersByTime(5000);
+    expect(layer.slice('bufferLimits').get().packets).toBe(5000);
+    expect(layer.slice('captureConfig').get()).toEqual({ bpfFilter: 'tcp' });
+    expect(layer.slice('traceInFlight').get()).toEqual({ c1: true });
+    expect(layer.slice('packets').get()).toHaveLength(0);
+  });
+
   it('initial values match the page defaults', () => {
     const layer = new DataLayer();
     expect(layer.slice('endpoints').get()).toEqual({ status: 'waiting' });

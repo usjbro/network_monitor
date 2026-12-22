@@ -1,13 +1,13 @@
 // KAN-422: the per-tab data layer. One per browser tab (DataLayerProvider).
 // Holds every slice by key and counts who reads each one; a slice nobody
 // reads is reset after a grace period, so a view that unmounts and remounts
-// on a tab switch keeps its data. The main page keeps every slice it shows
+// on a tab switch keeps its data. Only live data is evicted (EVICTABLE). The main page keeps every slice it shows
 // alive for its whole life, so nothing it holds today is dropped.
 import { Slice } from './slice';
 import { startFeed } from './feed';
 import { EnrichmentMap } from '@/lib/rollup-state';
 import type { Conversation, Endpoint } from '@/lib/types';
-import { SLICE_INITIAL, type SliceKey, type SliceValues } from './slices';
+import { EVICTABLE, SLICE_INITIAL, type SliceKey, type SliceValues } from './slices';
 
 export type { SliceKey, SliceValues } from './slices';
 
@@ -69,7 +69,7 @@ export class DataLayer {
       released = true;
       const left = (this.holders.get(key) ?? 1) - 1;
       this.holders.set(key, left);
-      if (left > 0) return;
+      if (left > 0 || !EVICTABLE.has(key)) return;
       this.evictions.set(
         key,
         setTimeout(() => {
