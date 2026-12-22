@@ -1,6 +1,7 @@
 'use client';
 // KAN-422: reading the data layer from React.
 import { createContext, useContext, useEffect, useSyncExternalStore } from 'react';
+import type { CaptureStats } from '@/lib/types';
 import type { DataLayer, SliceKey, SliceValues } from './store';
 import type { EnrichmentAction } from './enrichment';
 
@@ -50,4 +51,19 @@ export function useTraceroute() {
     traceInFlight,
     start: (connectionId: string, remoteAddr: string) => controller.start(connectionId, remoteAddr),
   };
+}
+
+/** KAN-314: when the tables went stale (the last complete tick's time), or null while live. */
+export function useStaleSince(): number | null {
+  const stale = useSlice('stale');
+  const lastCompleteTickAt = useSlice('lastCompleteTickAt');
+  return stale ? lastCompleteTickAt : null;
+}
+
+/** Whether the capture is losing or failing to read frames (drives the degraded markers). */
+export function captureDegraded(stats: CaptureStats | null): boolean {
+  return (
+    stats !== null &&
+    (stats.dropped > 0 || stats.ifDropped > 0 || stats.relayLaggedEvents > 0 || stats.unparseableFrames > 0)
+  );
 }

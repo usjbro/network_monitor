@@ -22,8 +22,6 @@ import { mergeLayerStats } from '@/lib/agent-mapping';
 import { HeaderBar } from '@/components/HeaderBar';
 import { DashboardView } from '@/components/DashboardView';
 import { LayerDetailView } from '@/components/LayerDetailView';
-import { ConnectionsView } from '@/components/ConnectionsView';
-import { FollowStreamView } from '@/components/FollowStreamView';
 import { PacketStreamView, type DrillHeader } from '@/components/PacketStreamView';
 import { FindingsPanel, type FindingNavigateTarget } from '@/components/FindingsPanel';
 import { ProtocolMatrixView } from '@/components/ProtocolMatrixView';
@@ -32,7 +30,8 @@ import { EndpointsView } from '@/components/EndpointsView';
 import { InstallModal } from '@/components/InstallModal';
 import { SignInNotice } from '@/components/SignInNotice';
 import { DataLayerProvider } from '@/lib/datalayer/provider';
-import { useDataLayer, useEnrichment, useSlice, useTraceroute } from '@/lib/datalayer/hooks';
+import { captureDegraded as isCaptureDegraded, useDataLayer, useEnrichment, useSlice, useStaleSince } from '@/lib/datalayer/hooks';
+import { ConnectionsTab } from '@/components/ConnectionsTab';
 import {
   initialSignInState,
   nextSignInState,
@@ -45,8 +44,6 @@ import { CommandLineBar } from '@/components/CommandLineBar';
 import { compileDisplayFilter, type CompiledDisplayFilter } from '@/lib/display-filter';
 import { IoGraphView, type SetIoSeriesMessage } from '@/components/IoGraphView';
 import { drillDown, type IoInterval } from '@/lib/io-graph';
-import { TcpGraphsView } from '@/components/TcpGraphsView';
-import { FlowLadderView } from '@/components/FlowLadderView';
 import { useTcpGraphs } from '@/lib/datalayer/use-tcp-graphs';
 import { useFollowStream } from '@/lib/datalayer/use-follow-stream';
 
@@ -67,7 +64,7 @@ function TerminalAppInner() {
   const [activeTab, setTab] = useState<'dashboard' | 'layer' | 'connections' | 'hosts' | 'packets' | 'topology' | 'findings' | 'io'>('dashboard');
   // Follow Stream: which connection it shows (lib/datalayer/use-follow-stream.ts).
   const follow = useFollowStream();
-  const { connection: followConnection, close: closeFollow } = follow;
+  const { close: closeFollow } = follow;
   const setActiveTab = useCallback((tab: typeof activeTab) => {
     if (tab !== 'connections') closeFollow();
     setTab(tab);
@@ -124,12 +121,7 @@ function TerminalAppInner() {
   // Capture health (issue #61) — null until the agent's first capture_stats
   // tick arrives, distinct from "zero drops so far" (a real, healthy state).
   const captureStats = useSlice('captureStats');
-  const captureDegraded =
-    captureStats !== null &&
-    (captureStats.dropped > 0 ||
-      captureStats.ifDropped > 0 ||
-      captureStats.relayLaggedEvents > 0 ||
-      captureStats.unparseableFrames > 0);
+  const captureDegraded = isCaptureDegraded(captureStats);
 
   // System Stats State (issue #64) — null until the agent's first
   // system_stats tick arrives; every field is then a real measurement, not
@@ -187,9 +179,8 @@ function TerminalAppInner() {
   // KAN-314: when this tab last got a complete tick (browser clock), and
   // how long ago that was once it is over STALE_AFTER_MS; null while live.
   const lastCompleteTickAt = useSlice('lastCompleteTickAt');
-  const stale = useSlice('stale');
   const setStale = layer.slice('stale').set;
-  const staleSince = stale ? lastCompleteTickAt : null;
+  const staleSince = useStaleSince();
   // After interface_changed, until a tick from the new interface arrives.
   const interfaceLoading = useSlice('interfaceLoading');
   // This tab's own losses (delivery_status), shown while they keep rising.
@@ -205,7 +196,7 @@ function TerminalAppInner() {
   // Purely client-side, held by the data layer (KAN-422, at most
   // BUFFER_CEILING), and never sent to the agent — the agent's own
   // flow-table ceiling is `MAX_FLOWS`, a separate, server-side knob.
-  const { packets: packetBufferLimit, connections: connectionBufferLimit } = useSlice('bufferLimits');
+  const { packets: packetBufferLimit } = useSlice('bufferLimits');
 
   // KAN-314: no complete tick for over STALE_AFTER_MS marks the tables
   // stale; StaleMarker counts the seconds itself, so the page re-renders
@@ -229,16 +220,11 @@ function TerminalAppInner() {
   } = useEnrichment();
   const controlSeq = useRef(new Map<string, number>());
 
-  // Traceroute (on-demand only): the data layer's TracerouteController,
-  // the sole trigger for a trace. Keyed by connectionId.
-  const { traceroute, traceInFlight, start: handleTraceRoute } = useTraceroute();
-
   // KAN-129: the TCP graphs panel for one flow, polled from
   // /api/tcp-samples while it is open and the capture is live.
   // Polled only while it is on screen: the panel lives in the Sockets tab.
   const tcpGraphsLive = agentConnected && !isPaused && activeTab === 'connections';
   const tcpGraphs = useTcpGraphs(tcpGraphsLive);
-  const { openFor: tcpGraphsFor, state: tcpGraphState } = tcpGraphs;
   // KAN-130 plan P7: a frame the Packets view is asked to select.
   const [focusPacketId, setFocusPacketId] = useState<string | undefined>(undefined);
   const clearFocusPacket = useCallback(() => setFocusPacketId(undefined), []);
@@ -904,58 +890,13 @@ function TerminalAppInner() {
             />
           )}
 
-          {activeTab === 'connections' && followConnection && (
-            <FollowStreamView connection={followConnection} onClose={closeFollow} />
-          )}
-
           {activeTab === 'connections' && (
-            <ConnectionsView
-              connections={connections}
-              staleSince={staleSince}
-              loading={interfaceLoading}
+            <ConnectionsTab
               theme={themeConfig}
-              enrichmentMode={enrichmentMode}
-              onRequestLookup={requestLookup}
-              lookingUpIds={lookingUpIds}
-              unavailableIds={unavailableIds}
-              traceroute={traceroute}
-              traceInFlight={traceInFlight}
-              onTraceRoute={handleTraceRoute}
-              onOpenTcpGraphs={(id) => tcpGraphs.open(id, 'graphs')}
-              onOpenLadder={(id) => tcpGraphs.open(id, 'ladder')}
-              onFollowStream={follow.follow}
-              onSelectionChange={follow.closeOnSelectionChange}
-              captureDegraded={captureDegraded}
-              totalObserved={captureStats?.totalConnectionsObserved}
-              capacityEvictions={captureStats?.capacityEvictions}
-              observedNameEvictions={captureStats?.observedNameEvictions}
-              bufferLimit={connectionBufferLimit}
-              displayFilter={displayFilter?.predicate}
-              displayFilterExpression={displayFilter?.expression}
-              findings={findings}
-            />
-          )}
-
-          {activeTab === 'connections' && tcpGraphsFor !== null && tcpGraphState && (
-            <TcpGraphsView
-              key={tcpGraphsFor}
-              state={tcpGraphState}
-              error={tcpGraphs.error}
-              theme={themeConfig}
-              latencyMs={connections.find((c) => c.id === tcpGraphsFor)?.latencyMs}
-              onClose={tcpGraphs.close}
-              tab={tcpGraphs.tab}
-              onTab={tcpGraphs.setTab}
-              ladder={
-                <FlowLadderView
-                  state={tcpGraphState}
-                  connection={connections.find((c) => c.id === tcpGraphsFor)}
-                  packets={packets}
-                  bufferLimit={packetBufferLimit}
-                  theme={themeConfig}
-                  onOpenFrame={openLadderFrame}
-                />
-              }
+              displayFilter={displayFilter}
+              tcpGraphs={tcpGraphs}
+              follow={follow}
+              onOpenFrame={openLadderFrame}
             />
           )}
 
