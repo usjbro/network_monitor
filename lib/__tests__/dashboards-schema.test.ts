@@ -43,6 +43,12 @@ describe('validateDashboard', () => {
     const d2 = validDashboard();
     d2.gadgets[0].query = { s: 'x'.repeat(LIMITS.maxJsonBytes) };
     expect(errorsOf(d2)).toContain('gadgets[0].query: larger than 16384 bytes');
+
+    // The cap is UTF-8 bytes, not UTF-16 code units: 6,000 three-byte
+    // characters are about 6,000 code units but 18,000 bytes.
+    const d3 = validDashboard();
+    d3.gadgets[0].query = { s: '界'.repeat(6000) };
+    expect(errorsOf(d3)).toContain('gadgets[0].query: larger than 16384 bytes');
   });
 
   it('a layout item naming a missing gadget fails with its path', () => {

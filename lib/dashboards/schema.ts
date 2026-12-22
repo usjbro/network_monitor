@@ -8,6 +8,9 @@
 
 export const CURRENT_SCHEMA_VERSION = 1;
 
+// Size caps are UTF-8 bytes, as stored and sent; TextEncoder runs in the browser and Node alike.
+const UTF8 = new TextEncoder();
+
 export const LIMITS = {
   maxFileBytes: 1024 * 1024,
   maxGadgets: 200,
@@ -146,7 +149,7 @@ class Checker {
     const before = this.errors.length;
     this.walkJson(v, path, 1);
     if (this.errors.length > before) return;
-    if (JSON.stringify(v).length > LIMITS.maxJsonBytes) this.fail(path, `larger than ${LIMITS.maxJsonBytes} bytes`);
+    if (UTF8.encode(JSON.stringify(v)).byteLength > LIMITS.maxJsonBytes) this.fail(path, `larger than ${LIMITS.maxJsonBytes} bytes`);
   }
 
   private walkJson(v: unknown, path: string, depth: number): void {
