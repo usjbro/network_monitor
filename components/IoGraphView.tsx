@@ -24,6 +24,7 @@ import {
   query,
   rate,
   ticks,
+  timed,
   type IoHistory,
   type IoInterval,
   type IoPoint,
@@ -725,23 +726,8 @@ export const IoGraphView: React.FC<IoGraphViewProps> = ({ history, version, stat
   );
 };
 
-/**
- * Runs `fn`, recording its duration as a performance measure (read by the
- * e2e frame-budget check). Best effort where measure() is unavailable.
- */
-export function timed<T>(name: string, fn: () => T): T {
-  const perf = typeof performance !== 'undefined' ? performance : null;
-  const t0 = perf ? perf.now() : 0;
-  const result = fn();
-  if (perf && typeof perf.measure === 'function') {
-    try {
-      perf.measure(name, { start: t0, end: perf.now() });
-    } catch {
-      // older engines
-    }
-  }
-  return result;
-}
+// timed moved to lib/io-graph.ts (KAN-422: lib/ must not import components/).
+export { timed } from '@/lib/io-graph';
 
 function readout(p: IoPoint | undefined, measure: PlotMeasure, interval: IoInterval, aggregate?: IoAggregate): string {
   if (!p || p.state === 'unknown') return 'unknown';
