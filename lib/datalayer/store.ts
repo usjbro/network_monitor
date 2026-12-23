@@ -5,6 +5,8 @@
 // alive for its whole life, so nothing it holds today is dropped.
 import { Slice } from './slice';
 import { startFeed } from './feed';
+import { EnrichmentController } from './enrichment';
+import { TracerouteController } from './traceroute';
 import { EnrichmentMap } from '@/lib/rollup-state';
 import type { Conversation, Endpoint } from '@/lib/types';
 import { EVICTABLE, SLICE_INITIAL, type SliceKey, type SliceValues } from './slices';
@@ -25,25 +27,19 @@ export class DataLayer {
   private readonly listeners = new Map<string, Set<Listener>>();
   private stopFeed: (() => void) | null = null;
 
-  /** Traceroute targets (IP → connection id), written by the page when it starts a trace. */
-  readonly traceTargets = new Map<string, string>();
-  private cleared = false;
-
-  /** While true (after `enrich clear`), connection_enrichment results are ignored. */
-  get enrichmentCleared(): boolean {
-    return this.cleared;
-  }
-
-  setEnrichmentCleared(cleared: boolean): void {
-    this.cleared = cleared;
-  }
   /** The rollup rows as received (before enrichment), and the enrichment merged into them (KAN-131). */
   endpointRows: Endpoint[] = [];
   conversationRows: Conversation[] = [];
   readonly rollupEnrichment = new EnrichmentMap();
+  /** Ownership lookups and the enrichment mode (KAN-422 stage 2). */
+  readonly enrichment: EnrichmentController;
+  /** On-demand traceroute (KAN-422 stage 2). */
+  readonly traceroute: TracerouteController;
 
   constructor(options: { graceMs?: number } = {}) {
     this.graceMs = options.graceMs ?? 5000;
+    this.enrichment = new EnrichmentController(this);
+    this.traceroute = new TracerouteController(this);
   }
 
   slice<K extends SliceKey>(key: K): Slice<SliceValues[K]> {
@@ -102,6 +98,24 @@ export class DataLayer {
     if (kind === 'packets') this.slice('packets').set((prev) => (prev.length > applied ? prev.slice(0, applied) : prev));
     if (kind === 'decrypted') this.slice('decryptedSegments').set((prev) => (prev.length > applied ? prev.slice(0, applied) : prev));
     return { applied, clamped: applied < n };
+  }
+
+  /** The page's control error banner (one message at a time). */
+  setControlError(message: string | null): void {
+    this.slice('controlError').set(message);
+  }
+
+  /**
+   * KAN-290: a new request clears only its own earlier failure, so opening
+   * the interface picker or starting a trace doesn't wipe an unrelated
+   * error before it has been read.
+   */
+  clearControlErrorStartingWith(prefix: string): void {
+    this.slice('controlError').set((prev) => (prev?.startsWith(prefix) ? null : prev));
+  }
+
+  clearOwnControlError(label: string): void {
+    this.clearControlErrorStartingWith(`${label} request failed`);
   }
 
   /** Listen for one event type; runs after the slices have taken the event. */

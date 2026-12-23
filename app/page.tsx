@@ -12,7 +12,6 @@ import {
   Users,
 } from 'lucide-react';
 import {
-  NetworkConnection,
   TerminalTheme,
   ThemeConfig,
   OSILayerNumber,
@@ -20,13 +19,9 @@ import {
 } from '@/lib/types';
 import { THEMES } from '@/lib/osi-engine';
 import { mergeLayerStats } from '@/lib/agent-mapping';
-import { withoutEnrichment } from '@/lib/enrichment-mapping';
-import { withEnrichment } from '@/lib/rollup-state';
 import { HeaderBar } from '@/components/HeaderBar';
 import { DashboardView } from '@/components/DashboardView';
 import { LayerDetailView } from '@/components/LayerDetailView';
-import { ConnectionsView } from '@/components/ConnectionsView';
-import { FollowStreamView } from '@/components/FollowStreamView';
 import { PacketStreamView, type DrillHeader } from '@/components/PacketStreamView';
 import { FindingsPanel, type FindingNavigateTarget } from '@/components/FindingsPanel';
 import { ProtocolMatrixView } from '@/components/ProtocolMatrixView';
@@ -35,7 +30,8 @@ import { EndpointsView } from '@/components/EndpointsView';
 import { InstallModal } from '@/components/InstallModal';
 import { SignInNotice } from '@/components/SignInNotice';
 import { DataLayerProvider } from '@/lib/datalayer/provider';
-import { useDataLayer, useSlice } from '@/lib/datalayer/hooks';
+import { captureDegraded as isCaptureDegraded, useDataLayer, useEnrichment, useSlice, useStaleSince } from '@/lib/datalayer/hooks';
+import { ConnectionsTab } from '@/components/ConnectionsTab';
 import {
   initialSignInState,
   nextSignInState,
@@ -48,10 +44,8 @@ import { CommandLineBar } from '@/components/CommandLineBar';
 import { compileDisplayFilter, type CompiledDisplayFilter } from '@/lib/display-filter';
 import { IoGraphView, type SetIoSeriesMessage } from '@/components/IoGraphView';
 import { drillDown, type IoInterval } from '@/lib/io-graph';
-import { TcpGraphsView, type PanelTab } from '@/components/TcpGraphsView';
-import { FlowLadderView } from '@/components/FlowLadderView';
-import { emptyState as emptyTcpGraphState, type TcpGraphState } from '@/lib/tcp-graphs';
-import { TcpSamplesPoller, fetchTcpSamples } from '@/lib/tcp-samples-poll';
+import { useTcpGraphs } from '@/lib/datalayer/use-tcp-graphs';
+import { useFollowStream } from '@/lib/datalayer/use-follow-stream';
 
 // KAN-314: a tab with no complete tick for longer than this is stale.
 const STALE_AFTER_MS = 5_000;
@@ -68,14 +62,13 @@ function TerminalAppInner() {
   const layer = useDataLayer();
   // Application State
   const [activeTab, setTab] = useState<'dashboard' | 'layer' | 'connections' | 'hosts' | 'packets' | 'topology' | 'findings' | 'io'>('dashboard');
-  const [followConnection, setFollowConnection] = useState<NetworkConnection | null>(null);
-  const closeFollowOnSelectionChange = useCallback((id: string | undefined) => {
-    setFollowConnection(current => current?.id === id ? current : null);
-  }, []);
+  // Follow Stream: which connection it shows (lib/datalayer/use-follow-stream.ts).
+  const follow = useFollowStream();
+  const { close: closeFollow } = follow;
   const setActiveTab = useCallback((tab: typeof activeTab) => {
-    if (tab !== 'connections') setFollowConnection(null);
+    if (tab !== 'connections') closeFollow();
     setTab(tab);
-  }, []);
+  }, [closeFollow]);
   // JAM-18 IO graph: the shared series set (latest io_series_status) and the
   // bucket history. The history is one stable object (fixed-capacity typed
   // arrays mutated in place by the feed); its version re-renders.
@@ -128,12 +121,7 @@ function TerminalAppInner() {
   // Capture health (issue #61) — null until the agent's first capture_stats
   // tick arrives, distinct from "zero drops so far" (a real, healthy state).
   const captureStats = useSlice('captureStats');
-  const captureDegraded =
-    captureStats !== null &&
-    (captureStats.dropped > 0 ||
-      captureStats.ifDropped > 0 ||
-      captureStats.relayLaggedEvents > 0 ||
-      captureStats.unparseableFrames > 0);
+  const captureDegraded = isCaptureDegraded(captureStats);
 
   // System Stats State (issue #64) — null until the agent's first
   // system_stats tick arrives; every field is then a real measurement, not
@@ -166,7 +154,8 @@ function TerminalAppInner() {
   // keep it visible until the user dismisses it.
   const captureFileError = useSlice('captureFileError');
   const setCaptureFileError = layer.slice('captureFileError').set;
-  const [controlError, setControlError] = useState<string | null>(null);
+  const controlError = useSlice('controlError');
+  const setControlError = layer.slice('controlError').set;
   // KAN-105: whether this browser is signed in to a relay that requires it.
   const signInState = useSlice('signInState');
   const setSignInState = layer.slice('signInState').set;
@@ -190,9 +179,8 @@ function TerminalAppInner() {
   // KAN-314: when this tab last got a complete tick (browser clock), and
   // how long ago that was once it is over STALE_AFTER_MS; null while live.
   const lastCompleteTickAt = useSlice('lastCompleteTickAt');
-  const stale = useSlice('stale');
   const setStale = layer.slice('stale').set;
-  const staleSince = stale ? lastCompleteTickAt : null;
+  const staleSince = useStaleSince();
   // After interface_changed, until a tick from the new interface arrives.
   const interfaceLoading = useSlice('interfaceLoading');
   // This tab's own losses (delivery_status), shown while they keep rising.
@@ -208,7 +196,7 @@ function TerminalAppInner() {
   // Purely client-side, held by the data layer (KAN-422, at most
   // BUFFER_CEILING), and never sent to the agent — the agent's own
   // flow-table ceiling is `MAX_FLOWS`, a separate, server-side knob.
-  const { packets: packetBufferLimit, connections: connectionBufferLimit } = useSlice('bufferLimits');
+  const { packets: packetBufferLimit } = useSlice('bufferLimits');
 
   // KAN-314: no complete tick for over STALE_AFTER_MS marks the tables
   // stale; StaleMarker counts the seconds itself, so the page re-renders
@@ -219,56 +207,27 @@ function TerminalAppInner() {
     return () => clearTimeout(timeout);
   }, [lastCompleteTickAt, setStale]);
 
-  // Ownership enrichment state (spec Components §7's five-state Ownership
-  // display, and §1's opt-in disclosure). `enrichmentMode` mirrors the
-  // server-side EnrichmentClient's mode (kept in sync via the
-  // /api/enrichment/control responses below, not read back from the
-  // server); `disclosureText` drives a dismissible banner shown on every
-  // enable per spec §1 ("re-shown on every enable").
-  const [enrichmentMode, setEnrichmentMode] = useState<'off' | 'on-demand' | 'background'>('off');
-  // KAN-323: set by a clear, until enrichment is turned on again here. A
-  // result already on its way when the clear ran would otherwise reappear.
-  const [disclosureText, setDisclosureText] = useState<string | null>(null);
-  const [lookingUpIds, setLookingUpIds] = useState<Set<string>>(new Set());
-  const [unavailableIds, setUnavailableIds] = useState<Set<string>>(new Set());
-  // Per-connectionId lookup timers, keyed outside React state since they're
-  // an implementation detail (not rendered) and need synchronous
-  // set/clear access from both requestLookup and the enrichment listener.
+  // Ownership enrichment (spec Components §7 and §1): the data layer's
+  // EnrichmentController (lib/datalayer/enrichment.ts).
+  const {
+    mode: enrichmentMode,
+    disclosureText,
+    lookingUpIds,
+    unavailableIds,
+    requestLookup,
+    control: enrichmentControl,
+    dismissDisclosure,
+  } = useEnrichment();
   const controlSeq = useRef(new Map<string, number>());
-  const lookupTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-
-  // Traceroute state (on-demand only — see handleTraceRoute below, the sole
-  // trigger). Keyed by connectionId, matching ConnectionsView's props.
-  const traceroute = useSlice('traceroute');
-  const setTraceroute = layer.slice('traceroute').set;
-  const traceInFlight = useSlice('traceInFlight');
-  const setTraceInFlight = layer.slice('traceInFlight').set;
-  // The traceroute_hop/geo_hop_update wire events only carry targetIp, not
-  // connectionId: layer.traceTargets remembers which connection asked for a
-  // trace against a given target IP, so the feed can route hops back to the
-  // right connection. Written in handleTraceRoute.
 
   // KAN-129: the TCP graphs panel for one flow, polled from
   // /api/tcp-samples while it is open and the capture is live.
-  const [tcpGraphsFor, setTcpGraphsFor] = useState<string | null>(null);
-  const [tcpGraphState, setTcpGraphState] = useState<TcpGraphState | null>(null);
-  const [tcpGraphError, setTcpGraphError] = useState<number | null>(null);
-  const tcpPoller = useRef<TcpSamplesPoller | null>(null);
   // Polled only while it is on screen: the panel lives in the Sockets tab.
   const tcpGraphsLive = agentConnected && !isPaused && activeTab === 'connections';
-  // KAN-130 plan P8: the panel's tab; both tabs read the one poller's state.
-  const [tcpPanelTab, setTcpPanelTab] = useState<PanelTab>('graphs');
+  const tcpGraphs = useTcpGraphs(tcpGraphsLive);
   // KAN-130 plan P7: a frame the Packets view is asked to select.
   const [focusPacketId, setFocusPacketId] = useState<string | undefined>(undefined);
   const clearFocusPacket = useCallback(() => setFocusPacketId(undefined), []);
-  const openTcpGraphs = (connectionId: string, tab: PanelTab = 'graphs') => {
-    setTcpPanelTab(tab);
-    // Already open: its poller holds the samples, so keep what is shown.
-    if (connectionId === tcpGraphsFor) return;
-    setTcpGraphsFor(connectionId);
-    setTcpGraphState(emptyTcpGraphState(connectionId));
-    setTcpGraphError(null);
-  };
   // KAN-130 spec D4 / plan P7: a linked ladder arrow opens its frame in the
   // Packets view. The lookup is repeated here, at click time.
   const openLadderFrame = (packetId: string): string | null => {
@@ -282,21 +241,6 @@ function TerminalAppInner() {
     setActiveTab('packets');
     return null;
   };
-  useEffect(() => {
-    if (tcpGraphsFor === null) return;
-    const poller = new TcpSamplesPoller(tcpGraphsFor, fetchTcpSamples, { onState: setTcpGraphState, onError: setTcpGraphError });
-    tcpPoller.current = poller;
-    return () => {
-      poller.stop();
-      tcpPoller.current = null;
-    };
-  }, [tcpGraphsFor]);
-  useEffect(() => {
-    const poller = tcpPoller.current;
-    if (!poller) return;
-    if (tcpGraphsLive) poller.start();
-    else poller.stop();
-  }, [tcpGraphsFor, tcpGraphsLive]);
 
   // KAN-105: sign-in state. A 401 from any API call reports signed-out; a
   // token stored by another tab (npm run open) reloads a signed-out page so
@@ -316,41 +260,6 @@ function TerminalAppInner() {
     };
   }, [setSignInState]);
 
-  // KAN-422: the live feed is the data layer's (lib/datalayer/feed.ts). The
-  // page's own state that an event touches is updated here, after the
-  // layer's slices have taken the event.
-  useEffect(() => {
-    const offInterface = layer.on('interface_changed', () => setFollowConnection(null));
-    const offEnrichment = layer.on('connection_enrichment', (data) => {
-      if (layer.enrichmentCleared) return;
-      const connectionId = data.connectionId as string;
-      // A result arrived for this connectionId — it's no longer "in
-      // flight," and if it had previously timed out into "unavailable"
-      // (e.g. a slow background-mode lookup that finished late), a real
-      // result should supersede that state rather than leave it stuck.
-      const timer = lookupTimers.current.get(connectionId);
-      if (timer) {
-        clearTimeout(timer);
-        lookupTimers.current.delete(connectionId);
-      }
-      setLookingUpIds((prev) => {
-        if (!prev.has(connectionId)) return prev;
-        const next = new Set(prev);
-        next.delete(connectionId);
-        return next;
-      });
-      setUnavailableIds((prev) => {
-        if (!prev.has(connectionId)) return prev;
-        const next = new Set(prev);
-        next.delete(connectionId);
-        return next;
-      });
-    });
-    return () => {
-      offInterface();
-      offEnrichment();
-    };
-  }, [layer]);
 
   // JAM-18 Task 4: open one series' interval in the Packets view, with the
   // agent's counts for it captured now (the header compares them with the
@@ -385,13 +294,9 @@ function TerminalAppInner() {
     }
   };
 
-  // KAN-290: a new request clears only its own earlier failure, so opening
-  // the interface picker or starting a trace doesn't wipe an unrelated
-  // error before it has been read.
-  const clearControlErrorStartingWith = (prefix: string) => {
-    setControlError((prev) => (prev?.startsWith(prefix) ? null : prev));
-  };
-  const clearOwnControlError = (label: string) => clearControlErrorStartingWith(`${label} request failed`);
+  // KAN-290: a new request clears only its own earlier failure (DataLayer).
+  const clearControlErrorStartingWith = (prefix: string) => layer.clearControlErrorStartingWith(prefix);
+  const clearOwnControlError = (label: string) => layer.clearOwnControlError(label);
 
   // Sends a pause/resume control message to the capture agent via the relay.
   const sendControl = async (type: 'pause' | 'resume') => {
@@ -413,128 +318,6 @@ function TerminalAppInner() {
     }
   };
 
-  // Toggles ownership enrichment mode via /api/enrichment/control (Task 9's
-  // route, backed by Task 8's EnrichmentClient). Re-shows the disclosure
-  // banner on every enable (on-demand or background), per spec §1.
-  // Wipe any in-flight/unavailable bookkeeping along with the server-side
-  // cache+log clear — a stale "Looking up…" or "Unavailable" badge left over
-  // from before the clear would be misleading once enrichment is off and the
-  // cache is gone.
-  // KAN-323: results already on screen go too, and results arriving before
-  // enrichment is turned on again are ignored.
-  const resetAfterClear = () => {
-    layer.setEnrichmentCleared(true);
-    setEnrichmentMode('off');
-    for (const timer of lookupTimers.current.values()) clearTimeout(timer);
-    lookupTimers.current.clear();
-    setLookingUpIds(new Set());
-    setUnavailableIds(new Set());
-    layer.rollupEnrichment.clear();
-    setConnections(withoutEnrichment);
-    setEndpoints((prev) =>
-      prev.status === 'ready' ? { ...prev, rows: withEnrichment(layer.endpointRows, layer.rollupEnrichment) } : prev,
-    );
-    setConversations((prev) =>
-      prev.status === 'ready' ? { ...prev, rows: withEnrichment(layer.conversationRows, layer.rollupEnrichment) } : prev,
-    );
-  };
-
-  const enrichmentControl = async (action: string) => {
-    // Every enrichment message, including the "waiting for the disk" one,
-    // starts with "Enrichment ".
-    clearControlErrorStartingWith('Enrichment ');
-    try {
-      const res = await relayFetch('/api/enrichment/control', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
-      });
-      if (!res.ok) {
-        setControlError(`Enrichment control request failed (HTTP ${res.status}).`);
-        // The server turns lookups off before it wipes, so a clear it
-        // reports as failed or timed out has still turned them off (KAN-317,
-        // KAN-319). Any other failure may not have reached it, so the mode
-        // is left as it was.
-        if (action === 'clear' && res.status === 500) {
-          const failure = await res.json().catch(() => null);
-          if (failure?.error === 'clear failed' || failure?.error === 'clear timed out') resetAfterClear();
-          if (failure?.error === 'clear timed out') {
-            setControlError('Enrichment clear is waiting for the disk. Lookups are off; run enrich clear again later to confirm it finished.');
-          }
-        }
-        return;
-      }
-      const body = await res.json();
-      if (body.disclosureText) setDisclosureText(body.disclosureText); // re-shown on every enable, per spec §1
-      if (action === 'enable' || action === 'enable_background') layer.setEnrichmentCleared(false);
-      if (action === 'enable') setEnrichmentMode('on-demand');
-      if (action === 'enable_background') setEnrichmentMode('background');
-      if (action === 'disable') setEnrichmentMode('off');
-      if (action === 'disable_background') setEnrichmentMode('on-demand');
-      if (action === 'clear') resetAfterClear();
-    } catch {
-      setControlError('Enrichment control request failed.');
-    }
-  };
-
-  // How long to wait for a connection_enrichment event before treating a
-  // lookup as "Unavailable" rather than leaving it on "Looking up…"
-  // forever. Generous on purpose: RequestQueue can hold a lookup for up to
-  // ~10s of jittered spacing (lib/enrichment/request-queue.ts) before even
-  // dispatching it, on top of RdapClient's own 10s request timeout
-  // (lib/enrichment/rdap-client.ts) — 25s covers both with margin.
-  const LOOKUP_TIMEOUT_MS = 25_000;
-
-  const requestLookup = (connectionId: string, remoteAddr: string) => {
-    setLookingUpIds((prev) => new Set(prev).add(connectionId));
-    setUnavailableIds((prev) => {
-      if (!prev.has(connectionId)) return prev;
-      const next = new Set(prev);
-      next.delete(connectionId);
-      return next;
-    });
-
-    const existing = lookupTimers.current.get(connectionId);
-    if (existing) clearTimeout(existing);
-    // Ends this lookup as "Unavailable", unless a newer lookup for the same
-    // connection has replaced it.
-    const isCurrent = () => lookupTimers.current.get(connectionId) === timer;
-    const markUnavailable = () => {
-      if (!isCurrent()) return;
-      clearTimeout(timer);
-      lookupTimers.current.delete(connectionId);
-      setLookingUpIds((prev) => {
-        if (!prev.has(connectionId)) return prev;
-        const next = new Set(prev);
-        next.delete(connectionId);
-        return next;
-      });
-      setUnavailableIds((prev) => new Set(prev).add(connectionId));
-    };
-    const timer = setTimeout(markUnavailable, LOOKUP_TIMEOUT_MS);
-    lookupTimers.current.set(connectionId, timer);
-
-    // KAN-290: a lookup the server never accepted can't produce a result,
-    // so it's unavailable now rather than after LOOKUP_TIMEOUT_MS, and the
-    // banner says the request failed rather than that no data exists.
-    clearOwnControlError('Ownership lookup');
-    void (async () => {
-      try {
-        const res = await relayFetch('/api/enrichment/lookup', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ connectionId, remoteAddr }),
-        });
-        if (res.ok || !isCurrent()) return;
-        setControlError(`Ownership lookup request failed (HTTP ${res.status}).`);
-      } catch {
-        if (!isCurrent()) return;
-        setControlError('Ownership lookup request failed.');
-      }
-      markUnavailable();
-    })();
-  };
-
   // JAM-14: ownership lookup for an Endpoints-table row. Reuses
   // requestLookup wholesale rather than a parallel implementation — there's
   // no dedicated host-keyed wire event, so the host string itself stands in
@@ -543,51 +326,6 @@ function TerminalAppInner() {
   // one host today). The connection_enrichment handler applies the result to
   // all matching endpoint/conversation rows by the event's remoteAddr.
   const requestEndpointLookup = (host: string) => requestLookup(host, host);
-
-  // Traceroute is on-demand only — this is the sole trigger for a trace
-  // anywhere in the app (see the design spec's Explicitly out of scope
-  // section and the implementation plan's Global Constraints).
-  const handleTraceRoute = (connectionId: string, remoteAddr: string) => {
-    let previousHops: TracerouteHop[] | undefined;
-    const previousOwner = layer.traceTargets.get(remoteAddr);
-    layer.traceTargets.set(remoteAddr, connectionId);
-    setTraceroute((prev) => {
-      previousHops = prev[connectionId];
-      return { ...prev, [connectionId]: [] };
-    });
-    setTraceInFlight((prev) => ({ ...prev, [connectionId]: true }));
-    clearOwnControlError('Traceroute');
-    // KAN-290: a trace that never started sends no hops and no completion,
-    // so the button is re-enabled, the last trace is put back and the
-    // failure shown here.
-    void (async () => {
-      try {
-        const res = await relayFetch('/api/traceroute/start', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ connectionId, remoteAddr }),
-        });
-        if (res.ok) return;
-        setControlError(`Traceroute request failed (HTTP ${res.status}).`);
-      } catch {
-        setControlError('Traceroute request failed.');
-      }
-      // Hand late hops for this target back to whichever trace owned it.
-      if (layer.traceTargets.get(remoteAddr) === connectionId) {
-        if (previousOwner) layer.traceTargets.set(remoteAddr, previousOwner);
-        else layer.traceTargets.delete(remoteAddr);
-      }
-      setTraceroute((prev) => {
-        // Restore only while nothing has been merged since the reset.
-        if (prev[connectionId]?.length) return prev;
-        const next = { ...prev };
-        if (previousHops) next[connectionId] = previousHops;
-        else delete next[connectionId];
-        return next;
-      });
-      setTraceInFlight((prev) => ({ ...prev, [connectionId]: false }));
-    })();
-  };
 
   // GeoIP mode is opt-in and runtime-only (never persisted) — see
   // lib/geoip.ts and docs/geoip-protocol.md.
@@ -723,7 +461,7 @@ function TerminalAppInner() {
       setConnections([]);
       setPackets([]);
       setDecryptedSegments([]);
-      setFollowConnection(null);
+      closeFollow();
       setFindings([]);
     } else if (mainCmd === 'geoip' && arg1 === 'enable') {
       void sendGeoIpControl('enable');
@@ -977,7 +715,7 @@ function TerminalAppInner() {
         <div className="w-full bg-amber-900/40 border-b border-amber-700 text-amber-100 text-sm px-4 py-2 flex items-start justify-between gap-3">
           <span>{disclosureText}</span>
           <button
-            onClick={() => setDisclosureText(null)}
+            onClick={dismissDisclosure}
             className="shrink-0 text-amber-200 hover:text-white font-bold"
             aria-label="Dismiss disclosure"
           >
@@ -1015,7 +753,7 @@ function TerminalAppInner() {
             setConnections([]);
             setPackets([]);
             setDecryptedSegments([]);
-            setFollowConnection(null);
+            closeFollow();
             setFindings([]);
           }}
           crtEnabled={crtEnabled}
@@ -1152,58 +890,13 @@ function TerminalAppInner() {
             />
           )}
 
-          {activeTab === 'connections' && followConnection && (
-            <FollowStreamView connection={followConnection} onClose={() => setFollowConnection(null)} />
-          )}
-
           {activeTab === 'connections' && (
-            <ConnectionsView
-              connections={connections}
-              staleSince={staleSince}
-              loading={interfaceLoading}
+            <ConnectionsTab
               theme={themeConfig}
-              enrichmentMode={enrichmentMode}
-              onRequestLookup={requestLookup}
-              lookingUpIds={lookingUpIds}
-              unavailableIds={unavailableIds}
-              traceroute={traceroute}
-              traceInFlight={traceInFlight}
-              onTraceRoute={handleTraceRoute}
-              onOpenTcpGraphs={(id) => openTcpGraphs(id, 'graphs')}
-              onOpenLadder={(id) => openTcpGraphs(id, 'ladder')}
-              onFollowStream={setFollowConnection}
-              onSelectionChange={closeFollowOnSelectionChange}
-              captureDegraded={captureDegraded}
-              totalObserved={captureStats?.totalConnectionsObserved}
-              capacityEvictions={captureStats?.capacityEvictions}
-              observedNameEvictions={captureStats?.observedNameEvictions}
-              bufferLimit={connectionBufferLimit}
-              displayFilter={displayFilter?.predicate}
-              displayFilterExpression={displayFilter?.expression}
-              findings={findings}
-            />
-          )}
-
-          {activeTab === 'connections' && tcpGraphsFor !== null && tcpGraphState && (
-            <TcpGraphsView
-              key={tcpGraphsFor}
-              state={tcpGraphState}
-              error={tcpGraphError}
-              theme={themeConfig}
-              latencyMs={connections.find((c) => c.id === tcpGraphsFor)?.latencyMs}
-              onClose={() => setTcpGraphsFor(null)}
-              tab={tcpPanelTab}
-              onTab={setTcpPanelTab}
-              ladder={
-                <FlowLadderView
-                  state={tcpGraphState}
-                  connection={connections.find((c) => c.id === tcpGraphsFor)}
-                  packets={packets}
-                  bufferLimit={packetBufferLimit}
-                  theme={themeConfig}
-                  onOpenFrame={openLadderFrame}
-                />
-              }
+              displayFilter={displayFilter}
+              tcpGraphs={tcpGraphs}
+              follow={follow}
+              onOpenFrame={openLadderFrame}
             />
           )}
 

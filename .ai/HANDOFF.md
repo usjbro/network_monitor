@@ -1,3 +1,19 @@
+# KAN-422 stage 1 merged — 2026-12-22
+
+**Shipped:** #435 (`cb11ef9`): client data layer stage 1 of 6 (core and feed). Spec `docs/superpowers/specs/2026-12-22-client-data-layer-design.md`.
+- `lib/datalayer/`: `Slice`, one slice per former page state (`slices.ts`), `DataLayer` registry (refcount, 5 s grace, only live data evicted, `EVICTABLE`), `useSlice`/`useDataLayer`, `<DataLayerProvider retainAll>`, `HistoricalSubscription` (latest answer wins, superseded requests aborted).
+- `feed.ts` `startFeed(layer)`: the page's old feed effect, moved line for line (KAN-314 ticks, epochs, tombstones, restart reset, delivery loss, IO rAF, KAN-105 sign-in). Page-owned side effects use `layer.on` (`interface_changed` closes Follow Stream; `connection_enrichment` clears lookup timers).
+- `app/page.tsx` reads its data from the layer (about 1,300 lines). `buffer` limits are capped at 10,000 and the cut is reported in the control error banner.
+- No flag, no dependency, no wire change.
+
+**Checks:** vitest 2,956 passed (5 known macOS `follow-replay-audit` failures); Playwright on production builds 12/12, relay-auth 5/5, dashboards 5/5. Memory test: 1,000,000 events, 20 subscribers, buffers at the ceiling, heap flat at 66.1–66.4 MB. Opus review 2 Important fixed; `/code-review` and `/security-review` clean.
+
+**Left open (minors, KAN-422 comment 10327):** `setQuery` sync throw; `retainAll` change restarts the feed; updater throw skips listeners; provider test doesn't assert the single sign-in; each packet copies the whole buffer at the ceiling. `useFeedStatus()` deferred to stage 2.
+
+**Next:** KAN-422 stage 2 (Connections group plus the Follow Stream acceptance checks). Worktree `.worktrees/dashboard-data-layer`, branch `KAN-422-stage2-connections`.
+
+---
+
 # KAN-331 done — 2026-12-22
 
 **Shipped:** #434 (`18ecb36`): dashboard layout engine (D2–D3), behind `DASHBOARDS=1` (off by default).

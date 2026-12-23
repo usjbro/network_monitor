@@ -92,6 +92,9 @@ export function requestFor(state: TcpGraphState): TcpSamplesQuery {
 }
 
 export type Direction = 'outbound' | 'inbound';
+// The TCP graphs panel's tabs (KAN-130). Lives here, not in the view, so
+// lib/datalayer can name it without importing a component.
+export type PanelTab = 'graphs' | 'ladder';
 export interface LinePoint {
   tUs: number;
   value: number;
