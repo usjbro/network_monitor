@@ -2,6 +2,7 @@
 //! keeps per-minute summary history in SQLite. It does not depend on the
 //! agent's library, so it carries no capture, TLS or decryption code.
 
+pub mod aggregate;
 pub mod config;
 pub mod feed;
 pub mod root;
