@@ -5,5 +5,6 @@
 pub mod config;
 pub mod feed;
 pub mod root;
+pub mod store;
 pub mod ticks;
 pub mod wire;
