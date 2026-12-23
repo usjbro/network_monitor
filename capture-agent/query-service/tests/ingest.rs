@@ -21,7 +21,7 @@ const HOUR: u64 = 60 * MIN;
 struct Slow(Store);
 
 impl SeriesLookup for Slow {
-    fn last(&mut self, key: &SeriesKey) -> Option<(u64, Totals)> {
+    fn last(&mut self, key: &SeriesKey) -> rusqlite::Result<Option<(u64, Totals)>> {
         self.0.last(key)
     }
 }
@@ -289,7 +289,7 @@ struct Gated {
 }
 
 impl SeriesLookup for Gated {
-    fn last(&mut self, key: &SeriesKey) -> Option<(u64, Totals)> {
+    fn last(&mut self, key: &SeriesKey) -> rusqlite::Result<Option<(u64, Totals)>> {
         self.store.last(key)
     }
 }
@@ -543,4 +543,79 @@ fn capture_config_refused_behind_a_pending_gap_is_kept() {
         .query_row("SELECT filter FROM config_epoch", [], |r| r.get(0))
         .unwrap();
     assert_eq!(filter, "udp");
+}
+
+struct Panics(Store);
+
+impl SeriesLookup for Panics {
+    fn last(&mut self, key: &SeriesKey) -> rusqlite::Result<Option<(u64, Totals)>> {
+        self.0.last(key)
+    }
+}
+
+impl Sink for Panics {
+    fn write(&mut self, _: &Batch) -> rusqlite::Result<()> {
+        panic!("store write panicked (test)");
+    }
+
+    fn prune(&mut self, _: u64, _: u64) -> rusqlite::Result<PruneReport> {
+        Ok(PruneReport::default())
+    }
+}
+
+#[test]
+fn a_dead_ingest_thread_is_reported() {
+    let dir = TempDir::new("ingest");
+    let mut ingest = spawn(
+        Panics(Store::open(&dir.path().join("summaries.db")).unwrap()),
+        u64::MAX,
+        now_ms,
+    );
+    let t0 = now_ms() / MIN * MIN;
+    assert!(ingest.is_alive());
+    offer_until_taken(&mut ingest, || Item::Connected { agent_start_ms: 1 });
+    offer_until_taken(&mut ingest, || tick(1, t0 + 1_000));
+    offer_until_taken(&mut ingest, || tick(2, t0 + MIN + 1_000));
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert!(!ingest.is_alive());
+}
+
+#[test]
+fn lookup_sees_rows_waiting_for_retry() {
+    struct Old;
+    impl SeriesLookup for Old {
+        fn last(&mut self, _: &SeriesKey) -> rusqlite::Result<Option<(u64, Totals)>> {
+            Ok(Some((
+                0,
+                Totals {
+                    rx_bytes: 100,
+                    ..Totals::default()
+                },
+            )))
+        }
+    }
+    let key = SeriesKey {
+        kind: "endpoint",
+        key: "203.0.113.5".into(),
+        first_seen_ms: 1,
+        agent_start_ms: 1,
+        interface_epoch: 0,
+    };
+    let pending = Batch {
+        rollups: vec![RollupRow {
+            kind: "endpoint",
+            key: "203.0.113.5".into(),
+            first_seen_ms: 1,
+            minute_ms: MIN,
+            agent_start_ms: 1,
+            totals: Totals {
+                rx_bytes: 250,
+                ..Totals::default()
+            },
+            ..RollupRow::default()
+        }],
+        ..Batch::default()
+    };
+    let found = netmon_query::ingest::lookup_with_pending(&pending, &mut Old, &key).unwrap();
+    assert_eq!(found.map(|(m, t)| (m, t.rx_bytes)), Some((MIN, 250)));
 }

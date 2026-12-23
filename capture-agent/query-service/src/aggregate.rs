@@ -174,12 +174,14 @@ impl Aggregator {
         if agent_start_ms != self.agent_start_ms {
             self.close(lookup, batch);
             self.cache.clear();
+            // A new agent run: its capture_config comes first on connect.
+            self.config = ConfigState::Unknown;
         }
         self.agent_start_ms = agent_start_ms;
         self.delivery = (0, 0);
         self.last_tick = None;
-        // The agent re-sends capture_config first on every connect.
-        self.config = ConfigState::Unknown;
+        // The same run keeps its configuration: the agent re-sends it on
+        // connect, and a change shows as a new epoch.
     }
 
     /// Closes the open minute 90 s after its last activity, and writes any
@@ -275,13 +277,11 @@ impl Aggregator {
                 let dropped = stream_events_dropped.saturating_sub(self.delivery.1);
                 self.delivery = (state_ticks_skipped, stream_events_dropped);
                 if dropped > 0 {
-                    // Close an earlier minute under the configuration it had,
-                    // then: a dropped stream event may have been a
-                    // capture_config, so the configuration is unknown.
+                    // The minute is lossy for findings. The configuration
+                    // stays known: the agent re-sends capture_config the
+                    // moment its queue lags, before this count goes out.
                     let open = self.minute(minute_of(at_ms), now, lookup, batch);
                     open.stream_dropped += dropped;
-                    open.config_unknown_during = true;
-                    self.config = ConfigState::Unknown;
                 }
             }
             FeedEvent::CaptureConfig { config } => {
@@ -291,6 +291,7 @@ impl Aggregator {
                         if *filter == config.filter && *snaplen == config.snaplen
                 );
                 if !unchanged {
+                    let was_known = self.config != ConfigState::Unknown;
                     // Close an earlier minute under the old configuration;
                     // the next minute opens under the new one.
                     if self
@@ -299,6 +300,12 @@ impl Aggregator {
                         .is_some_and(|o| o.minute_ms != minute_of(at_ms))
                     {
                         self.close(lookup, batch);
+                    }
+                    // A minute still open ran under both: unknown.
+                    if was_known {
+                        if let Some(open) = &mut self.open {
+                            open.config_unknown_during = true;
+                        }
                     }
                     batch.config_epochs.push(ConfigEpochRow {
                         agent_start_ms: self.agent_start_ms,
@@ -419,7 +426,10 @@ impl Aggregator {
         series.sort_by(|a, b| (a.0.kind, &a.0.key).cmp(&(b.0.kind, &b.0.key)));
         for (key, km) in series {
             let cache = self.cache.entry(key.kind).or_default();
-            let previous = cache.get(&key).copied().or_else(|| lookup.last(&key));
+            let previous = match cache.get(&key) {
+                Some(hit) => Ok(Some(*hit)),
+                None => lookup.last(&key),
+            };
             let mut row = RollupRow {
                 kind: key.kind,
                 key: key.key.clone(),
@@ -435,11 +445,14 @@ impl Aggregator {
                 ..RollupRow::default()
             };
             match previous {
-                None => {
+                // The earlier row couldn't be read: no delta can be trusted,
+                // and these totals are the new baseline.
+                Err(_) => row.inconsistent = true,
+                Ok(None) => {
                     row.delta = km.totals;
                     row.series_start = true;
                 }
-                Some((previous_minute, previous_totals)) => {
+                Ok(Some((previous_minute, previous_totals))) => {
                     match km.totals.checked_sub(&previous_totals) {
                         Some(delta) => row.delta = delta,
                         // Never a negative delta: mark it and take these

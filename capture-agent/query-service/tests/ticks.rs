@@ -285,3 +285,35 @@ fn early_stream_events_are_bounded_in_bytes() {
         "oldest dropped to stay under {MAX_TICK_BYTES} bytes"
     );
 }
+
+#[test]
+fn disconnect_before_any_tick_emits_no_gap() {
+    let mut a = Assembler::new();
+    a.push(Connection::Connected { agent_start_ms: 1 });
+    let items = a.push(Connection::Disconnected {
+        reason: GapReason::Malformed,
+    });
+    assert!(items.is_empty(), "no tick time yet: {items:?}");
+}
+
+#[test]
+fn skipped_line_inside_a_tick_drops_only_that_tick() {
+    let mut a = Assembler::new();
+    a.push(Connection::Connected { agent_start_ms: 1 });
+    a.push(begin(1, 0, 5_000));
+    a.push(Connection::Skipped(100));
+    let items = a.push(end(1));
+    assert!(
+        matches!(
+            items.as_slice(),
+            [Item::Gap {
+                reason: GapReason::TickTooLarge,
+                from_ms: 5_000,
+                ..
+            }]
+        ),
+        "{items:?}"
+    );
+    a.push(begin(2, 0, 6_000));
+    assert!(matches!(a.push(end(2)).as_slice(), [Item::Tick(_)]));
+}

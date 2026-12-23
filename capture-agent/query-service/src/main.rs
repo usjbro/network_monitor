@@ -66,7 +66,10 @@ fn main() -> ExitCode {
                 eprintln!("netmon-query: feed unavailable: {reason}");
             }
             for item in assembler.push(connection) {
-                ingest.offer(item);
+                if !ingest.offer(item) && !ingest.is_alive() {
+                    eprintln!("netmon-query: ingest stopped; exiting");
+                    std::process::exit(1);
+                }
             }
             true
         },

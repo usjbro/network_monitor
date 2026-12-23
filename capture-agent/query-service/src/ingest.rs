@@ -7,7 +7,7 @@
 
 use crate::aggregate::Aggregator;
 use crate::feed::GapReason;
-use crate::store::{Batch, GapRow, PruneReport, SeriesLookup, Store};
+use crate::store::{Batch, GapRow, PruneReport, SeriesKey, SeriesLookup, Store};
 use crate::ticks::Item;
 use crate::wire::FeedEvent;
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
@@ -131,6 +131,12 @@ impl Ingest {
         false
     }
 
+    /// False once the ingest thread has ended (a panic): nothing offered
+    /// after that is stored, so the process should stop rather than run on.
+    pub fn is_alive(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
     /// Closes the queue and waits for the thread to write what it holds.
     pub fn finish(mut self) {
         self.tx = None;
@@ -182,6 +188,44 @@ fn write_failed(pending: &Batch) -> Batch {
     kept
 }
 
+/// The series' latest row, from rows still waiting to be written (after a
+/// failed write) before the store: the store alone would give an older
+/// baseline and count that traffic twice.
+pub fn lookup_with_pending(
+    pending: &Batch,
+    sink: &mut dyn SeriesLookup,
+    key: &SeriesKey,
+) -> rusqlite::Result<Option<(u64, crate::store::Totals)>> {
+    let waiting = pending
+        .rollups
+        .iter()
+        .filter(|r| {
+            r.kind == key.kind
+                && r.key == key.key
+                && r.first_seen_ms == key.first_seen_ms
+                && r.agent_start_ms == key.agent_start_ms
+                && r.interface_epoch == key.interface_epoch
+        })
+        .max_by_key(|r| r.minute_ms)
+        .map(|r| (r.minute_ms, r.totals));
+    match waiting {
+        Some(found) => Ok(Some(found)),
+        None => sink.last(key),
+    }
+}
+
+/// The store as the aggregator's lookup, with the rows still pending.
+struct Overlay<'a, S> {
+    pending: &'a Batch,
+    sink: &'a mut S,
+}
+
+impl<S: SeriesLookup> SeriesLookup for Overlay<'_, S> {
+    fn last(&mut self, key: &SeriesKey) -> rusqlite::Result<Option<(u64, crate::store::Totals)>> {
+        lookup_with_pending(self.pending, self.sink, key)
+    }
+}
+
 /// Starts the ingest thread.
 pub fn spawn<S: Sink + Send + 'static>(sink: S, cap_bytes: u64, now_ms: fn() -> u64) -> Ingest {
     let (tx, rx) = sync_channel::<Item>(QUEUE);
@@ -197,14 +241,23 @@ pub fn spawn<S: Sink + Send + 'static>(sink: S, cap_bytes: u64, now_ms: fn() -> 
             loop {
                 let open = match rx.recv_timeout(FLUSH_EVERY) {
                     Ok(item) => {
-                        let batch = aggregator.apply(item, Instant::now(), &mut sink);
+                        let mut lookup = Overlay {
+                            pending: &pending,
+                            sink: &mut sink,
+                        };
+                        let batch = aggregator.apply(item, Instant::now(), &mut lookup);
                         pending.append(batch);
                         true
                     }
                     Err(RecvTimeoutError::Timeout) => true,
                     Err(RecvTimeoutError::Disconnected) => false,
                 };
-                pending.append(aggregator.poll(Instant::now(), &mut sink));
+                let mut lookup = Overlay {
+                    pending: &pending,
+                    sink: &mut sink,
+                };
+                let polled = aggregator.poll(Instant::now(), &mut lookup);
+                pending.append(polled);
                 let minute_closed = !pending.health.is_empty();
                 let due = last_write.elapsed() >= FLUSH_EVERY;
                 // After a failure, wait FLUSH_EVERY before trying again; on

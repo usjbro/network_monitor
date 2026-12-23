@@ -260,3 +260,27 @@ async fn no_token_means_no_connection_and_one_report() {
         }
     ));
 }
+
+#[tokio::test(start_paused = true)]
+async fn oversized_hierarchy_drops_the_tick_not_the_connection() {
+    let mut node = r#"{"name":"x","bytes":1,"packets":1,"children":[]}"#.to_string();
+    for _ in 0..40 {
+        node = format!(r#"{{"name":"x","bytes":1,"packets":1,"children":[{node}]}}"#);
+    }
+    let hierarchy = format!("{{\"type\":\"protocol_hierarchy_update\",\"hierarchy\":{node}}}\n");
+    let end = "{\"type\":\"tick_end\",\"tick\":1}\n".to_string();
+    let seen = collect(
+        vec![vec![feed_ack(1), TICK_BEGIN.into(), hierarchy.clone(), end]],
+        4,
+    )
+    .await;
+    assert!(
+        matches!(&seen[2], Connection::Skipped(n) if *n == hierarchy.len()),
+        "{:?}",
+        seen[2]
+    );
+    assert!(matches!(
+        &seen[3],
+        Connection::Event(FeedEvent::TickEnd { tick: 1 }, _)
+    ));
+}

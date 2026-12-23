@@ -56,7 +56,8 @@ struct Open {
 #[derive(Default)]
 pub struct Assembler {
     agent_start_ms: u64,
-    last_agent_time_ms: u64,
+    /// None until the process sees its first tick: a gap needs a start.
+    last_agent_time_ms: Option<u64>,
     /// Stream events before this connection's first tick, which have no
     /// time yet; they take the first `tick_begin`'s.
     early: Option<Vec<(FeedEvent, usize)>>,
@@ -82,7 +83,18 @@ impl Assembler {
             }
             Connection::Disconnected { reason } => {
                 self.open = None;
-                vec![self.gap(reason, self.last_agent_time_ms)]
+                self.last_agent_time_ms
+                    .map(|at| self.gap(reason, at))
+                    .into_iter()
+                    .collect()
+            }
+            Connection::Skipped(bytes) => {
+                if let Some(open) = self.open.as_mut() {
+                    open.bytes += bytes;
+                    open.too_large = true;
+                    open.state = Vec::new();
+                }
+                Vec::new()
             }
             Connection::Event(event, bytes) => self.event(event, bytes),
             // Reported by the binary; nothing to apply.
@@ -109,7 +121,7 @@ impl Assembler {
                     .open
                     .take()
                     .map(|open| self.gap(GapReason::IncompleteTick, open.agent_time_ms));
-                self.last_agent_time_ms = agent_time_ms;
+                self.last_agent_time_ms = Some(agent_time_ms);
                 self.early_bytes = 0;
                 let early: Vec<Item> = self
                     .early
@@ -154,7 +166,11 @@ impl Assembler {
                     })]
                 }
                 Some(open) => vec![self.gap(GapReason::IncompleteTick, open.agent_time_ms)],
-                None => vec![self.gap(GapReason::IncompleteTick, self.last_agent_time_ms)],
+                None => self
+                    .last_agent_time_ms
+                    .map(|at| self.gap(GapReason::IncompleteTick, at))
+                    .into_iter()
+                    .collect(),
             },
             FeedEvent::Finding { .. }
             | FeedEvent::DeliveryStatus { .. }
@@ -185,7 +201,7 @@ impl Assembler {
                 }
                 vec![Item::Stream {
                     agent_start_ms: self.agent_start_ms,
-                    at_ms: self.last_agent_time_ms,
+                    at_ms: self.last_agent_time_ms.unwrap_or_default(),
                     event,
                 }]
             }

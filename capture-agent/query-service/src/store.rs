@@ -299,7 +299,9 @@ pub struct SeriesKey {
 
 /// The series' latest stored minute and its cumulative totals.
 pub trait SeriesLookup {
-    fn last(&mut self, key: &SeriesKey) -> Option<(u64, Totals)>;
+    /// An error is reported, never read as "no earlier row": that would
+    /// start a new series and count its whole total again.
+    fn last(&mut self, key: &SeriesKey) -> rusqlite::Result<Option<(u64, Totals)>>;
 }
 
 #[derive(Debug)]
@@ -456,16 +458,22 @@ impl Store {
         // before a checkpoint leaves its version bump in the WAL. A read-only
         // connection sees the WAL and, unlike a writer, never checkpoints it
         // into the main file when it closes.
-        if found.is_some() {
-            if let Some(found) = version_through_wal(path)? {
-                if found > SCHEMA_VERSION {
-                    return Err(OpenError::NewerSchema {
-                        found,
-                        known: SCHEMA_VERSION,
-                    });
-                }
+        // Also when the main file looks empty: a database killed before its
+        // first checkpoint has its whole schema in the WAL.
+        let through_wal = if path.exists() {
+            version_through_wal(path)?
+        } else {
+            None
+        };
+        if let Some(wal) = through_wal {
+            if wal > SCHEMA_VERSION {
+                return Err(OpenError::NewerSchema {
+                    found: wal,
+                    known: SCHEMA_VERSION,
+                });
             }
         }
+        let found = through_wal.or(found);
         let mut conn = Connection::open(path)?;
         if found.is_none() {
             // Deleted rows give pages back to the file, so the cap prune can
@@ -514,8 +522,26 @@ impl Store {
         let v = SCHEMA_VERSION;
         {
             let mut s = tx.prepare_cached(
-                "INSERT OR REPLACE INTO rollup VALUES
-                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
+                // A minute written again (reopened after its close, e.g. the
+                // agent clock stepped back) adds its traffic to the stored
+                // row instead of replacing it, and the row is marked partial.
+                "INSERT INTO rollup VALUES
+                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)
+                 ON CONFLICT (kind, key, first_seen_ms, agent_start_ms, interface_epoch, minute_ms)
+                 DO UPDATE SET
+                   config_epoch = excluded.config_epoch,
+                   rx_bytes = rx_bytes + excluded.rx_bytes,
+                   tx_bytes = tx_bytes + excluded.tx_bytes,
+                   rx_packets = rx_packets + excluded.rx_packets,
+                   tx_packets = tx_packets + excluded.tx_packets,
+                   rx_bytes_total = excluded.rx_bytes_total,
+                   tx_bytes_total = excluded.tx_bytes_total,
+                   rx_packets_total = excluded.rx_packets_total,
+                   tx_packets_total = excluded.tx_packets_total,
+                   flow_count = excluded.flow_count,
+                   partial = 1,
+                   inconsistent = max(inconsistent, excluded.inconsistent),
+                   provenance = excluded.provenance",
             )?;
             for r in &b.rollups {
                 let source = if r.kind == "endpoint" {
@@ -641,8 +667,27 @@ impl Store {
                 ])?;
             }
             let mut s = tx.prepare_cached(
-                "INSERT OR REPLACE INTO minute_health VALUES
-                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,'capture_stats',?23)",
+                "INSERT INTO minute_health VALUES
+                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,'capture_stats',?23)
+                 ON CONFLICT (minute_ms, agent_start_ms) DO UPDATE SET
+                   interface_epoch = excluded.interface_epoch,
+                   config_epoch = CASE WHEN config_epoch IS excluded.config_epoch
+                                  THEN config_epoch ELSE NULL END,
+                   ticks_seen = ticks_seen + excluded.ticks_seen,
+                   ticks_skipped = ticks_skipped + excluded.ticks_skipped,
+                   stream_dropped = stream_dropped + excluded.stream_dropped,
+                   lossy = max(lossy, excluded.lossy),
+                   capturing = excluded.capturing, mode = excluded.mode,
+                   interface = excluded.interface, received = excluded.received,
+                   dropped = excluded.dropped, if_dropped = excluded.if_dropped,
+                   relay_lagged_events = excluded.relay_lagged_events,
+                   unparseable_frames = excluded.unparseable_frames,
+                   capacity_evictions = excluded.capacity_evictions,
+                   idle_evictions = excluded.idle_evictions,
+                   observed_name_evictions = excluded.observed_name_evictions,
+                   direction_attribution_unavailable = excluded.direction_attribution_unavailable,
+                   partial = 1,
+                   provenance = excluded.provenance",
             )?;
             for r in &b.health {
                 s.execute(params![
@@ -831,16 +876,13 @@ impl Store {
 }
 
 impl SeriesLookup for Store {
-    fn last(&mut self, k: &SeriesKey) -> Option<(u64, Totals)> {
-        let mut s = self
-            .conn
-            .prepare_cached(
-                "SELECT minute_ms, rx_bytes_total, tx_bytes_total, rx_packets_total, tx_packets_total
+    fn last(&mut self, k: &SeriesKey) -> rusqlite::Result<Option<(u64, Totals)>> {
+        let mut s = self.conn.prepare_cached(
+            "SELECT minute_ms, rx_bytes_total, tx_bytes_total, rx_packets_total, tx_packets_total
                  FROM rollup WHERE kind = ?1 AND key = ?2 AND first_seen_ms = ?3
                  AND agent_start_ms = ?4 AND interface_epoch = ?5
                  ORDER BY minute_ms DESC LIMIT 1",
-            )
-            .ok()?;
+        )?;
         s.query_row(
             params![
                 k.kind,
@@ -863,7 +905,5 @@ impl SeriesLookup for Store {
             },
         )
         .optional()
-        .ok()
-        .flatten()
     }
 }

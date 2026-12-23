@@ -3,8 +3,8 @@ mod common;
 use common::TempDir;
 use netmon_query::root::set_umask_077;
 use netmon_query::store::{
-    migrate, Batch, FindingRow, Migration, OpenError, RollupRow, SeriesKey, SeriesLookup, Store,
-    Totals, SCHEMA_VERSION,
+    migrate, Batch, FindingRow, HealthRow, Migration, OpenError, RollupRow, SeriesKey,
+    SeriesLookup, Store, Totals, SCHEMA_VERSION,
 };
 use rusqlite::Connection;
 use std::os::unix::fs::PermissionsExt;
@@ -161,7 +161,7 @@ fn write_and_lookup_last_totals() {
         agent_start_ms: 1,
         interface_epoch: 0,
     };
-    let (minute, totals) = store.last(&key).unwrap();
+    let (minute, totals) = store.last(&key).unwrap().unwrap();
     assert_eq!(minute, 60_000);
     assert_eq!(
         totals,
@@ -173,7 +173,7 @@ fn write_and_lookup_last_totals() {
         }
     );
     key.first_seen_ms = 6;
-    assert!(store.last(&key).is_none());
+    assert!(store.last(&key).unwrap().is_none());
 }
 
 #[test]
@@ -235,4 +235,87 @@ fn newer_schema_only_in_the_wal_is_refused() {
         "{err}"
     );
     assert_eq!(std::fs::read(&copied).unwrap(), main_bytes);
+}
+
+#[test]
+fn database_only_in_the_wal_is_opened_not_recreated() {
+    let dir = TempDir::new("store");
+    let path = dir.path().join("summaries.db");
+    let copy = TempDir::new("store");
+    let copied = copy.path().join("summaries.db");
+    {
+        // Killed right after creating the file: the schema is only in the WAL.
+        let store = Store::open(&path).unwrap();
+        let main = std::fs::metadata(&path).unwrap().len();
+        let wal = std::fs::metadata(dir.path().join("summaries.db-wal"))
+            .unwrap()
+            .len();
+        assert!(wal > 0 && main < 8192, "main {main}, wal {wal}");
+        std::fs::copy(&path, &copied).unwrap();
+        std::fs::copy(
+            dir.path().join("summaries.db-wal"),
+            copy.path().join("summaries.db-wal"),
+        )
+        .unwrap();
+        drop(store);
+    }
+    let reopened = Store::open(&copied).expect("opened");
+    drop(reopened);
+    assert_eq!(version(&copied), "1");
+}
+
+#[test]
+fn a_minute_written_twice_adds_up() {
+    let dir = TempDir::new("store");
+    let mut store = Store::open(&dir.path().join("summaries.db")).unwrap();
+    let row = |delta: u64, total: u64| RollupRow {
+        kind: "endpoint",
+        key: "203.0.113.5".into(),
+        first_seen_ms: 1,
+        minute_ms: 60_000,
+        agent_start_ms: 1,
+        delta: Totals {
+            rx_bytes: delta,
+            ..Totals::default()
+        },
+        totals: Totals {
+            rx_bytes: total,
+            ..Totals::default()
+        },
+        ..RollupRow::default()
+    };
+    let health = |ticks: u64| HealthRow {
+        minute_ms: 60_000,
+        agent_start_ms: 1,
+        ticks_seen: ticks,
+        ..HealthRow::default()
+    };
+    store
+        .write(&Batch {
+            rollups: vec![row(150, 250)],
+            health: vec![health(2)],
+            ..Batch::default()
+        })
+        .unwrap();
+    store
+        .write(&Batch {
+            rollups: vec![row(50, 300)],
+            health: vec![health(1)],
+            ..Batch::default()
+        })
+        .unwrap();
+    let (delta, total, partial): (i64, i64, i64) = store
+        .connection()
+        .query_row(
+            "SELECT rx_bytes, rx_bytes_total, partial FROM rollup",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((delta, total, partial), (200, 300, 1));
+    let ticks: i64 = store
+        .connection()
+        .query_row("SELECT ticks_seen FROM minute_health", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ticks, 3);
 }

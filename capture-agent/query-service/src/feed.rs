@@ -84,6 +84,10 @@ pub enum Connection {
         agent_start_ms: u64,
     },
     Event(FeedEvent, usize),
+    /// A well-formed line over a client bound (a protocol hierarchy past
+    /// its depth or node limit), of this many bytes: the tick it sits in is
+    /// dropped as a gap, and the connection stays up.
+    Skipped(usize),
     Disconnected {
         reason: GapReason,
     },
@@ -287,8 +291,12 @@ where
             return Err(FeedError::Io(io::ErrorKind::UnexpectedEof));
         }
         let line = std::str::from_utf8(&buf).map_err(|_| FeedError::Malformed)?;
-        let event = parse_line(line).map_err(|_| FeedError::Malformed)?;
-        if !out(Connection::Event(event, buf.len() + 1)) {
+        let connection = match parse_line(line) {
+            Ok(event) => Connection::Event(event, buf.len() + 1),
+            Err(crate::wire::ParseError::HierarchyTooLarge) => Connection::Skipped(buf.len() + 1),
+            Err(_) => return Err(FeedError::Malformed),
+        };
+        if !out(connection) {
             return Ok(());
         }
     }

@@ -10,11 +10,14 @@ const MIN: u64 = 60_000;
 const T0: u64 = 1_734_900_000_000 / MIN * MIN;
 
 #[derive(Default)]
-struct Lookup(HashMap<SeriesKey, (u64, Totals)>);
+struct Lookup(HashMap<SeriesKey, (u64, Totals)>, bool);
 
 impl SeriesLookup for Lookup {
-    fn last(&mut self, key: &SeriesKey) -> Option<(u64, Totals)> {
-        self.0.get(key).copied()
+    fn last(&mut self, key: &SeriesKey) -> rusqlite::Result<Option<(u64, Totals)>> {
+        if self.1 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(self.0.get(key).copied())
     }
 }
 
@@ -323,25 +326,52 @@ fn filter_change_mid_range_opens_new_config_epoch() {
 }
 
 #[test]
-fn stream_drop_makes_config_unknown_until_resent() {
+fn agent_drop_keeps_config_known() {
+    // The agent re-sends capture_config the moment its queue lags, before
+    // the raised drop count goes out in delivery_status: a drop it reports
+    // never loses the configuration.
     let mut run = Run::new(1);
     run.stream(T0, &capture_config("tcp"));
     run.tick_at(T0 + 5_000, 0, &[]);
+    run.stream(T0 + MIN + 1_000, &capture_config("tcp"));
     run.stream(T0 + MIN + 1_000, &delivery(0, 3));
     run.tick_at(T0 + MIN + 5_000, 0, &[]);
     run.tick_at(T0 + 2 * MIN + 5_000, 0, &[]);
-    run.stream(T0 + 2 * MIN + 6_000, &capture_config("tcp"));
-    run.tick_at(T0 + 3 * MIN + 5_000, 0, &[]);
-    run.tick_at(T0 + 4 * MIN + 5_000, 0, &[]);
+    let mut health = run.out.health.clone();
+    health.sort_by_key(|h| h.minute_ms);
+    let epochs: Vec<Option<u64>> = health.iter().map(|h| h.config_epoch).collect();
+    assert_eq!(epochs, [Some(T0), Some(T0)]);
+    assert!(health[1].lossy && health[1].stream_dropped == 3);
+}
+
+#[test]
+fn config_change_inside_a_minute_makes_it_unknown() {
+    let mut run = Run::new(1);
+    run.stream(T0, &capture_config("tcp"));
+    run.tick_at(T0 + 5_000, 0, &[]);
+    run.stream(T0 + 20_000, &capture_config("udp"));
+    run.tick_at(T0 + 30_000, 0, &[]);
+    run.tick_at(T0 + MIN + 5_000, 0, &[]);
+    run.tick_at(T0 + 2 * MIN + 5_000, 0, &[]);
     let mut health = run.out.health.clone();
     health.sort_by_key(|h| h.minute_ms);
     let epochs: Vec<Option<u64>> = health.iter().map(|h| h.config_epoch).collect();
     assert_eq!(
         epochs,
-        [Some(T0), None, None, Some(T0 + 2 * MIN + 6_000)],
-        "unknown from the drop until the re-send"
+        [None, Some(T0 + 20_000)],
+        "the minute ran under two filters"
     );
-    assert!(health[1].lossy && health[1].stream_dropped == 3);
+}
+
+#[test]
+fn lookup_error_marks_row_inconsistent_not_series_start() {
+    let mut run = Run::new(1);
+    run.lookup.1 = true;
+    run.tick_at(T0 + 5_000, 0, &[host(T0 + 1, 100)]);
+    run.tick_at(T0 + MIN + 5_000, 0, &[]);
+    let rows = run.rows("203.0.113.5");
+    assert!(rows[0].inconsistent && !rows[0].series_start);
+    assert_eq!(rows[0].delta, Totals::default());
 }
 
 #[test]
