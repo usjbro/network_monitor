@@ -2,8 +2,8 @@
 
 Branch `KAN-422-stage6-controls`, macOS, local:
 
-- New tests: `useControl` 6 (with `sendIoSeries`, moved), `parseCommand` 5, page hooks 4 (display filter, `clearLiveBuffers`, `packets` retained by `usePacketNav`, stale timer), `useCommands` 7, TabBar/AppHeader/EnrichmentDisclosure 3. The 18 page test files unchanged. `app/page.tsx` 212 lines (from about 1,300 before stage 1).
-- Web: `vitest run` 3,026 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass.
+- New tests: `useControl` 7 (with `sendIoSeries`, moved), `parseCommand` 6, page hooks 4 (display filter, `clearLiveBuffers`, `packets` retained by `usePacketNav`, stale timer), `useCommands` 7, TabBar/AppHeader/EnrichmentDisclosure 3. The 18 page test files unchanged. `app/page.tsx` 212 lines (from about 1,300 before stage 1).
+- Web: `vitest run` 3,028 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass.
 - Final memory measurement (`datalayer-memory.test.ts`, same shape as stage 1: 1,000,000 events, 20 subscribers, packet and decrypted buffers at the 10,000 ceiling): heapUsed after gc 58.5 MB at 100,000 events, 51.7 MB after 1,000,000; every buffer at or under its cap; 5 MB limit; about 27 s. The tabs read the same `DataLayer` and keep no copies of slice data, so the layer is what holds memory.
 - Playwright, production builds (`E2E_PRODUCTION=1`): default 12 passed (IO graph key update median 2.7 ms, live ingest+compute 2.0 ms; TCP graphs 2.9 ms); relay-auth 5 passed; dashboards 5 passed.
 - `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing. `lib/` imports no component. No Rust or Follow Stream change.

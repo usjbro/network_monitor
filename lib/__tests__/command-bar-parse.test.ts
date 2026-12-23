@@ -52,4 +52,12 @@ describe('parseCommand', () => {
     expect(parseCommand('geoip clear')).toEqual({ kind: 'geoip', action: 'clear' });
     expect(parseCommand('frobnicate')).toBeNull();
   });
+
+  it('built-in object property names are not commands', () => {
+    for (const word of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+      expect(parseCommand(word)).toBeNull();
+      expect(parseCommand(`enrich ${word}`)).toBeNull();
+      expect(parseCommand(`theme ${word.toLowerCase()}`)).toBeNull();
+    }
+  });
 });

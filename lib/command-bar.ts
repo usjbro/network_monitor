@@ -67,6 +67,10 @@ export function parseCaptureOption(tokens: string[], keyword: string, allowedMod
   return { mode, threshold };
 }
 
+// Own keys only: a command word like `constructor` must not match a
+// built-in object property.
+const own = (table: object, key: string | undefined): key is string => key !== undefined && Object.hasOwn(table, key);
+
 // The text after the first space of the ORIGINAL command line, so a
 // case-sensitive argument keeps its case.
 const restOf = (cmdStr: string) => cmdStr.slice(cmdStr.indexOf(' ') + 1).trim();
@@ -76,7 +80,7 @@ export function parseCommand(cmdStr: string): Command | null {
   const mainCmd = parts[0];
   const arg1 = parts[1];
 
-  if (TAB_WORDS[mainCmd]) return { kind: 'tab', tab: TAB_WORDS[mainCmd] };
+  if (own(TAB_WORDS, mainCmd)) return { kind: 'tab', tab: TAB_WORDS[mainCmd] };
   switch (mainCmd) {
     case 'layer': {
       if (!arg1) return null;
@@ -84,7 +88,7 @@ export function parseCommand(cmdStr: string): Command | null {
       return num >= 1 && num <= 7 ? { kind: 'layer', num: num as OSILayerNumber } : null;
     }
     case 'theme':
-      return arg1 && THEMES[arg1 as TerminalTheme] ? { kind: 'theme', theme: arg1 as TerminalTheme } : null;
+      return own(THEMES, arg1) ? { kind: 'theme', theme: arg1 as TerminalTheme } : null;
     case 'pause':
       return { kind: 'pause' };
     case 'resume':
@@ -102,8 +106,8 @@ export function parseCommand(cmdStr: string): Command | null {
     case 'enrich': {
       // `parts` is split on single spaces, so the three-token form
       // "background on/off" is reachable.
-      const action = ENRICH[arg1 === 'background' ? `background ${parts[2]}` : arg1];
-      return action ? { kind: 'enrich', action } : null;
+      const key = arg1 === 'background' ? `background ${parts[2]}` : arg1;
+      return own(ENRICH, key) ? { kind: 'enrich', action: ENRICH[key] } : null;
     }
     case 'display': {
       const expression = cmdStr.includes(' ') ? restOf(cmdStr) : '';

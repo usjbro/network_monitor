@@ -4,13 +4,13 @@
 // request in the control-error banner, naming the control and clearing
 // only that control's earlier failure (KAN-290). The agent still
 // validates every message and reports its own rejections as events.
-import { useMemo } from 'react';
 import { relayFetch } from '@/lib/relay-session';
 import type { SetIoSeriesMessage } from '@/lib/io-graph';
 import type { DataLayer } from './store';
 import { useDataLayer } from './hooks';
+import type { CaptureOption } from '@/lib/command-bar';
 
-export type CaptureOption = { mode: string; threshold: number };
+export type { CaptureOption };
 
 export interface Control {
   sendPauseResume(type: 'pause' | 'resume'): Promise<boolean>;
@@ -122,8 +122,17 @@ function createControl(layer: DataLayer): Control {
   };
 }
 
-/** The control senders, one set per data layer, stable across renders. */
+// One set of senders per data layer, so every caller (header, command
+// bar, page) shares the per-control sequence numbers.
+const controls = new WeakMap<DataLayer, Control>();
+
+/** The control senders of this data layer: the same object for every caller and render. */
 export function useControl(): Control {
   const layer = useDataLayer();
-  return useMemo(() => createControl(layer), [layer]);
+  let control = controls.get(layer);
+  if (!control) {
+    control = createControl(layer);
+    controls.set(layer, control);
+  }
+  return control;
 }

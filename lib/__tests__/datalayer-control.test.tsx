@@ -58,6 +58,23 @@ describe('useControl', () => {
     expect(layer.slice('controlError').get()).toBe('Capture control request failed.');
   });
 
+  it('the header and the command bar share one guard against out-of-order replies', async () => {
+    const replies: ((r: Response) => void)[] = [];
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => replies.push(resolve))));
+    const header = control();
+    const commandBar = control();
+    expect(commandBar).toBe(header);
+    const first = header.postControl('Interface switch', { type: 'set_interface', name: 'en0' });
+    const second = commandBar.postControl('Interface switch', { type: 'set_interface', name: 'en1' });
+    await act(async () => {
+      replies[1](new Response(null, { status: 200 }));
+      await second;
+      replies[0](new Response(null, { status: 502 }));
+      await first;
+    });
+    expect(layer.slice('controlError').get()).toBeNull();
+  });
+
   it('returns the same senders on every render', () => {
     const { result, rerender } = renderHook(() => useControl(), { wrapper });
     const before = result.current;
