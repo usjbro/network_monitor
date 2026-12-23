@@ -1,3 +1,17 @@
+# KAN-447 query service part 1, stage 2 (query process and summary ingest) — 2026-12-23
+
+Branch `KAN-447-stage2`, macOS 26.6.2 (Apple M3), local:
+
+- New crate `capture-agent/query-service` (`netmon-query`), in a Cargo workspace with the agent. Its tests: config and root 9, wire 5, feed client 11, tick assembly 8, store 5, minute aggregation 17, ingest, prune and binary 10. Agent-side: `tests/query_contract.rs` 2 (every feed type the agent encodes parses into the query types), `tests/query_ingest_replay.rs` 3 (ignored; CI runs them in their own step).
+- Rust: `cargo test --locked --workspace` 1,502 passed, 0 failed, 25 ignored. `cargo fmt --all --check` (and fuzz), `cargo clippy --workspace --all-targets --locked -- -D warnings`: pass. `query_ingest_replay -- --ignored`: 3 passed.
+- Largest feed line from the real agent (limit 4 MiB, stop if within 2×): home, 1,000 hosts: 56,619 bytes; office, 20,000 hosts, `ROLLUP_TOP_N=1000`: 287,876; datacenter, 60,000 hosts, `ROLLUP_TOP_N=1000`: 289,867. All `conversation_rollup`.
+- Minute write (synthetic, 60 ticks a minute; debug build): top 200: 1–2 ms, 84 KB a minute (5 MB/h, 344 MiB at 72 h); top 1,000: 4–9 ms, 338 KB a minute (20 MB/h, 1.4 GiB at 72 h). Under 1 s and under the 2 GiB cap.
+- Home load end to end (release agent replaying 1,000 hosts in real time, top 200, plus the release `netmon-query`, 10 minutes): RSS 5.7 MB at 1 min, 6.6 at 2, 7.4 at 5, 9.3 at 10 (stage 3/4 target 256 MiB). summaries.db after a checkpoint 3.2 MB for 10 minutes (about 1,000 rollup rows per kind per minute, since the top 200 change from tick to tick): about 19 MB/h, 1.3 GiB at 72 h. WAL reached 5.3 MB before its automatic checkpoint. No gaps recorded. The script was a scratch file, not committed.
+- Web: `vitest run` 3,029 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass.
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing. `cargo audit`: not run (not installed on this machine). No Follow Stream change.
+
+---
+
 # KAN-447 query service part 1, stage 1 (read-only feed credential) — 2026-12-23
 
 Branch `KAN-447-query-service`, macOS 26.6.2 (Apple M3), local:
