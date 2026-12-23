@@ -4524,7 +4524,7 @@ async fn main() -> std::io::Result<()> {
         tokio::spawn(async move {
             let (read_half, mut write_half) = socket.into_split();
             let mut reader = BufReader::new(read_half);
-            if control_auth::verify_peer(&mut reader, credential.token())
+            if control_auth::verify_peer(&mut reader, credential.token(), None)
                 .await
                 .is_err()
             {

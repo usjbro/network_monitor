@@ -336,6 +336,8 @@ pub const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Admission {
     pending: Arc<Semaphore>,
     authenticated: Arc<Semaphore>,
+    /// KAN-447: at most one read-only feed connection at a time.
+    feed: Arc<Semaphore>,
 }
 impl Default for Admission {
     fn default() -> Self {
@@ -347,6 +349,7 @@ impl Admission {
         Self {
             pending: Arc::new(Semaphore::new(16)),
             authenticated: Arc::new(Semaphore::new(64)),
+            feed: Arc::new(Semaphore::new(1)),
         }
     }
     pub fn try_pending(&self) -> io::Result<OwnedSemaphorePermit> {
@@ -361,12 +364,23 @@ impl Admission {
             .try_acquire_owned()
             .map_err(|_| invalid())
     }
+    pub fn try_feed(&self) -> io::Result<OwnedSemaphorePermit> {
+        self.feed.clone().try_acquire_owned().map_err(|_| invalid())
+    }
+}
+/// KAN-447: which credential a peer presented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthRole {
+    Control,
+    Feed,
 }
 /// Deadline and byte limit apply ONLY to the first line, preserving trailing buffered data.
+/// The candidate is compared with both tokens every time (no short-circuit).
 pub async fn verify_peer<R: AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     token: &AgentToken,
-) -> io::Result<()> {
+    feed: Option<&AgentToken>,
+) -> io::Result<AuthRole> {
     tokio::time::timeout(AUTH_TIMEOUT, async {
         let mut line = Zeroizing::new(Vec::with_capacity(AUTH_LINE_LIMIT));
         loop {
@@ -389,10 +403,12 @@ pub async fn verify_peer<R: AsyncRead + Unpin>(
             .map_err(|_| invalid())?;
         let crate::wire::AuthenticateMessage::Authenticate { token: candidate } = message;
         let candidate = Zeroizing::new(candidate);
-        if token.matches_hex(&candidate) {
-            Ok(())
-        } else {
-            Err(invalid())
+        let control_match = token.matches_hex(&candidate);
+        let feed_match = feed.is_some_and(|feed| feed.matches_hex(&candidate));
+        match (control_match, feed_match) {
+            (true, false) => Ok(AuthRole::Control),
+            (false, true) => Ok(AuthRole::Feed),
+            _ => Err(invalid()),
         }
     })
     .await
@@ -401,6 +417,25 @@ pub async fn verify_peer<R: AsyncRead + Unpin>(
 pub async fn write_ack<W: AsyncWrite + Unpin>(writer: &mut W) -> io::Result<()> {
     tokio::time::timeout(AUTH_TIMEOUT, async {
         writer.write_all(b"{\"type\":\"authenticated\"}\n").await?;
+        writer.flush().await
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "agent authentication timed out"))?
+}
+/// KAN-447: the feed connection's acknowledgement, which carries the agent's
+/// start time so the query process can tell a restart from a reconnect.
+pub async fn write_feed_ack<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    agent_start_ms: u64,
+) -> io::Result<()> {
+    let mut line = serde_json::to_vec(&crate::wire::FeedAuthenticatedMessage::Authenticated {
+        role: crate::wire::FeedRole::Feed,
+        agent_start_ms,
+    })
+    .map_err(io::Error::other)?;
+    line.push(b'\n');
+    tokio::time::timeout(AUTH_TIMEOUT, async {
+        writer.write_all(&line).await?;
         writer.flush().await
     })
     .await

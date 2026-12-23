@@ -209,7 +209,7 @@ async fn auth_preserves_coalesced_control() {
         .await
         .unwrap();
     let mut reader = BufReader::new(server);
-    verify_peer(&mut reader, &token).await.unwrap();
+    verify_peer(&mut reader, &token, None).await.unwrap();
     let mut rest = String::new();
     reader.read_line(&mut rest).await.unwrap();
     assert_eq!(rest, command);
@@ -239,7 +239,7 @@ async fn auth_rejects_before_feed_or_controls() {
         let (mut client, server) = tokio::io::duplex(4096);
         client.write_all(line.as_bytes()).await.unwrap();
         client.shutdown().await.unwrap();
-        assert!(verify_peer(&mut BufReader::new(server), &token)
+        assert!(verify_peer(&mut BufReader::new(server), &token, None)
             .await
             .is_err());
     }
@@ -259,7 +259,7 @@ async fn auth_absolute_deadline() {
         }
     });
     let start = std::time::Instant::now();
-    assert!(verify_peer(&mut BufReader::new(server), &token)
+    assert!(verify_peer(&mut BufReader::new(server), &token, None)
         .await
         .is_err());
     assert!(start.elapsed() < std::time::Duration::from_secs(6));
@@ -278,13 +278,13 @@ async fn auth_split_line_and_eof() {
             client.write_all(&[byte]).await.unwrap();
         }
     });
-    verify_peer(&mut BufReader::new(server), &token)
+    verify_peer(&mut BufReader::new(server), &token, None)
         .await
         .unwrap();
     task.await.unwrap();
     let (client, server) = tokio::io::duplex(32);
     drop(client);
-    assert!(verify_peer(&mut BufReader::new(server), &token)
+    assert!(verify_peer(&mut BufReader::new(server), &token, None)
         .await
         .is_err());
 }
@@ -446,4 +446,110 @@ fn feed_path_uses_netmon_query_root() {
     let empty = Fixture::new();
     assert!(feed_credential_path_in(&empty.0).is_err());
     assert!(!empty.0.join("feed").exists());
+}
+
+// KAN-447: which token matched, the feed ack and the single feed slot.
+use capture_agent::control_auth::{write_feed_ack, AuthRole};
+async fn auth_with(
+    line_token: &AgentToken,
+    control: &AgentToken,
+    feed: Option<&AgentToken>,
+) -> std::io::Result<AuthRole> {
+    let (mut client, server) = tokio::io::duplex(4096);
+    client
+        .write_all(
+            format!(
+                "{{\"type\":\"authenticate\",\"token\":\"{}\"}}\n",
+                line_token.to_hex().as_str()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    verify_peer(&mut BufReader::new(server), control, feed).await
+}
+#[tokio::test]
+async fn control_token_yields_control_role() {
+    let (control, feed) = (
+        AgentToken::generate().unwrap(),
+        AgentToken::generate().unwrap(),
+    );
+    assert!(matches!(
+        auth_with(&control, &control, Some(&feed)).await,
+        Ok(AuthRole::Control)
+    ));
+    assert!(matches!(
+        auth_with(&control, &control, None).await,
+        Ok(AuthRole::Control)
+    ));
+}
+#[tokio::test]
+async fn feed_token_yields_feed_role() {
+    let (control, feed) = (
+        AgentToken::generate().unwrap(),
+        AgentToken::generate().unwrap(),
+    );
+    assert!(matches!(
+        auth_with(&feed, &control, Some(&feed)).await,
+        Ok(AuthRole::Feed)
+    ));
+}
+#[tokio::test]
+async fn feed_token_rejected_when_feed_disabled() {
+    let (control, feed) = (
+        AgentToken::generate().unwrap(),
+        AgentToken::generate().unwrap(),
+    );
+    assert!(auth_with(&feed, &control, None).await.is_err());
+}
+#[tokio::test]
+async fn wrong_token_fails_both_roles() {
+    let (control, feed, other) = (
+        AgentToken::generate().unwrap(),
+        AgentToken::generate().unwrap(),
+        AgentToken::generate().unwrap(),
+    );
+    assert!(auth_with(&other, &control, Some(&feed)).await.is_err());
+}
+#[tokio::test]
+async fn role_is_control_when_both_match_is_impossible() {
+    // Independent tokens never both match one candidate, and the control
+    // token never yields Feed (a swapped comparison would).
+    for _ in 0..32 {
+        let (control, feed) = (
+            AgentToken::generate().unwrap(),
+            AgentToken::generate().unwrap(),
+        );
+        assert!(!(control.matches_hex(&feed.to_hex()) && feed.matches_hex(&feed.to_hex())));
+        assert!(!matches!(
+            auth_with(&control, &control, Some(&feed)).await,
+            Ok(AuthRole::Feed)
+        ));
+        assert!(!matches!(
+            auth_with(&feed, &control, Some(&feed)).await,
+            Ok(AuthRole::Control)
+        ));
+    }
+}
+#[tokio::test]
+async fn feed_ack_bytes_exact() {
+    let (mut client, mut server) = tokio::io::duplex(256);
+    write_feed_ack(&mut server, 1_700_000_000_123)
+        .await
+        .unwrap();
+    drop(server);
+    let mut text = String::new();
+    client.read_to_string(&mut text).await.unwrap();
+    assert_eq!(
+        text,
+        "{\"type\":\"authenticated\",\"role\":\"feed\",\"agentStartMs\":1700000000123}\n"
+    );
+}
+#[test]
+fn second_feed_permit_refused() {
+    let admission = Admission::new();
+    let first = admission.try_feed().unwrap();
+    assert!(admission.try_feed().is_err());
+    drop(first);
+    assert!(admission.try_feed().is_ok());
 }

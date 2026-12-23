@@ -5117,6 +5117,18 @@ pub enum AuthenticatedMessage {
     #[serde(rename = "authenticated")]
     Authenticated,
 }
+/// KAN-447: the read-only feed connection's acknowledgement.
+#[derive(serde::Serialize)]
+#[serde(tag = "type")]
+pub enum FeedAuthenticatedMessage {
+    #[serde(rename = "authenticated", rename_all = "camelCase")]
+    Authenticated { role: FeedRole, agent_start_ms: u64 },
+}
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedRole {
+    Feed,
+}
 
 /// KAN-129 Task 3: `get_tcp_samples` decoding limits (plan A3) and the
 /// `tcp_samples` reply's encoding and size bound (plan A1).
