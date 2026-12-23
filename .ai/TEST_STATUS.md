@@ -1,3 +1,14 @@
+# KAN-422 client data layer, stage 4 (Rollups group) — 2026-12-23
+
+Branch `KAN-422-stage4-rollups`, macOS, local:
+
+- New tests: HostsTab 3, TopologyTab 3. Existing page, endpoints, protocol-matrix and service-time tests unchanged. `app/page.tsx` 901 lines.
+- Web: `vitest run` 2,992 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass.
+- Playwright, production builds (`E2E_PRODUCTION=1`): default 12 passed (IO graph key update median 3.2 ms; TCP graphs 2.7 ms); relay-auth 5 passed; dashboards 4 passed, 1 failed on the first run ("create, arrange by keyboard alone, save, reload": the new tab wasn't selected within 5 s), then 5 passed on three reruns. No dashboards code is changed on this branch.
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing. `lib/` imports no component. No Rust or Follow Stream change.
+
+---
+
 # KAN-422 client data layer, stage 3 (Packets group) — 2026-12-22
 
 Branch `KAN-422-stage3-packets`, macOS, local:
