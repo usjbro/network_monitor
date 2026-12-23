@@ -253,3 +253,35 @@ fn stream_before_a_connections_first_tick_takes_that_ticks_time() {
         "{items:?}"
     );
 }
+
+#[test]
+fn early_stream_events_are_bounded_in_bytes() {
+    let mut a = Assembler::new();
+    a.push(Connection::Connected { agent_start_ms: 1 });
+    // Four findings claiming 3 MiB each: more than MAX_TICK_BYTES in all.
+    for i in 0..4 {
+        let line = format!(
+            r#"{{"type":"finding","finding":{{"id":"f{i}","timestamp":"1","severity":"note","code":"x","summary":"x"}}}}"#
+        );
+        a.push(Connection::Event(
+            parse_line(&line).unwrap(),
+            3 * 1024 * 1024,
+        ));
+    }
+    let items = a.push(begin(1, 0, 5_000));
+    let ids: Vec<String> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Stream {
+                event: FeedEvent::Finding { finding },
+                ..
+            } => Some(finding.id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        ["f2", "f3"],
+        "oldest dropped to stay under {MAX_TICK_BYTES} bytes"
+    );
+}

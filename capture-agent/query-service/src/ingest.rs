@@ -97,8 +97,11 @@ impl Ingest {
             };
             match tx.try_send(gap) {
                 Ok(()) => self.behind_since = None,
-                Err(TrySendError::Full(_)) => return false,
-                Err(TrySendError::Disconnected(_)) => return false,
+                // The item is refused too: a Connected or capture_config is
+                // kept, anything else falls inside the open gap.
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                    return self.refuse(item)
+                }
             }
         }
         match tx.try_send(item) {

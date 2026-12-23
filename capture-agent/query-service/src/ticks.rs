@@ -59,7 +59,8 @@ pub struct Assembler {
     last_agent_time_ms: u64,
     /// Stream events before this connection's first tick, which have no
     /// time yet; they take the first `tick_begin`'s.
-    early: Option<Vec<FeedEvent>>,
+    early: Option<Vec<(FeedEvent, usize)>>,
+    early_bytes: usize,
     max_changed_epoch: Option<u64>,
     open: Option<Open>,
 }
@@ -76,6 +77,7 @@ impl Assembler {
                 self.max_changed_epoch = None;
                 self.open = None;
                 self.early = Some(Vec::new());
+                self.early_bytes = 0;
                 vec![Item::Connected { agent_start_ms }]
             }
             Connection::Disconnected { reason } => {
@@ -108,12 +110,13 @@ impl Assembler {
                     .take()
                     .map(|open| self.gap(GapReason::IncompleteTick, open.agent_time_ms));
                 self.last_agent_time_ms = agent_time_ms;
+                self.early_bytes = 0;
                 let early: Vec<Item> = self
                     .early
                     .take()
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|event| Item::Stream {
+                    .map(|(event, _)| Item::Stream {
                         agent_start_ms: self.agent_start_ms,
                         at_ms: agent_time_ms,
                         event,
@@ -167,12 +170,17 @@ impl Assembler {
                     );
                 }
                 if let Some(early) = &mut self.early {
-                    // Bounded: past this the oldest is dropped, as the
-                    // agent's own stream queue does.
-                    if early.len() >= MAX_EARLY_STREAM {
-                        early.remove(0);
+                    // Bounded by count and by bytes (MAX_TICK_BYTES): past
+                    // either the oldest is dropped, as the agent's own stream
+                    // queue does.
+                    early.push((event, bytes));
+                    self.early_bytes += bytes;
+                    while early.len() > MAX_EARLY_STREAM
+                        || (self.early_bytes > MAX_TICK_BYTES && early.len() > 1)
+                    {
+                        let (_, dropped) = early.remove(0);
+                        self.early_bytes -= dropped;
                     }
-                    early.push(event);
                     return Vec::new();
                 }
                 vec![Item::Stream {
