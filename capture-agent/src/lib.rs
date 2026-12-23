@@ -5,6 +5,7 @@ pub mod core_limits;
 pub mod display_filter;
 pub mod display_text;
 pub mod dns_names;
+pub mod feed;
 pub mod fields;
 pub mod flow;
 pub mod follow;
