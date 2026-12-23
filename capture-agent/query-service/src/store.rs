@@ -441,6 +441,11 @@ impl Store {
             }
         }
         let mut conn = Connection::open(path)?;
+        if found.is_none() {
+            // Deleted rows give pages back to the file, so the cap prune can
+            // shrink it (only settable before the first table).
+            conn.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;")?;
+        }
         conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
         conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
         match found {
@@ -670,6 +675,132 @@ impl Store {
             }
         }
         tx.commit()
+    }
+}
+
+/// Tables with a `minute_ms` column, pruned a whole minute at a time.
+const MINUTE_TABLES: [&str; 6] = [
+    "rollup",
+    "rollup_bounds",
+    "hierarchy",
+    "service_time",
+    "finding",
+    "minute_health",
+];
+
+/// Summary history is kept this long (baseline): 72 hours.
+pub const RETAIN_MS: u64 = 72 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PruneReport {
+    pub aged_rows: u64,
+    /// When the cap deleted history: everything before this minute is gone.
+    pub capped_before_ms: Option<u64>,
+}
+
+impl Store {
+    /// Deletes minutes older than 72 h, then, while the history is over
+    /// `cap_bytes`, the oldest minute (never the newest), noting the cap
+    /// deletion once; then truncates the WAL and returns freed pages.
+    /// Each minute is its own short transaction.
+    pub fn prune(&mut self, now_ms: u64, cap_bytes: u64) -> rusqlite::Result<PruneReport> {
+        let mut report = PruneReport::default();
+        let cutoff = now_ms.saturating_sub(RETAIN_MS);
+        while let Some(minute) = self.oldest_minute()? {
+            if minute >= cutoff {
+                break;
+            }
+            report.aged_rows += self.delete_minute(minute)?;
+        }
+        self.conn.execute(
+            "DELETE FROM gap WHERE coalesce(to_ms, from_ms) < ?1",
+            params![n(cutoff)],
+        )?;
+        self.conn
+            .execute("DELETE FROM note WHERE at_ms < ?1", params![n(cutoff)])?;
+        // An epoch older than the cutoff stays while it is the one in force.
+        self.conn.execute(
+            "DELETE FROM config_epoch AS e WHERE from_ms < ?1 AND EXISTS (
+                SELECT 1 FROM config_epoch AS later WHERE later.agent_start_ms = e.agent_start_ms
+                AND later.from_ms > e.from_ms AND later.from_ms <= ?1)",
+            params![n(cutoff)],
+        )?;
+
+        // The cap counts the database plus its WAL: fold the WAL in first,
+        // then measure the pages in use. (Inside the loop the WAL holds only
+        // the loop's own deletes, so it isn't counted again.)
+        self.checkpoint()?;
+        let newest = self.newest_minute()?;
+        while self.used_bytes()? > cap_bytes {
+            let Some(oldest) = self.oldest_minute()? else {
+                break;
+            };
+            if Some(oldest) == newest {
+                break;
+            }
+            self.delete_minute(oldest)?;
+            report.capped_before_ms = Some(oldest + 60_000);
+        }
+        if let Some(before) = report.capped_before_ms {
+            self.conn.execute(
+                "INSERT INTO note VALUES (?1, ?2)",
+                params![n(now_ms), format!("history before {before} removed: cap")],
+            )?;
+        }
+        // Each step of incremental_vacuum frees one page; run it to the end.
+        {
+            let mut vacuum = self.conn.prepare("PRAGMA incremental_vacuum")?;
+            let mut rows = vacuum.query([])?;
+            while rows.next()?.is_some() {}
+        }
+        self.checkpoint()?;
+        Ok(report)
+    }
+
+    fn checkpoint(&self) -> rusqlite::Result<()> {
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+    }
+
+    fn used_bytes(&self) -> rusqlite::Result<u64> {
+        let pragma = |name: &str| -> rusqlite::Result<u64> {
+            self.conn
+                .query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0))
+                .map(|v| v.max(0) as u64)
+        };
+        let pages = pragma("page_count")?.saturating_sub(pragma("freelist_count")?);
+        Ok(pages * pragma("page_size")?)
+    }
+
+    fn minute_bound(&self, order: &str) -> rusqlite::Result<Option<u64>> {
+        let union: Vec<String> = MINUTE_TABLES
+            .iter()
+            .map(|t| format!("SELECT {order}(minute_ms) AS m FROM {t}"))
+            .collect();
+        let sql = format!("SELECT {order}(m) FROM ({})", union.join(" UNION ALL "));
+        let value: Option<i64> = self.conn.query_row(&sql, [], |r| r.get(0))?;
+        Ok(value.map(|v| v.max(0) as u64))
+    }
+
+    fn oldest_minute(&self) -> rusqlite::Result<Option<u64>> {
+        self.minute_bound("min")
+    }
+
+    fn newest_minute(&self) -> rusqlite::Result<Option<u64>> {
+        self.minute_bound("max")
+    }
+
+    fn delete_minute(&mut self, minute: u64) -> rusqlite::Result<u64> {
+        let tx = self.conn.transaction()?;
+        let mut deleted = 0;
+        for table in MINUTE_TABLES {
+            deleted += tx.execute(
+                &format!("DELETE FROM {table} WHERE minute_ms = ?1"),
+                params![n(minute)],
+            )? as u64;
+        }
+        tx.commit()?;
+        Ok(deleted)
     }
 }
 
