@@ -11,6 +11,8 @@ import { DataLayer } from '@/lib/datalayer/store';
 import { DataLayerContext } from '@/lib/datalayer/hooks';
 import { DashboardTab } from '@/components/DashboardTab';
 import { LayerTab } from '@/components/LayerTab';
+import { IoTab, sendIoSeries } from '@/components/IoTab';
+import { FindingsTab } from '@/components/FindingsTab';
 
 let layer: DataLayer;
 const Wrap = ({ children }: { children: ReactNode }) => <DataLayerContext.Provider value={layer}>{children}</DataLayerContext.Provider>;
@@ -52,5 +54,37 @@ describe('LayerTab', () => {
   it('shows the layer the page selected', () => {
     render(<Wrap><LayerTab theme={theme} selectedLayerNum={4} onBack={() => {}} onSelectLayer={() => {}} /></Wrap>);
     expect(screen.getByText('Transport Layer (Layer 4)')).toBeInTheDocument();
+  });
+});
+
+describe('IoTab', () => {
+  it('shows the empty state before the first series status', () => {
+    render(<Wrap><IoTab theme={theme} onDrill={() => {}} /></Wrap>);
+    expect(screen.getByTestId('io-empty')).toHaveTextContent('No IO graph series configured');
+  });
+
+  it('sendIoSeries posts to /api/control and resolves false when the request fails', async () => {
+    const message = { type: 'set_io_series' as const, baseEpoch: 'e1', baseRevision: 0, requestId: 'r1', series: [] };
+    const ok = vi.fn(async () => new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', ok);
+    await expect(sendIoSeries(message)).resolves.toBe(true);
+    expect(ok).toHaveBeenCalledWith('/api/control', expect.objectContaining({ method: 'POST', body: JSON.stringify(message) }));
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
+    await expect(sendIoSeries(message)).resolves.toBe(false);
+  });
+});
+
+describe('FindingsTab', () => {
+  it('shows the findings in the layer and passes a frame link to the page', () => {
+    const onNavigate = vi.fn();
+    render(<Wrap><FindingsTab theme={theme} onNavigate={onNavigate} /></Wrap>);
+    expect(screen.getByText(/no findings/i)).toBeInTheDocument();
+    act(() => {
+      layer.slice('findings').set([
+        { id: 'finding-1', timestamp: '1000', severity: 'warning', code: 'retransmission', summary: 'retransmitted segment', frameId: 'pkt-1' },
+      ]);
+    });
+    fireEvent.click(screen.getByRole('button', { name: /retransmitted segment/ }));
+    expect(onNavigate).toHaveBeenCalledWith({ kind: 'frame', id: 'pkt-1' });
   });
 });
