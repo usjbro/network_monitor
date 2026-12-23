@@ -324,3 +324,126 @@ async fn ack_write_is_bounded() {
     assert!(write_ack(&mut server).await.is_err());
     assert!(start.elapsed() < std::time::Duration::from_secs(6));
 }
+
+// KAN-447: the feed credential's group policy. The fixture directory is
+// setgid 2750 with the test process's own effective group, so no root is
+// needed.
+use capture_agent::control_auth::{feed_credential_path_in, group_gid, CredentialPolicy};
+use std::os::unix::fs::MetadataExt;
+fn egid() -> u32 {
+    // SAFETY: getegid has no preconditions.
+    unsafe { libc::getegid() }
+}
+fn feed_fixture(mode: u32) -> Fixture {
+    let f = Fixture::new();
+    std::os::unix::fs::chown(&f.0, None, Some(egid())).unwrap();
+    fs::set_permissions(&f.0, fs::Permissions::from_mode(mode)).unwrap();
+    f
+}
+fn publish_feed(f: &Fixture, gid: u32) -> std::io::Result<PublishedCredential> {
+    PublishedCredential::publish_with(
+        &f.path(),
+        AgentToken::generate().unwrap(),
+        &CredentialPolicy::feed(gid),
+    )
+}
+#[test]
+fn feed_policy_publishes_0640_with_group() {
+    let f = feed_fixture(0o2750);
+    let _guard = publish_feed(&f, egid()).unwrap();
+    let meta = fs::metadata(f.0.join("token")).unwrap();
+    assert_eq!(meta.mode() & 0o7777, 0o640);
+    assert_eq!(meta.gid(), egid());
+    assert_eq!(meta.nlink(), 1);
+    let text = fs::read_to_string(f.0.join("token")).unwrap();
+    assert_eq!(text.len(), 65);
+    assert!(text.ends_with('\n'));
+    assert!(text[..64]
+        .bytes()
+        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+}
+#[test]
+fn feed_policy_refuses_wrong_dir_mode() {
+    for mode in [0o750, 0o770, 0o2700] {
+        let f = feed_fixture(mode);
+        let err = publish_feed(&f, egid()).err().expect("refused");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{mode:o}");
+        assert!(!f.0.join("token").exists(), "{mode:o}");
+    }
+}
+#[test]
+fn feed_policy_refuses_wrong_group() {
+    let f = feed_fixture(0o2750);
+    assert!(publish_feed(&f, egid() + 1).is_err());
+    assert!(!f.0.join("token").exists());
+}
+#[test]
+fn feed_policy_refuses_symlinked_dir() {
+    let f = feed_fixture(0o2750);
+    let alias = f.0.join("alias");
+    symlink(&f.0, &alias).unwrap();
+    assert!(CredentialPath::new(alias.join("token")).is_err());
+}
+#[test]
+fn feed_policy_refuses_second_hard_link() {
+    let f = feed_fixture(0o2750);
+    let p = f.0.join("token");
+    fs::write(&p, b"old").unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o640)).unwrap();
+    fs::hard_link(&p, f.0.join("other")).unwrap();
+    assert!(publish_feed(&f, egid()).is_err());
+    assert_eq!(fs::read(&p).unwrap(), b"old");
+}
+#[test]
+fn stale_safe_feed_token_is_replaced() {
+    let f = feed_fixture(0o2750);
+    let p = f.0.join("token");
+    fs::write(&p, b"stale\n").unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o640)).unwrap();
+    let _guard = publish_feed(&f, egid()).unwrap();
+    assert_ne!(fs::read(&p).unwrap(), b"stale\n");
+}
+#[test]
+fn unsafe_existing_entry_is_refused() {
+    let f = feed_fixture(0o2750);
+    let p = f.0.join("token");
+    fs::write(&p, b"keep").unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(publish_feed(&f, egid()).is_err());
+    assert_eq!(fs::read(&p).unwrap(), b"keep");
+    assert_eq!(fs::metadata(&p).unwrap().mode() & 0o7777, 0o644);
+}
+#[test]
+fn owner_only_policy_refuses_a_feed_directory() {
+    // The control token's policy is unchanged: a 2750 directory is not 0700.
+    let f = feed_fixture(0o2750);
+    assert!(PublishedCredential::publish(&f.path(), AgentToken::generate().unwrap()).is_err());
+}
+#[test]
+fn group_gid_resolves_own_primary_group() {
+    // SAFETY: getgrgid returns a pointer into static storage, read at once.
+    let name = unsafe {
+        let entry = libc::getgrgid(egid());
+        assert!(!entry.is_null());
+        std::ffi::CStr::from_ptr((*entry).gr_name)
+            .to_string_lossy()
+            .into_owned()
+    };
+    assert_eq!(group_gid(&name).unwrap(), egid());
+    assert_eq!(
+        group_gid("no-such-group-kan447").unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+#[test]
+fn feed_path_uses_netmon_query_root() {
+    let f = Fixture::new();
+    fs::create_dir(f.0.join("feed")).unwrap();
+    let path = feed_credential_path_in(&f.0).unwrap();
+    assert!(path.file_path().ends_with("feed/agent-feed-token"));
+    assert!(feed_credential_path_in(std::path::Path::new("relative/root")).is_err());
+    // No feed/ directory: refused, never created.
+    let empty = Fixture::new();
+    assert!(feed_credential_path_in(&empty.0).is_err());
+    assert!(!empty.0.join("feed").exists());
+}

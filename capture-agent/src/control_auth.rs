@@ -77,6 +77,11 @@ impl CredentialPath {
             name: CString::new(name.as_bytes()).map_err(|_| invalid())?,
         })
     }
+    /// The full path, for diagnostics only.
+    pub fn file_path(&self) -> PathBuf {
+        self.parent
+            .join(std::ffi::OsStr::from_bytes(self.name.as_bytes()))
+    }
     pub fn from_env() -> io::Result<Self> {
         if let Some(path) = std::env::var_os("AGENT_TOKEN_FILE") {
             return Self::new(PathBuf::from(path));
@@ -110,13 +115,100 @@ fn stat_at(dir: &File, name: &CString) -> io::Result<libc::stat> {
     }
     Ok(unsafe { stat.assume_init() })
 }
-fn safe_stat(stat: &libc::stat, dir: bool) -> bool {
+/// KAN-447: who may read a published credential. The owner is always the
+/// agent's effective UID; `gid`, when set, is the group the directory and the
+/// file must both carry.
+pub struct CredentialPolicy {
+    pub dir_mode: u32,
+    pub file_mode: u32,
+    pub gid: Option<libc::gid_t>,
+}
+impl CredentialPolicy {
+    /// The control token: a 0700 directory and a 0600 file.
+    pub const OWNER_ONLY: Self = Self {
+        dir_mode: 0o700,
+        file_mode: 0o600,
+        gid: None,
+    };
+    /// The feed token: a setgid 2750 directory and a 0640 file, both in the
+    /// query account's group. Setgid makes the new file take the directory's
+    /// group on Linux; the agent's user isn't in that group, so it couldn't
+    /// chgrp the file itself.
+    pub fn feed(gid: libc::gid_t) -> Self {
+        Self {
+            dir_mode: 0o2750,
+            file_mode: 0o640,
+            gid: Some(gid),
+        }
+    }
+}
+fn safe_stat(stat: &libc::stat, dir: bool, policy: &CredentialPolicy) -> bool {
     let mode = if dir { libc::S_IFDIR } else { libc::S_IFREG };
+    // SAFETY: geteuid has no preconditions.
     stat.st_uid == unsafe { libc::geteuid() }
+        && policy.gid.is_none_or(|gid| stat.st_gid == gid)
         && stat.st_mode & libc::S_IFMT == mode
-        && stat.st_mode & 0o7777 == if dir { 0o700 } else { 0o600 }
+        && u32::from(stat.st_mode) & 0o7777
+            == if dir {
+                policy.dir_mode
+            } else {
+                policy.file_mode
+            }
         && (dir || stat.st_nlink == 1)
 }
+/// KAN-447: the GID of the group named `name`. `NotFound` if there is none.
+pub fn group_gid(name: &str) -> io::Result<libc::gid_t> {
+    let cname = CString::new(name).map_err(|_| invalid())?;
+    let mut size = 1024usize;
+    loop {
+        let mut buf = vec![0 as libc::c_char; size];
+        let mut group = std::mem::MaybeUninit::<libc::group>::uninit();
+        let mut result: *mut libc::group = std::ptr::null_mut();
+        // SAFETY: every pointer refers to live, writable storage of the stated
+        // size; `result` is only read after the call returns.
+        let rc = unsafe {
+            libc::getgrnam_r(
+                cname.as_ptr(),
+                group.as_mut_ptr(),
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == libc::ERANGE && size < 64 * 1024 {
+            size *= 2;
+            continue;
+        }
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc));
+        }
+        if result.is_null() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such group"));
+        }
+        // SAFETY: getgrnam_r succeeded and set `result` to `group`.
+        return Ok(unsafe { group.assume_init() }.gr_gid);
+    }
+}
+/// KAN-447: `<root>/feed/agent-feed-token`. The root must be absolute and
+/// `feed/` must already exist (the installer makes it); nothing is created.
+pub fn feed_credential_path_in(root: &std::path::Path) -> io::Result<CredentialPath> {
+    if !root.is_absolute() {
+        return Err(invalid());
+    }
+    CredentialPath::new(root.join("feed").join("agent-feed-token"))
+}
+/// KAN-447: the feed token's path from `NETMON_QUERY_ROOT`, or the platform
+/// default when it isn't set.
+pub fn feed_credential_path() -> io::Result<CredentialPath> {
+    let root = std::env::var_os("NETMON_QUERY_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_QUERY_ROOT));
+    feed_credential_path_in(&root)
+}
+#[cfg(target_os = "macos")]
+pub const DEFAULT_QUERY_ROOT: &str = "/Library/Application Support/NetworkMonitor";
+#[cfg(not(target_os = "macos"))]
+pub const DEFAULT_QUERY_ROOT: &str = "/var/lib/network-monitor";
 pub struct PublishedCredential {
     dir: File,
     name: CString,
@@ -128,6 +220,13 @@ impl PublishedCredential {
         &self.token
     }
     pub fn publish(path: &CredentialPath, token: AgentToken) -> io::Result<Self> {
+        Self::publish_with(path, token, &CredentialPolicy::OWNER_ONLY)
+    }
+    pub fn publish_with(
+        path: &CredentialPath,
+        token: AgentToken,
+        policy: &CredentialPolicy,
+    ) -> io::Result<Self> {
         let dir = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -136,11 +235,11 @@ impl PublishedCredential {
         if unsafe { libc::fstat(dir.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        if !safe_stat(&unsafe { stat.assume_init() }, true) {
+        if !safe_stat(&unsafe { stat.assume_init() }, true, policy) {
             return Err(invalid());
         }
         match stat_at(&dir, &path.name) {
-            Ok(s) if !safe_stat(&s, false) => return Err(invalid()),
+            Ok(s) if !safe_stat(&s, false, policy) => return Err(invalid()),
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
@@ -155,7 +254,7 @@ impl PublishedCredential {
                 dir.as_raw_fd(),
                 temp.as_ptr(),
                 libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o600,
+                policy.file_mode as libc::c_uint,
             )
         };
         if fd < 0 {
@@ -163,8 +262,19 @@ impl PublishedCredential {
         }
         let result = (|| {
             let mut file = unsafe { File::from_raw_fd(fd) };
-            if unsafe { libc::fchmod(file.as_raw_fd(), 0o600) } != 0 {
+            if unsafe { libc::fchmod(file.as_raw_fd(), policy.file_mode as libc::mode_t) } != 0 {
                 return Err(io::Error::last_os_error());
+            }
+            // KAN-447: the file must carry the policy's group (inherited from
+            // the setgid directory) before it is published.
+            let mut created = std::mem::MaybeUninit::uninit();
+            // SAFETY: `file` is an owned, open FD; `created` has writable storage.
+            if unsafe { libc::fstat(file.as_raw_fd(), created.as_mut_ptr()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: fstat succeeded.
+            if !safe_stat(&unsafe { created.assume_init() }, false, policy) {
+                return Err(invalid());
             }
             let text = token.to_hex();
             file.write_all(text.as_bytes())?;
@@ -173,7 +283,7 @@ impl PublishedCredential {
             let s = stat_at(&dir, &temp)?;
             // Recheck destination immediately before publishing; never replace an unsafe entry.
             match stat_at(&dir, &path.name) {
-                Ok(s) if !safe_stat(&s, false) => return Err(invalid()),
+                Ok(s) if !safe_stat(&s, false, policy) => return Err(invalid()),
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
