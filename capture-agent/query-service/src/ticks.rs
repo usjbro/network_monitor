@@ -9,6 +9,8 @@ use crate::wire::FeedEvent;
 
 /// A tick's lines over this many bytes in total are dropped as a gap.
 pub const MAX_TICK_BYTES: usize = 8 * 1024 * 1024;
+/// Stream events held before a connection's first tick.
+pub const MAX_EARLY_STREAM: usize = 1_024;
 
 /// One complete tick: its framing and its state events.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +57,9 @@ struct Open {
 pub struct Assembler {
     agent_start_ms: u64,
     last_agent_time_ms: u64,
+    /// Stream events before this connection's first tick, which have no
+    /// time yet; they take the first `tick_begin`'s.
+    early: Option<Vec<FeedEvent>>,
     max_changed_epoch: Option<u64>,
     open: Option<Open>,
 }
@@ -70,6 +75,7 @@ impl Assembler {
                 self.agent_start_ms = agent_start_ms;
                 self.max_changed_epoch = None;
                 self.open = None;
+                self.early = Some(Vec::new());
                 vec![Item::Connected { agent_start_ms }]
             }
             Connection::Disconnected { reason } => {
@@ -102,6 +108,17 @@ impl Assembler {
                     .take()
                     .map(|open| self.gap(GapReason::IncompleteTick, open.agent_time_ms));
                 self.last_agent_time_ms = agent_time_ms;
+                let early: Vec<Item> = self
+                    .early
+                    .take()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|event| Item::Stream {
+                        agent_start_ms: self.agent_start_ms,
+                        at_ms: agent_time_ms,
+                        event,
+                    })
+                    .collect();
                 self.open = Some(Open {
                     tick,
                     interface_epoch,
@@ -110,7 +127,7 @@ impl Assembler {
                     bytes,
                     too_large: bytes > MAX_TICK_BYTES,
                 });
-                dropped.into_iter().collect()
+                dropped.into_iter().chain(early).collect()
             }
             FeedEvent::TickEnd { tick } => match self.open.take() {
                 Some(open) if open.tick == tick => {
@@ -148,6 +165,15 @@ impl Assembler {
                         self.max_changed_epoch
                             .map_or(*interface_epoch, |e| e.max(*interface_epoch)),
                     );
+                }
+                if let Some(early) = &mut self.early {
+                    // Bounded: past this the oldest is dropped, as the
+                    // agent's own stream queue does.
+                    if early.len() >= MAX_EARLY_STREAM {
+                        early.remove(0);
+                    }
+                    early.push(event);
+                    return Vec::new();
                 }
                 vec![Item::Stream {
                     agent_start_ms: self.agent_start_ms,

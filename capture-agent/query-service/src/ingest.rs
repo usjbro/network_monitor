@@ -9,6 +9,7 @@ use crate::aggregate::Aggregator;
 use crate::feed::GapReason;
 use crate::store::{Batch, GapRow, PruneReport, SeriesLookup, Store};
 use crate::ticks::Item;
+use crate::wire::FeedEvent;
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -48,6 +49,9 @@ pub struct Ingest {
     /// A Connected the queue refused. It is never dropped: it goes before
     /// anything else, since it resets per-connection state.
     connected: Option<Item>,
+    /// A capture_config the queue refused: delivered later like Connected,
+    /// so a dropped item never leaves the configuration unknown.
+    config: Option<Item>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -76,6 +80,15 @@ impl Ingest {
                 }
             }
         }
+        if let Some(config) = self.config.take() {
+            match tx.try_send(config) {
+                Ok(()) => {}
+                Err(TrySendError::Full(c) | TrySendError::Disconnected(c)) => {
+                    self.config = Some(c);
+                    return self.refuse(item);
+                }
+            }
+        }
         if let Some(from_ms) = self.behind_since {
             let gap = Item::Gap {
                 reason: GapReason::IngestBehind,
@@ -98,7 +111,17 @@ impl Ingest {
     /// is dropped and opens, or extends, one `ingest_behind` gap.
     fn refuse(&mut self, item: Item) -> bool {
         if matches!(item, Item::Connected { .. }) {
+            // The agent re-sends capture_config on every connect.
+            self.config = None;
             self.connected = Some(item);
+        } else if matches!(
+            item,
+            Item::Stream {
+                event: FeedEvent::CaptureConfig { .. },
+                ..
+            }
+        ) {
+            self.config = Some(item);
         } else if self.behind_since.is_none() {
             self.behind_since = item_time(&item);
         }
@@ -216,6 +239,7 @@ pub fn spawn<S: Sink + Send + 'static>(sink: S, cap_bytes: u64, now_ms: fn() -> 
         tx: Some(tx),
         behind_since: None,
         connected: None,
+        config: None,
         thread: Some(thread),
     }
 }

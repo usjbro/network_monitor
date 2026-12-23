@@ -422,7 +422,9 @@ fn tick_from_new_agent_start_resets_without_connected() {
 }
 
 #[test]
-fn ingest_behind_gap_makes_config_unknown() {
+fn config_stays_known_after_ingest_behind() {
+    // Ingest re-delivers a refused capture_config, so a dropped tick says
+    // nothing about the configuration.
     let mut run = Run::new(1);
     run.stream(T0, &capture_config("tcp"));
     run.tick_at(T0 + 5_000, 0, &[]);
@@ -433,8 +435,39 @@ fn ingest_behind_gap_makes_config_unknown() {
     });
     run.tick_at(T0 + MIN + 5_000, 0, &[]);
     run.tick_at(T0 + 2 * MIN + 5_000, 0, &[]);
+    run.tick_at(T0 + 3 * MIN + 5_000, 0, &[]);
     let mut health = run.out.health.clone();
     health.sort_by_key(|h| h.minute_ms);
     let epochs: Vec<Option<u64>> = health.iter().map(|h| h.config_epoch).collect();
-    assert_eq!(epochs, [Some(T0), None]);
+    assert_eq!(epochs, [Some(T0), Some(T0), Some(T0)]);
+}
+
+#[test]
+fn same_run_reconnect_within_a_minute_keeps_the_whole_minute() {
+    let mut run = Run::new(1);
+    run.tick_at(T0 + 5_000, 0, &[host(T0 + 1, 100)]);
+    run.tick_at(T0 + MIN + 5_000, 0, &[host(T0 + 1, 250)]);
+    run.reconnect(1);
+    run.tick_at(T0 + MIN + 9_000, 0, &[host(T0 + 1, 300)]);
+    run.tick_at(T0 + MIN + 10_000, 0, &[host(T0 + 1, 400)]);
+    run.tick_at(T0 + 2 * MIN + 5_000, 0, &[]);
+    let rows = run.rows("203.0.113.5");
+    let minute1: Vec<u64> = rows
+        .iter()
+        .filter(|r| r.minute_ms == T0 + MIN)
+        .map(|r| r.delta.rx_bytes)
+        .collect();
+    assert_eq!(
+        minute1,
+        [300],
+        "one row for the minute, with all its traffic"
+    );
+    let health: Vec<u64> = run
+        .out
+        .health
+        .iter()
+        .filter(|h| h.minute_ms == T0 + MIN)
+        .map(|h| h.ticks_seen)
+        .collect();
+    assert_eq!(health, [3]);
 }

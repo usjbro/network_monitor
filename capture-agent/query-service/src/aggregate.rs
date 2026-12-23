@@ -5,7 +5,6 @@
 //! later minute arrives, or 90 s after its last tick, and its rows go out in
 //! the next batch. Findings, configuration epochs and gaps go out at once.
 
-use crate::feed::GapReason;
 use crate::store::{
     Batch, BoundsRow, ConfigEpochRow, FindingRow, GapRow, HealthRow, HierarchyRow, RollupRow,
     SeriesKey, SeriesLookup, ServiceTimeRow, Totals,
@@ -129,21 +128,6 @@ impl Aggregator {
                 from_ms,
                 to_ms,
             } => {
-                if matches!(reason, GapReason::IngestBehind) {
-                    // A dropped item may have been a capture_config.
-                    // An earlier minute keeps the configuration it had.
-                    if self
-                        .open
-                        .as_ref()
-                        .is_some_and(|o| o.minute_ms < minute_of(from_ms))
-                    {
-                        self.close(lookup, &mut batch);
-                    }
-                    self.config = ConfigState::Unknown;
-                    if let Some(open) = &mut self.open {
-                        open.config_unknown_during = true;
-                    }
-                }
                 let row = GapRow {
                     from_ms,
                     to_ms,
@@ -184,8 +168,11 @@ impl Aggregator {
     /// A new connection, or a new agent start seen on an item: closes the
     /// open minute and forgets the per-connection state.
     fn reset(&mut self, agent_start_ms: u64, lookup: &mut dyn SeriesLookup, batch: &mut Batch) {
-        self.close(lookup, batch);
+        // The same agent run keeps its minute open: closing it here and
+        // reopening it at the next tick would write the minute twice, and
+        // the second row would replace the first (losing its traffic).
         if agent_start_ms != self.agent_start_ms {
+            self.close(lookup, batch);
             self.cache.clear();
         }
         self.agent_start_ms = agent_start_ms;

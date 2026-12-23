@@ -224,3 +224,32 @@ fn disconnect_gap_starts_at_last_agent_time() {
     });
     assert_eq!(gap, Some((61_000, None)));
 }
+
+#[test]
+fn stream_before_a_connections_first_tick_takes_that_ticks_time() {
+    let mut a = Assembler::new();
+    a.push(Connection::Connected { agent_start_ms: 1 });
+    a.push(begin(1, 0, 5_000));
+    a.push(end(1));
+    // A new connection: the agent sends capture_config before any tick.
+    a.push(Connection::Connected { agent_start_ms: 2 });
+    let early = a.push(ev(
+        r#"{"type":"capture_config","config":{"filter":"tcp","snaplen":65535}}"#,
+    ));
+    assert!(
+        early.is_empty(),
+        "held until the first tick's time is known"
+    );
+    let items = a.push(begin(7, 0, 900_000));
+    assert!(
+        matches!(
+            items.as_slice(),
+            [Item::Stream {
+                agent_start_ms: 2,
+                at_ms: 900_000,
+                ..
+            }]
+        ),
+        "{items:?}"
+    );
+}

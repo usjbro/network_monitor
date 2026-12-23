@@ -429,6 +429,18 @@ fn on(v: Option<u64>) -> Option<i64> {
     v.map(n)
 }
 
+fn version_through_wal(path: &Path) -> rusqlite::Result<Option<u32>> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schemaVersion'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    Ok(value.and_then(|v| v.parse().ok()))
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Store, OpenError> {
         let found = existing_version(path)?;
@@ -438,6 +450,20 @@ impl Store {
                     found,
                     known: SCHEMA_VERSION,
                 });
+            }
+        }
+        // The immutable check reads only the main file; a newer build killed
+        // before a checkpoint leaves its version bump in the WAL. A read-only
+        // connection sees the WAL and, unlike a writer, never checkpoints it
+        // into the main file when it closes.
+        if found.is_some() {
+            if let Some(found) = version_through_wal(path)? {
+                if found > SCHEMA_VERSION {
+                    return Err(OpenError::NewerSchema {
+                        found,
+                        known: SCHEMA_VERSION,
+                    });
+                }
             }
         }
         let mut conn = Connection::open(path)?;

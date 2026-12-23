@@ -487,3 +487,31 @@ fn write_failed_keeps_config_epochs_and_covers_dropped_findings() {
         "gap starts after a dropped finding's minute"
     );
 }
+
+#[test]
+fn refused_capture_config_is_delivered_later() {
+    let dir = TempDir::new("ingest");
+    let (sink, gate, path) = gated(&dir, 0);
+    let mut ingest = spawn(sink, u64::MAX, now_ms);
+    let t0 = now_ms() / MIN * MIN;
+    assert!(ingest.offer(Item::Connected { agent_start_ms: 1 }));
+    std::thread::sleep(Duration::from_millis(200)); // the thread is in prune
+    assert!(ingest.offer(tick(1, t0 + 1_000)));
+    assert!(ingest.offer(tick(2, t0 + 2_000)));
+    let config = || {
+        stream(
+            t0 + 2_500,
+            r#"{"type":"capture_config","config":{"filter":"udp","snaplen":65535}}"#,
+        )
+    };
+    assert!(!ingest.offer(config()), "the queue should be full");
+    open_gate(&gate);
+    offer_until_taken(&mut ingest, || tick(3, t0 + MIN + 1_000));
+    offer_until_taken(&mut ingest, || tick(4, t0 + 2 * MIN + 1_000));
+    ingest.finish();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let filter: String = conn
+        .query_row("SELECT filter FROM config_epoch", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(filter, "udp");
+}

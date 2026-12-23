@@ -202,3 +202,37 @@ fn duplicate_finding_id_in_same_run_is_ignored() {
         .unwrap();
     assert_eq!(count, 1);
 }
+
+#[test]
+fn newer_schema_only_in_the_wal_is_refused() {
+    let dir = TempDir::new("store");
+    let path = dir.path().join("summaries.db");
+    // A v1 file as this build makes it.
+    drop(Store::open(&path).unwrap());
+    let copy = TempDir::new("store");
+    let copied = copy.path().join("summaries.db");
+    {
+        // A newer build bumps the version and is killed before a
+        // checkpoint: the bump exists only in the WAL. Copy the files while
+        // the connection is still open, as a crash would leave them.
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "PRAGMA wal_autocheckpoint=0;
+             UPDATE meta SET value = '2' WHERE key = 'schemaVersion';",
+        )
+        .unwrap();
+        std::fs::copy(&path, &copied).unwrap();
+        std::fs::copy(
+            dir.path().join("summaries.db-wal"),
+            copy.path().join("summaries.db-wal"),
+        )
+        .unwrap();
+    }
+    let main_bytes = std::fs::read(&copied).unwrap();
+    let err = Store::open(&copied).err().expect("refused");
+    assert!(
+        matches!(err, OpenError::NewerSchema { found: 2, known: 1 }),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&copied).unwrap(), main_bytes);
+}
