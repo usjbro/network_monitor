@@ -166,3 +166,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-23: KAN-422 stage 3 (Packets group) merged (#437, `88a01eb`); minors in KAN-422 comment 10329. Next: stage 4 (Rollups group).
 - 2026-12-23: KAN-422 stage 4 (Rollups group) merged (#438, `6a057a2`); minors in KAN-422 comment 10330. Next: stage 5 (Overview group).
 - 2026-12-23: KAN-422 stage 5 (Overview group) merged (#439, `392a830`); minors in KAN-422 comment 10331. Next: stage 6 (controls and finish).
+- 2026-12-23: KAN-422 merged in 6 PRs (#435–#440, last `92adff5`) and Done. KAN-424 waits on KAN-421 (Jira Blocks; runbook row 3 said KAN-418). Next: KAN-327 capture catalog; spec to James first.

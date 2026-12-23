@@ -1,3 +1,19 @@
+# KAN-422 done — 2026-12-23
+
+**Shipped:** client data layer (D5), 6 PRs: #435 (core and feed), #436 (Connections), #437 (Packets), #438 (Rollups), #439 (Overview), #440 (`92adff5`, controls and finish). Spec `docs/superpowers/specs/2026-12-22-client-data-layer-design.md`.
+- Stage 6: `useControl` (one set per data layer), `parseCommand` + `useCommands`, `useDisplayFilter`, `useSignInSync`, `useStaleTimer`, `DataLayer.clearLiveBuffers`; `TabBar`, `AppHeader`, `EnrichmentDisclosure`. `app/page.tsx` 212 lines (about 1,300 before stage 1). `docs/architecture.md` §3 and the Project Map updated.
+- No visible change apart from the `buffer` ceiling (10,000), by design.
+
+**Checks:** vitest 3,028 passed (5 known macOS `follow-replay-audit` failures); Playwright production 12/12, relay-auth 5/5, dashboards 5/5; CI 10/10. Final memory: heap after gc 58.5 MB at 100,000 events, 51.7 MB after 1,000,000. Opus review's 2 Important findings fixed; `/code-review` and security review clean.
+
+**Left open:** `docs/architecture.md` §3 still calls the header's CPU%/memory%/hostname/uptime static invented values (predates KAN-422). Earlier stage minors in KAN-422 comments 10327–10331.
+
+**Order conflict:** KAN-424 (extension registry) is listed beside KAN-422 in `.ai/BACKLOG_RUNBOOK.md` row 3 ("unblocked by KAN-418"), but Jira has KAN-424 blocked by KAN-421 and its description says "Depends on D4". The runbook says Jira Blocks links hold, so KAN-424 waits for KAN-421.
+
+**Next:** KAN-327 (opt-in capture catalog and durable packet index), `needs-spec`: spec to James first. Branch `KAN-327-capture-catalog` in `.worktrees/dashboard-data-layer`.
+
+---
+
 # KAN-422 stage 5 merged — 2026-12-23
 
 **Shipped:** #439 (`392a830`): client data layer stage 5 of 6 (Overview group). Plan `docs/superpowers/plans/2026-12-23-client-data-layer-stage5.md`.
