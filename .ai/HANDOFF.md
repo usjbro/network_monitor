@@ -1,3 +1,19 @@
+# KAN-447 stage 1 merged — 2026-12-23
+
+**Shipped:** #441 (`5ee5513`): query service part 1, stage 1 of 5: the read-only agent feed credential, behind `AGENT_FEED_CREDENTIAL=1` (off). Spec `docs/superpowers/specs/2026-12-23-query-service-part1-design.md`, plan `docs/superpowers/plans/2026-12-23-query-service-stage1-feed-credential.md`.
+- Second per-launch token in `<NETMON_QUERY_ROOT>/feed/` (dir 2750 setgid, group `netmon-query`; file 0640). A feed connection gets only the 12-type allowlist (`capture-agent/src/feed.rs`), with each finding's summary replaced by fixed per-code text; any input closes it, even mid-write; a write stalled 30 s closes it; one feed connection at a time.
+- Order changed from the old runbook: KAN-447 (split from KAN-328) goes before KAN-327, and blocks both (James, 2026-12-23).
+
+**Checks:** cargo test 1,435 passed; vitest 3,029 (5 known macOS `follow-replay-audit` failures); CI 10/10. Agent CPU with a feed client 0.98x without (limit 1.05). Opus review 2 Important fixed; `/code-review` 2 fixed; security review clean; Codex P2 (input during a blocked write) fixed.
+
+**Left open (minors):** the tick path doesn't apply the finding rewrite (findings are stream-only); a new `FindingCode` is withheld silently; stderr checked for a token only on the failure path; `any_input_closes` doesn't check agent state; `control_auth::feed_credential_path()` unused by main.
+
+**Carry forward:** stage 2 storage must choose field by field: `endpoint_rollup`/`conversation_rollup` carry host, observed DNS name, process name and JA3 label; `agent_status` the replay path; `capture_config` the BPF filter. Stage 4 installer (root) must create `feed/` as 2750.
+
+**Next:** KAN-447 stage 2 (workspace, `netmon-query` crate, summary ingest into SQLite): plan to James first. Branch `KAN-447-stage2` in `.worktrees/dashboard-data-layer`.
+
+---
+
 # KAN-422 done — 2026-12-23
 
 **Shipped:** client data layer (D5), 6 PRs: #435 (core and feed), #436 (Connections), #437 (Packets), #438 (Rollups), #439 (Overview), #440 (`92adff5`, controls and finish). Spec `docs/superpowers/specs/2026-12-22-client-data-layer-design.md`.
