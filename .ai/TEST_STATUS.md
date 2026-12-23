@@ -1,3 +1,15 @@
+# KAN-447 query service part 1, stage 1 (read-only feed credential) — 2026-12-23
+
+Branch `KAN-447-query-service`, macOS 26.6.2 (Apple M3), local:
+
+- New Rust tests: feed credential policy 10 (`tests/control_auth.rs`), auth roles, feed ack and feed slot 7 (same file), allowlist and fixed finding summaries 9 (`src/feed.rs`), `serve_feed` 9 (`src/feed_connection.rs`), real-binary feed 5 (`tests/feed_replay.rs`). New web test: the feed ack isn't a relay ack (`agent-auth.test.ts`).
+- Rust: `cargo test --locked` 1,432 passed, 0 failed. `cargo fmt --check` (agent and fuzz), `cargo clippy --all-targets --locked -- -D warnings`: pass.
+- Web: `vitest run` 3,029 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass.
+- Agent CPU with and without a feed client (spec: within 5%): release build, a 200,000-packet classic pcap replayed in real time (10,000 packets/s for 20 s, 750 remote hosts), the agent run 25 s with one control client, then with a control client and a feed client, each reading everything; user+sys CPU of the agent process (`getrusage` of the child), 3 runs each. Control only 0.519 / 0.513 / 0.525 s; with feed 0.521 / 0.504 / 0.528 s. Best of 3: 0.513 s and 0.504 s, ratio 0.98 (within noise; under 1.05). The script was a scratch file, not committed.
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing. No Follow Stream change.
+
+---
+
 # KAN-422 client data layer, stage 6 (Controls and finish) — 2026-12-23
 
 Branch `KAN-422-stage6-controls`, macOS, local:

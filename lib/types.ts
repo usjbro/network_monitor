@@ -709,6 +709,10 @@ export type RollupState<T> =
 /** Socket handshake only; never forwarded to browser consumers. */
 export interface AgentAuthenticateMessage { type: 'authenticate'; token: string }
 export interface AgentAuthenticatedMessage { type: 'authenticated' }
+/** KAN-447: the agent's ack to a read-only feed connection (the query
+ * process). The relay never uses the feed credential and must not accept this
+ * as its own ack (`isAgentAuthenticatedMessage`). */
+export interface AgentFeedAuthenticatedMessage { type: 'authenticated'; role: 'feed'; agentStartMs: number }
 
 // KAN-226: active measurement sessions (docs/wire-protocol.md "Measurement
 // events"). Sent only when the agent runs with MEASUREMENTS=1.
