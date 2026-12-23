@@ -35,6 +35,10 @@ impl Sink for Slow {
     fn prune(&mut self, now_ms: u64, cap_bytes: u64) -> rusqlite::Result<PruneReport> {
         self.0.prune(now_ms, cap_bytes)
     }
+
+    fn used_bytes(&mut self) -> rusqlite::Result<u64> {
+        self.0.used_bytes()
+    }
 }
 
 fn tick(n: u64, at: u64) -> Item {
@@ -311,6 +315,10 @@ impl Sink for Gated {
         }
         self.store.prune(now_ms, cap_bytes)
     }
+
+    fn used_bytes(&mut self) -> rusqlite::Result<u64> {
+        self.store.used_bytes()
+    }
 }
 
 fn gated(
@@ -561,6 +569,10 @@ impl Sink for Panics {
     fn prune(&mut self, _: u64, _: u64) -> rusqlite::Result<PruneReport> {
         Ok(PruneReport::default())
     }
+
+    fn used_bytes(&mut self) -> rusqlite::Result<u64> {
+        Ok(0)
+    }
 }
 
 #[test]
@@ -618,4 +630,61 @@ fn lookup_sees_rows_waiting_for_retry() {
     };
     let found = netmon_query::ingest::lookup_with_pending(&pending, &mut Old, &key).unwrap();
     assert_eq!(found.map(|(m, t)| (m, t.rx_bytes)), Some((MIN, 250)));
+}
+
+/// Counts prunes; reports a fixed size.
+struct Sized {
+    store: Store,
+    used: u64,
+    prunes: Arc<Mutex<usize>>,
+}
+
+impl SeriesLookup for Sized {
+    fn last(&mut self, key: &SeriesKey) -> rusqlite::Result<Option<(u64, Totals)>> {
+        self.store.last(key)
+    }
+}
+
+impl Sink for Sized {
+    fn write(&mut self, batch: &Batch) -> rusqlite::Result<()> {
+        self.store.write(batch)
+    }
+
+    fn prune(&mut self, now_ms: u64, cap_bytes: u64) -> rusqlite::Result<PruneReport> {
+        *self.prunes.lock().unwrap() += 1;
+        self.store.prune(now_ms, cap_bytes)
+    }
+
+    fn used_bytes(&mut self) -> rusqlite::Result<u64> {
+        Ok(self.used)
+    }
+}
+
+fn prunes_after_two_minutes(used: u64, cap: u64) -> usize {
+    let dir = TempDir::new("ingest");
+    let prunes = Arc::new(Mutex::new(0));
+    let sink = Sized {
+        store: Store::open(&dir.path().join("summaries.db")).unwrap(),
+        used,
+        prunes: prunes.clone(),
+    };
+    let mut ingest = spawn(sink, cap, now_ms);
+    let t0 = now_ms() / MIN * MIN;
+    offer_until_taken(&mut ingest, || Item::Connected { agent_start_ms: 1 });
+    // Three minutes: two close, each written as it closes.
+    for n in 1..=3 {
+        offer_until_taken(&mut ingest, || tick(n, t0 + n * MIN));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let count = *prunes.lock().unwrap();
+    ingest.finish();
+    count
+}
+
+#[test]
+fn cap_is_enforced_as_minutes_are_written() {
+    // Only the startup prune while under the cap; over it, a prune per
+    // closed minute, without waiting for the hourly one.
+    assert_eq!(prunes_after_two_minutes(100, 1_000), 1);
+    assert!(prunes_after_two_minutes(2_000, 1_000) >= 3);
 }

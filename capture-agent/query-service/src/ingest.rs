@@ -30,6 +30,8 @@ pub const RETRY_ROWS: usize = 500_000;
 pub trait Sink: SeriesLookup {
     fn write(&mut self, batch: &Batch) -> rusqlite::Result<()>;
     fn prune(&mut self, now_ms: u64, cap_bytes: u64) -> rusqlite::Result<PruneReport>;
+    /// Bytes the history uses now, compared with the cap after each write.
+    fn used_bytes(&mut self) -> rusqlite::Result<u64>;
 }
 
 impl Sink for Store {
@@ -39,6 +41,10 @@ impl Sink for Store {
 
     fn prune(&mut self, now_ms: u64, cap_bytes: u64) -> rusqlite::Result<PruneReport> {
         Store::prune(self, now_ms, cap_bytes)
+    }
+
+    fn used_bytes(&mut self) -> rusqlite::Result<u64> {
+        Store::used_bytes(self)
     }
 }
 
@@ -267,6 +273,11 @@ pub fn spawn<S: Sink + Send + 'static>(sink: S, cap_bytes: u64, now_ms: fn() -> 
                         Ok(()) => {
                             pending = Batch::default();
                             last_failed = false;
+                            // The cap holds between hourly runs: check it as
+                            // each closed minute lands.
+                            if minute_closed && sink.used_bytes().is_ok_and(|b| b > cap_bytes) {
+                                last_prune = None;
+                            }
                         }
                         Err(e) => {
                             // rusqlite's message names the failure, not row data.

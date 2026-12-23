@@ -833,7 +833,8 @@ impl Store {
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
     }
 
-    fn used_bytes(&self) -> rusqlite::Result<u64> {
+    /// Bytes in pages in use (the WAL's committed pages included).
+    pub fn used_bytes(&self) -> rusqlite::Result<u64> {
         let pragma = |name: &str| -> rusqlite::Result<u64> {
             self.conn
                 .query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0))

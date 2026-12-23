@@ -501,3 +501,31 @@ fn same_run_reconnect_within_a_minute_keeps_the_whole_minute() {
         .collect();
     assert_eq!(health, [3]);
 }
+
+#[test]
+fn finding_after_interface_changed_takes_the_new_epoch() {
+    let mut run = Run::new(1);
+    run.tick_at(T0 + 5_000, 0, &[]);
+    run.stream(
+        T0 + 6_000,
+        r#"{"type":"interface_changed","interface":{"name":"en1","ipAddress":"192.0.2.1"},"interfaceEpoch":1}"#,
+    );
+    // Before the next tick: found on the new interface.
+    run.stream(T0 + 6_500, &finding("after", T0 + 6_400));
+    let after = run.out.findings.iter().find(|f| f.id == "after").unwrap();
+    assert_eq!(after.interface_epoch, 1);
+}
+
+#[test]
+fn a_new_agent_run_counts_interface_epochs_from_zero() {
+    let mut run = Run::new(1);
+    run.tick_at(T0 + 5_000, 3, &[]);
+    run.reconnect(2);
+    run.stream(
+        T0 + 8_000,
+        r#"{"type":"interface_changed","interface":{"name":"en1","ipAddress":"192.0.2.1"},"interfaceEpoch":1}"#,
+    );
+    run.stream(T0 + 8_500, &finding("new-run", T0 + 8_400));
+    let f = run.out.findings.iter().find(|f| f.id == "new-run").unwrap();
+    assert_eq!((f.agent_start_ms, f.interface_epoch), (2, 1));
+}

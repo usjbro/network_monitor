@@ -176,6 +176,8 @@ impl Aggregator {
             self.cache.clear();
             // A new agent run: its capture_config comes first on connect.
             self.config = ConfigState::Unknown;
+            // A restarted agent counts interface switches from 0 again.
+            self.interface_epoch = 0;
         }
         self.agent_start_ms = agent_start_ms;
         self.delivery = (0, 0);
@@ -320,8 +322,15 @@ impl Aggregator {
                     };
                 }
             }
-            // The epoch is read from each tick; the interface's name from
-            // the next tick's agent_status.
+            // Findings after a switch come from the new interface, before
+            // the next tick says so. (The ticks layer drops older ticks, so
+            // a tick never moves the epoch back.) The interface's name comes
+            // from the next tick's agent_status.
+            FeedEvent::InterfaceChanged {
+                interface_epoch, ..
+            } => {
+                self.interface_epoch = self.interface_epoch.max(interface_epoch);
+            }
             _ => {}
         }
     }
