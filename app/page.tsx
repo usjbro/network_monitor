@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Activity,
   BarChart2,
@@ -18,18 +18,20 @@ import {
   TracerouteHop,
 } from '@/lib/types';
 import { THEMES } from '@/lib/osi-engine';
-import { mergeLayerStats } from '@/lib/agent-mapping';
 import { HeaderBar } from '@/components/HeaderBar';
-import { DashboardView } from '@/components/DashboardView';
-import { LayerDetailView } from '@/components/LayerDetailView';
+import { DashboardTab } from '@/components/DashboardTab';
+import { LayerTab } from '@/components/LayerTab';
 import { PacketsTab } from '@/components/PacketsTab';
-import { FindingsPanel, type FindingNavigateTarget } from '@/components/FindingsPanel';
+import { FindingsTab } from '@/components/FindingsTab';
+import type { FindingNavigateTarget } from '@/components/FindingsPanel';
+import { StatusBanners } from '@/components/StatusBanners';
+import { IoTab } from '@/components/IoTab';
 import { HostsTab } from '@/components/HostsTab';
 import { TopologyTab } from '@/components/TopologyTab';
 import { InstallModal } from '@/components/InstallModal';
 import { SignInNotice } from '@/components/SignInNotice';
 import { DataLayerProvider } from '@/lib/datalayer/provider';
-import { captureDegraded as isCaptureDegraded, useDataLayer, useEnrichment, useSlice, useStaleSince } from '@/lib/datalayer/hooks';
+import { useDataLayer, useEnrichment, useSlice } from '@/lib/datalayer/hooks';
 import { ConnectionsTab } from '@/components/ConnectionsTab';
 import {
   initialSignInState,
@@ -41,7 +43,6 @@ import {
 } from '@/lib/relay-session';
 import { CommandLineBar } from '@/components/CommandLineBar';
 import { compileDisplayFilter, type CompiledDisplayFilter } from '@/lib/display-filter';
-import { IoGraphView, type SetIoSeriesMessage } from '@/components/IoGraphView';
 import type { IoInterval } from '@/lib/io-graph';
 import { useTcpGraphs } from '@/lib/datalayer/use-tcp-graphs';
 import { usePacketNav } from '@/lib/datalayer/use-packet-nav';
@@ -69,11 +70,6 @@ function TerminalAppInner() {
     if (tab !== 'connections') closeFollow();
     setTab(tab);
   }, [closeFollow]);
-  // JAM-18 IO graph: the shared series set (latest io_series_status) and the
-  // bucket history. The history is one stable object (fixed-capacity typed
-  // arrays mutated in place by the feed); its version re-renders.
-  const ioStatus = useSlice('ioStatus');
-  const { history: ioHistory, version: ioVersion } = useSlice('io');
   // JAM-18 Task 4 / KAN-130 P7: an IO graph interval or a ladder frame
   // opened in the Packets view (lib/datalayer/use-packet-nav.ts).
   const packetNav = usePacketNav();
@@ -84,28 +80,16 @@ function TerminalAppInner() {
   const [crtEnabled, setCrtEnabled] = useState(false);
   const [isInstallOpen, setIsInstallOpen] = useState(false);
   const agentConnected = useSlice('agentConnected');
-  // Live/replay mode (epic #55/JAM-133) — null until the agent's first
-  // agent_status tick arrives, same "no placeholder" discipline as
-  // stats/captureConfig below. Orthogonal to agentConnected: that answers
-  // "is the TCP socket to the agent up at all," this answers "what mode is
-  // the agent in" — see the three-state banner derivation below.
-  const agentMode = useSlice('agentMode');
   // Capture-to-file status (epic #55/JAM-132/GitHub #70, ring rotation
   // JAM-5/GitHub #72) — null until the agent's first capture_file_status
   // tick arrives.
   const captureFileStatus = useSlice('captureFileStatus');
-  const liveLayers = useSlice('liveLayers');
-  const layers = useMemo(() => mergeLayerStats(liveLayers), [liveLayers]);
   // JAM-14/KAN-131: per-host/per-pair traffic rollups, aggregated in the agent
   // so totals survive flow eviction — see docs/wire-protocol.md's
   // endpoint_rollup/conversation_rollup events. Each tick's event carries a
   // bounded part of the agent's table and replaces the previous one wholesale.
   // Read here for the F7 tab count; the Hosts tab reads its own rows.
   const endpoints = useSlice('endpoints');
-  // Capture health (issue #61) — null until the agent's first capture_stats
-  // tick arrives, distinct from "zero drops so far" (a real, healthy state).
-  const captureStats = useSlice('captureStats');
-  const captureDegraded = isCaptureDegraded(captureStats);
 
   // System Stats State (issue #64) — null until the agent's first
   // system_stats tick arrives; every field is then a real measurement, not
@@ -114,14 +98,9 @@ function TerminalAppInner() {
   const stats = useSlice('stats');
 
   // Capture-time controls (issue #68) — null until the first capture_config
-  // arrives, same "no placeholder" discipline as `stats` above.
-  // `captureConfigError` is a one-off signal (an invalid filter/snaplen) —
-  // dismissed explicitly (see its banner's button), not auto-cleared by the
-  // next capture_config, since a re-send of the same still-unchanged config
-  // isn't evidence the rejection was resolved.
+  // arrives, same "no placeholder" discipline as `stats` above. The capture
+  // status banners (components/StatusBanners.tsx) show the error slices.
   const captureConfig = useSlice('captureConfig');
-  const captureConfigError = useSlice('captureConfigError');
-  const setCaptureConfigError = layer.slice('captureConfigError').set;
   const [displayFilter, setDisplayFilter] = useState<{ expression: string; predicate: CompiledDisplayFilter } | null>(null);
   const [displayFilterError, setDisplayFilterError] = useState<string | null>(null);
 
@@ -129,16 +108,8 @@ function TerminalAppInner() {
   // and is populated on-demand by an explicit `iface list` (or opening the
   // header's picker), not fetched automatically on load, matching this
   // app's existing "opt-in trigger" pattern for enrichment/geoip.
-  // `interfaceError` is a one-off rejection signal, same dismiss-don't-
-  // auto-clear discipline as `captureConfigError` above.
   const availableInterfaces = useSlice('availableInterfaces');
-  const interfaceError = useSlice('interfaceError');
-  const setInterfaceError = layer.slice('interfaceError').set;
-  // A rejected capture-to-file request is an explicit one-off agent signal;
-  // keep it visible until the user dismisses it.
-  const captureFileError = useSlice('captureFileError');
   const setCaptureFileError = layer.slice('captureFileError').set;
-  const controlError = useSlice('controlError');
   const setControlError = layer.slice('controlError').set;
   // KAN-105: whether this browser is signed in to a relay that requires it.
   const signInState = useSlice('signInState');
@@ -158,19 +129,11 @@ function TerminalAppInner() {
   // Expert Info (JAM-12) — capped by the packets buffer limit.
   const findings = useSlice('findings');
   const setFindings = layer.slice('findings').set;
-  const historyRx = useSlice('historyRx');
-  const historyTx = useSlice('historyTx');
   // KAN-314: when this tab last got a complete tick (browser clock), and
   // how long ago that was once it is over STALE_AFTER_MS; null while live.
   const lastCompleteTickAt = useSlice('lastCompleteTickAt');
   const setStale = layer.slice('stale').set;
-  const staleSince = useStaleSince();
-  // This tab's own losses (delivery_status), shown while they keep rising.
-  const deliveryLoss = useSlice('deliveryLoss');
-  // Tier B (opt-in decrypted TLS content) — same 100-entry cap discipline
-  // as `packets` above, so one busy decrypt-eligible connection can't grow
-  // this buffer without bound for the life of the browser tab.
-  const decryptedSegments = useSlice('decryptedSegments');
+  // Tier B (opt-in decrypted TLS content): Reset clears it.
   const setDecryptedSegments = layer.slice('decryptedSegments').set;
 
   // KAN-314: no complete tick for over STALE_AFTER_MS marks the tables
@@ -218,25 +181,9 @@ function TerminalAppInner() {
     };
   }, [setSignInState]);
 
-
   // JAM-18 Task 4: open one series' interval in the Packets view.
   const openIoDrill = (seriesId: string, interval: IoInterval, startMs: number) => {
     if (packetNav.openDrill(seriesId, interval, startMs)) setActiveTab('packets');
-  };
-
-  // JAM-18: replaces the agent's shared IO graph series set. The route
-  // validates and forwards; the agent's answer arrives as io_series_status.
-  const sendIoSeries = async (message: SetIoSeriesMessage): Promise<boolean> => {
-    try {
-      const res = await relayFetch('/api/control', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(message),
-      });
-      return res.ok;
-    } catch {
-      return false;
-    }
   };
 
   // KAN-290: a new request clears only its own earlier failure (DataLayer).
@@ -262,7 +209,6 @@ function TerminalAppInner() {
       return false;
     }
   };
-
 
   // GeoIP mode is opt-in and runtime-only (never persisted) — see
   // lib/geoip.ts and docs/geoip-protocol.md.
@@ -507,142 +453,12 @@ function TerminalAppInner() {
   };
 
   const themeConfig = THEMES[selectedTheme];
-  const activeLayer = layers.find((l) => l.layer === selectedLayerNum) || layers[0];
-
-  // Persistent, always-visible indicator that Tier B (opt-in decrypted TLS
-  // content) is active for at least one connection — never ambient/silent,
-  // per the spec's "decrypting must always be visible" requirement. Derived
-  // straight from having seen any decrypted_payload events for a still-open
-  // connection, rather than a dedicated wire signal (see docs/wire-protocol.md
-  // and the plan's Self-Review Notes for why: threading the wrapped
-  // command string through to the browser is flagged there as a follow-up,
-  // not built in this pass — this connection-count banner is the interim
-  // stand-in that still satisfies "never silent").
-  const decryptingConnectionIds = new Set(decryptedSegments.map((s) => s.connectionId));
-  const isDecrypting = decryptingConnectionIds.size > 0;
-
-  // Three-state mode banner (epic #55/JAM-133's UI honesty requirement: "the
-  // UI must say 'replaying <file>' rather than implying live capture").
-  // Order matters: disconnected (no TCP socket at all) always wins over
-  // whatever mode was last known, since a disconnected agent's last-known
-  // mode is stale information. 'live' renders no banner, matching the
-  // pre-existing "no banner when connected" behavior exactly.
-  const bannerState: 'disconnected' | 'live' | 'replaying' = !agentConnected
-    ? 'disconnected'
-    : agentMode?.mode === 'replay'
-      ? 'replaying'
-      : 'live';
 
   return (
     <div className={`min-h-screen ${themeConfig.bg} ${themeConfig.text} font-mono flex flex-col justify-between overflow-x-hidden relative select-none transition-colors duration-300`}>
       <SignInNotice state={signInState} />
 
-      {bannerState === 'disconnected' && (
-        <div className="w-full bg-red-900/40 border-b border-red-700 text-red-200 text-sm px-4 py-2">
-          capture agent not connected — run <code>./capture-agent</code> in <code>capture-agent/</code> (see capture-agent/README.md)
-        </div>
-      )}
-
-      {bannerState === 'replaying' && (
-        <div className="w-full bg-sky-900/40 border-b border-sky-700 text-sky-200 text-sm px-4 py-2">
-          replaying <code>{agentMode?.replaySource ?? 'unknown file'}</code> — not a live capture
-          {agentMode?.directionAttributionUnavailable &&
-            ' — direction (rx/tx) could not be determined for this file and is shown positionally, not authoritatively'}
-        </div>
-      )}
-
-      {/* Capture-side loss (issue #61): kernel/driver drops or a lagging
-          relay both mean data never reached this UI at all — distinct from,
-          and a precondition for trusting, any connection's own loss %
-          below. Shown whenever any of the three counters is nonzero;
-          persistent (not dismissible) since it stays true until the
-          underlying cause does. */}
-      {captureDegraded && captureStats && (
-        <div className="w-full bg-red-900/40 border-b border-red-700 text-red-200 text-sm px-4 py-2">
-          capture degraded — {captureStats.dropped + captureStats.ifDropped} frame(s) dropped by the kernel/driver
-          {captureStats.relayLaggedEvents > 0 && `, ${captureStats.relayLaggedEvents} event(s) dropped for a lagging client`}
-          {captureStats.unparseableFrames > 0 && `, ${captureStats.unparseableFrames} frame(s) could not be parsed (non-IP traffic excluded)`}
-          {' '}— per-connection loss figures below may under-report
-        </div>
-      )}
-
-      {/* KAN-314: this tab fell behind the agent (its own delivery_status).
-          The agent's capture loss is the banner above. */}
-      {deliveryLoss && (
-        <div role="status" className="w-full bg-amber-900/40 border-b border-amber-700 text-amber-200 text-sm px-4 py-2">
-          {`this tab fell behind — ${[
-            deliveryLoss.stateTicksSkipped > 0 && `${deliveryLoss.stateTicksSkipped} updates skipped; the tables show the newest complete tick`,
-            deliveryLoss.streamEventsDropped > 0 && `${deliveryLoss.streamEventsDropped} live packets/findings dropped`,
-          ].filter(Boolean).join('; ')}`}
-        </div>
-      )}
-
-      {isDecrypting && (
-        <div className="w-full bg-amber-900/40 border-b border-amber-700 text-amber-200 text-sm px-4 py-2">
-          Decrypting traffic for: {decryptingConnectionIds.size} connection(s) — Tier B opt-in content visible in LIVE PCAP
-        </div>
-      )}
-
-      {/* A rejected `filter`/`snaplen` command bar action (issue #68) —
-          dismissible rather than auto-cleared, since a later capture_config
-          re-send carries the same (unchanged, still rejected) config and
-          isn't itself evidence the operator has fixed it. */}
-      {captureConfigError && (
-        <div className="w-full bg-red-900/40 border-b border-red-700 text-red-200 text-sm px-4 py-2 flex items-start justify-between gap-3">
-          <span>capture config rejected — {captureConfigError}</span>
-          <button
-            onClick={() => setCaptureConfigError(null)}
-            className="shrink-0 text-red-200 hover:text-white font-bold"
-            aria-label="Dismiss capture config error"
-          >
-            [CLOSE]
-          </button>
-        </div>
-      )}
-
-      {/* A rejected `iface <name>` switch (issue #69) — dismissible, same
-          reasoning as the capture-config error above. Cleared automatically
-          on a successful switch (interface_changed), unlike that one,
-          since interface_changed only ever fires on success — real
-          evidence the rejection was resolved. */}
-      {interfaceError && (
-        <div className="w-full bg-red-900/40 border-b border-red-700 text-red-200 text-sm px-4 py-2 flex items-start justify-between gap-3">
-          <span>interface switch rejected — {interfaceError}</span>
-          <button
-            onClick={() => setInterfaceError(null)}
-            className="shrink-0 text-red-200 hover:text-white font-bold"
-            aria-label="Dismiss interface error"
-          >
-            [CLOSE]
-          </button>
-        </div>
-      )}
-
-      {captureFileError && (
-        <div className="w-full bg-red-900/40 border-b border-red-700 text-red-200 text-sm px-4 py-2 flex items-start justify-between gap-3">
-          <span>capture file rejected — {captureFileError}</span>
-          <button
-            onClick={() => setCaptureFileError(null)}
-            className="shrink-0 text-red-200 hover:text-white font-bold"
-            aria-label="Dismiss capture file error"
-          >
-            [CLOSE]
-          </button>
-        </div>
-      )}
-
-      {controlError && (
-        <div className="w-full bg-red-900/40 border-b border-red-700 text-red-200 text-sm px-4 py-2 flex items-start justify-between gap-3">
-          <span>{controlError}</span>
-          <button
-            onClick={() => setControlError(null)}
-            className="shrink-0 text-red-200 hover:text-white font-bold"
-            aria-label="Dismiss control error"
-          >
-            [CLOSE]
-          </button>
-        </div>
-      )}
+      <StatusBanners />
 
       {/* Ownership enrichment disclosure — re-shown on every "enrich on" /
           "enrich background on", per spec §1. Simple dismissible banner,
@@ -804,24 +620,19 @@ function TerminalAppInner() {
         {/* Active View Container */}
         <main className="flex-1 max-w-7xl w-full mx-auto">
           {activeTab === 'dashboard' && (
-            <DashboardView
-              layers={layers}
-              stats={stats}
+            <DashboardTab
               theme={themeConfig}
               onSelectLayer={(num) => {
                 setSelectedLayerNum(num);
                 setActiveTab('layer');
               }}
-              historyRx={historyRx}
-              historyTx={historyTx}
-              staleSince={staleSince}
             />
           )}
 
           {activeTab === 'layer' && (
-            <LayerDetailView
-              layer={activeLayer}
+            <LayerTab
               theme={themeConfig}
+              selectedLayerNum={selectedLayerNum}
               onBack={() => setActiveTab('dashboard')}
               onSelectLayer={(num) => setSelectedLayerNum(num)}
             />
@@ -856,20 +667,11 @@ function TerminalAppInner() {
           )}
 
           {activeTab === 'io' && (
-            <IoGraphView
-              history={ioHistory}
-              version={ioVersion}
-              status={ioStatus}
-              connected={agentConnected}
-              theme={themeConfig}
-              onSend={sendIoSeries}
-              onDrill={openIoDrill}
-            />
+            <IoTab theme={themeConfig} onDrill={openIoDrill} />
           )}
 
           {activeTab === 'findings' && (
-            <FindingsPanel
-              findings={findings}
+            <FindingsTab
               theme={themeConfig}
               onNavigate={(target: FindingNavigateTarget) => {
                 setActiveTab(target.kind === 'frame' ? 'packets' : 'connections');

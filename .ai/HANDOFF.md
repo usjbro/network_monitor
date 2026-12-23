@@ -1,3 +1,18 @@
+# KAN-422 stage 4 merged — 2026-12-23
+
+**Shipped:** #438 (`6a057a2`): client data layer stage 4 of 6 (Rollups group). Plan `docs/superpowers/plans/2026-12-23-client-data-layer-stage4.md`.
+- `components/HostsTab.tsx` reads endpoints, conversations, interface loading, stale marker and enrichment from the layer; lookups are keyed by host.
+- `components/TopologyTab.tsx` reads live layers, protocol hierarchy and service times; `EndpointsView`, `ProtocolMatrixView` and `ServiceTimeView` unchanged.
+- `app/page.tsx` 901 lines; unused page enrichment fields and `interfaceLoading` removed.
+
+**Checks:** vitest 2,992 passed (5 known macOS `follow-replay-audit` failures); Playwright on production builds 12/12, relay-auth 5/5, dashboards 4/5 then 5/5 three times (keyboard-arrange test flaky; no dashboards code changed). Opus review 0 Critical/Important; `/code-review` and security review clean. Codex did not review (usage limit).
+
+**Left open (minors, KAN-422 comment 10330):** double blank line in `app/page.tsx`; hosts-tab test header names a stale marker it doesn't test; no end-to-end host-keyed lookup test; the page still subscribes to enrichment slices.
+
+**Next:** KAN-422 stage 5 (Overview group: DashboardView, LayerDetailView, IoGraphView, FindingsPanel, capture status). Worktree `.worktrees/dashboard-data-layer`, branch `KAN-422-stage5-overview`.
+
+---
+
 # KAN-422 stage 3 merged — 2026-12-23
 
 **Shipped:** #437 (`88a01eb`): client data layer stage 3 of 6 (Packets group). Plan `docs/superpowers/plans/2026-12-22-client-data-layer-stage3.md`.
