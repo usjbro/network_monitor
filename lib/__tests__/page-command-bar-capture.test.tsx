@@ -272,7 +272,9 @@ describe('command bar: capture / buffer verbs', () => {
     });
     runCommand('pcap');
     expect(screen.getByText(/PACKET CAPTURE FEED/)).toHaveTextContent('10000 FRAMES');
-  });
+    // 10,050 packets, each copying a buffer of up to 10,000 entries: about 2 s
+    // locally, about 8 s on CI runners, over vitest's 5 s default.
+  }, 30_000);
 
   it('ignores a buffer command with a non-positive or unparseable count', () => {
     render(<TerminalApp />);
