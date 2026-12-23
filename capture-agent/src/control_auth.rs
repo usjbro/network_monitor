@@ -119,8 +119,8 @@ fn stat_at(dir: &File, name: &CString) -> io::Result<libc::stat> {
 /// agent's effective UID; `gid`, when set, is the group the directory and the
 /// file must both carry.
 pub struct CredentialPolicy {
-    pub dir_mode: u32,
-    pub file_mode: u32,
+    pub dir_mode: libc::mode_t,
+    pub file_mode: libc::mode_t,
     pub gid: Option<libc::gid_t>,
 }
 impl CredentialPolicy {
@@ -148,7 +148,7 @@ fn safe_stat(stat: &libc::stat, dir: bool, policy: &CredentialPolicy) -> bool {
     stat.st_uid == unsafe { libc::geteuid() }
         && policy.gid.is_none_or(|gid| stat.st_gid == gid)
         && stat.st_mode & libc::S_IFMT == mode
-        && u32::from(stat.st_mode) & 0o7777
+        && stat.st_mode & 0o7777
             == if dir {
                 policy.dir_mode
             } else {
@@ -262,7 +262,7 @@ impl PublishedCredential {
         }
         let result = (|| {
             let mut file = unsafe { File::from_raw_fd(fd) };
-            if unsafe { libc::fchmod(file.as_raw_fd(), policy.file_mode as libc::mode_t) } != 0 {
+            if unsafe { libc::fchmod(file.as_raw_fd(), policy.file_mode) } != 0 {
                 return Err(io::Error::last_os_error());
             }
             // KAN-447: the file must carry the policy's group (inherited from

@@ -7,6 +7,10 @@ use super::*;
 use capture_agent::feed::{feed_line, is_feed_line};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+/// A feed write that makes no progress for this long closes the connection,
+/// so a client that holds the one feed slot but stops reading gives it up.
+pub(crate) const FEED_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// What a feed connection may see. Deliberately nothing that can act.
 pub(crate) struct FeedShared {
     pub(crate) state_tx: TickSlot,
@@ -14,6 +18,30 @@ pub(crate) struct FeedShared {
     pub(crate) relay_lagged_events: Arc<AtomicU64>,
     pub(crate) capture_config_state: Arc<Mutex<wire::CaptureConfigJson>>,
     pub(crate) provenance: bool,
+}
+
+/// One line, or false if it failed or made no progress within
+/// `FEED_WRITE_TIMEOUT`.
+async fn write_line<W: AsyncWrite + Unpin>(write_half: &mut W, bytes: &[u8]) -> bool {
+    matches!(
+        tokio::time::timeout(FEED_WRITE_TIMEOUT, write_half.write_all(bytes)).await,
+        Ok(Ok(()))
+    )
+}
+
+/// `write_capture_config`, under the same timeout.
+async fn write_config<W: AsyncWrite + Unpin>(
+    write_half: &mut W,
+    capture_config_state: &Mutex<wire::CaptureConfigJson>,
+) -> bool {
+    matches!(
+        tokio::time::timeout(
+            FEED_WRITE_TIMEOUT,
+            write_capture_config(write_half, capture_config_state)
+        )
+        .await,
+        Ok(Ok(()))
+    )
 }
 
 pub(crate) async fn serve_feed<R, W>(mut reader: R, mut write_half: W, shared: &FeedShared)
@@ -41,10 +69,7 @@ where
     let mut status_timer = tokio::time::interval(DELIVERY_STATUS_INTERVAL);
     status_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // The capture filter and snap length, which no tick carries.
-    if write_capture_config(&mut write_half, capture_config_state)
-        .await
-        .is_err()
-    {
+    if !write_config(&mut write_half, capture_config_state).await {
         return;
     }
     let mut byte = [0u8; 1];
@@ -71,7 +96,7 @@ where
                         field_provenance: provenance
                             .then(|| wire::delivery_status_provenance(false)),
                     });
-                    if write_half.write_all(status.as_bytes()).await.is_err() {
+                    if !write_line(&mut write_half, status.as_bytes()).await {
                         break;
                     }
                 }
@@ -81,7 +106,7 @@ where
                     Ok(line) => {
                         if let Some(line) = feed_line(&line) {
                             stream_since_state += 1;
-                            if write_half.write_all(line.as_bytes()).await.is_err() {
+                            if !write_line(&mut write_half, line.as_bytes()).await {
                                 break;
                             }
                         }
@@ -91,7 +116,7 @@ where
                         stream_dropped += skipped;
                         stream_since_state += 1;
                         // A lost capture_config change is sent again here.
-                        if write_capture_config(&mut write_half, capture_config_state).await.is_err() {
+                        if !write_config(&mut write_half, capture_config_state).await {
                             break;
                         }
                     }
@@ -107,7 +132,7 @@ where
                 }
                 if *index < state.lines.len() {
                     stream_since_state = 0;
-                    if write_half.write_all(state.lines[*index].as_bytes()).await.is_err() {
+                    if !write_line(&mut write_half, state.lines[*index].as_bytes()).await {
                         break;
                     }
                     *index += 1;
@@ -331,6 +356,24 @@ mod tests {
         let all = lines.lock().unwrap().join("\n");
         assert!(all.contains("request with no response"), "{all}");
         assert!(!all.contains("secret"), "{all}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_feed_client_that_stops_reading_is_closed() {
+        // A client that holds the one feed slot but never reads must give it
+        // up, so a restarted query process can connect again.
+        let (shared, client, task) = connect(256);
+        for n in 1..=50 {
+            shared
+                .state_tx
+                .send_replace(Some(tick(n, &["capture_stats"; 20])));
+            tokio::task::yield_now().await;
+        }
+        timeout(FEED_WRITE_TIMEOUT + Duration::from_secs(5), task)
+            .await
+            .expect("the stalled feed connection closed")
+            .unwrap();
+        drop(client);
     }
 
     #[tokio::test]
