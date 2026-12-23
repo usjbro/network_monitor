@@ -20,6 +20,10 @@ fn feed_ack(start: u64) -> String {
 /// The agent's side of one connection: checks the auth line, then sends
 /// `lines` and closes.
 fn fake_agent(lines: Vec<String>) -> DuplexStream {
+    fake_agent_for(TOKEN, lines)
+}
+
+fn fake_agent_for(token: &'static str, lines: Vec<String>) -> DuplexStream {
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     tokio::spawn(async move {
         let mut theirs = BufReader::new(theirs);
@@ -27,7 +31,7 @@ fn fake_agent(lines: Vec<String>) -> DuplexStream {
         theirs.read_line(&mut auth).await.unwrap();
         assert_eq!(
             auth,
-            format!("{{\"type\":\"authenticate\",\"token\":\"{TOKEN}\"}}\n")
+            format!("{{\"type\":\"authenticate\",\"token\":\"{token}\"}}\n")
         );
         for line in lines {
             theirs.get_mut().write_all(line.as_bytes()).await.unwrap();
@@ -124,7 +128,7 @@ async fn collect(connections: Vec<Vec<String>>, stop_after: usize) -> Vec<Connec
                 }
             }
         },
-        Zeroizing::new(TOKEN.to_string()),
+        || Ok(Zeroizing::new(TOKEN.to_string())),
         |item| {
             seen.push(item);
             seen.len() < stop_after
@@ -184,6 +188,79 @@ async fn malformed_line_disconnects_with_reason() {
         seen[1],
         Connection::Disconnected {
             reason: GapReason::Malformed
+        }
+    ));
+}
+
+const TOKEN2: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+#[tokio::test(start_paused = true)]
+async fn token_is_reread_for_each_connection() {
+    // The agent restarts with a new token: the second connection must send
+    // the token the file holds then, not the first one.
+    let mut tokens = VecDeque::from([TOKEN, TOKEN2]);
+    let mut agents = VecDeque::from([
+        fake_agent_for(TOKEN, vec![feed_ack(1)]),
+        fake_agent_for(TOKEN2, vec![feed_ack(2)]),
+    ]);
+    let mut seen = Vec::new();
+    run(
+        move || {
+            let next = agents.pop_front();
+            async move {
+                next.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::ConnectionRefused))
+            }
+        },
+        move || {
+            tokens
+                .pop_front()
+                .map(|t| Zeroizing::new(t.to_string()))
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+        },
+        |item| {
+            seen.push(item);
+            seen.len() < 3
+        },
+    )
+    .await;
+    assert!(matches!(
+        seen[0],
+        Connection::Connected { agent_start_ms: 1 }
+    ));
+    assert!(matches!(
+        seen[2],
+        Connection::Connected { agent_start_ms: 2 }
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_token_means_no_connection_and_one_report() {
+    let mut dials = 0u32;
+    let mut seen = Vec::new();
+    let dialed = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let counter = dialed.clone();
+    run(
+        move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async {
+                Err::<DuplexStream, _>(std::io::Error::from(std::io::ErrorKind::ConnectionRefused))
+            }
+        },
+        move || {
+            dials += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        },
+        |item| {
+            seen.push(item);
+            false
+        },
+    )
+    .await;
+    assert_eq!(dialed.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert!(matches!(
+        seen[0],
+        Connection::Unavailable {
+            reason: "no feed token"
         }
     ));
 }

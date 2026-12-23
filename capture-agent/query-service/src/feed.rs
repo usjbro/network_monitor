@@ -77,9 +77,18 @@ impl From<io::Error> for FeedError {
 /// each event with its line length (newline included).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Connection {
-    Connected { agent_start_ms: u64 },
+    Connected {
+        agent_start_ms: u64,
+    },
     Event(FeedEvent, usize),
-    Disconnected { reason: GapReason },
+    Disconnected {
+        reason: GapReason,
+    },
+    /// No feed right now, and why: reported once each time the reason
+    /// changes, so the operator can tell "agent down" from "bad token".
+    Unavailable {
+        reason: &'static str,
+    },
 }
 
 /// Reads the feed token: 64 lowercase hex characters and an optional
@@ -199,22 +208,25 @@ pub async fn connect_agent() -> io::Result<TcpStream> {
 }
 
 /// Connects, authenticates and reads forever, handing every connection
-/// change and event to `out`. A failed connect is retried quietly; a
-/// connection that authenticated and then ended is reported once, with its
-/// reason. Returns when `out` returns false.
-pub async fn run<C, Fut, S, O>(mut connect: C, token: Zeroizing<String>, mut out: O)
+/// change and event to `out`. The token is read again before every attempt,
+/// because the agent writes a new one at each launch; with no token file
+/// there is no agent to dial. A connection that authenticated and then ended
+/// is reported once, with its reason. Returns when `out` returns false.
+pub async fn run<C, Fut, S, T, O>(mut connect: C, mut token: T, mut out: O)
 where
     C: FnMut() -> Fut,
     Fut: Future<Output = io::Result<S>>,
     S: AsyncRead + AsyncWrite + Unpin,
+    T: FnMut() -> io::Result<Zeroizing<String>>,
     O: FnMut(Connection) -> bool,
 {
     let mut backoff = Backoff::new();
+    let mut reported: Option<&'static str> = None;
     loop {
-        if let Ok(stream) = connect().await {
-            let mut stream = BufReader::new(stream);
-            if let Ok(agent_start_ms) = authenticate(&mut stream, &token).await {
+        let unavailable = match attempt(&mut connect, &mut token).await {
+            Ok((mut stream, agent_start_ms)) => {
                 backoff.reset();
+                reported = None;
                 if !out(Connection::Connected { agent_start_ms }) {
                     return;
                 }
@@ -225,10 +237,39 @@ where
                 if !out(Connection::Disconnected { reason }) {
                     return;
                 }
+                None
+            }
+            Err(reason) => Some(reason),
+        };
+        if let Some(reason) = unavailable {
+            if reported != Some(reason) {
+                reported = Some(reason);
+                if !out(Connection::Unavailable { reason }) {
+                    return;
+                }
             }
         }
         tokio::time::sleep(backoff.next_delay()).await;
     }
+}
+
+async fn attempt<C, Fut, S, T>(
+    connect: &mut C,
+    token: &mut T,
+) -> Result<(BufReader<S>, u64), &'static str>
+where
+    C: FnMut() -> Fut,
+    Fut: Future<Output = io::Result<S>>,
+    S: AsyncRead + AsyncWrite + Unpin,
+    T: FnMut() -> io::Result<Zeroizing<String>>,
+{
+    let token = token().map_err(|_| "no feed token")?;
+    let stream = connect().await.map_err(|_| "agent not reachable")?;
+    let mut stream = BufReader::new(stream);
+    let agent_start_ms = authenticate(&mut stream, &token)
+        .await
+        .map_err(|_| "feed authentication refused")?;
+    Ok((stream, agent_start_ms))
 }
 
 /// Reads lines until the connection ends (Err) or `out` says stop (Ok).

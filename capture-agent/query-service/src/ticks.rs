@@ -77,6 +77,8 @@ impl Assembler {
                 vec![self.gap(reason, self.last_agent_time_ms)]
             }
             Connection::Event(event, bytes) => self.event(event, bytes),
+            // Reported by the binary; nothing to apply.
+            Connection::Unavailable { .. } => Vec::new(),
         }
     }
 
