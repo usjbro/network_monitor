@@ -235,7 +235,6 @@ async fn token_is_reread_for_each_connection() {
 
 #[tokio::test(start_paused = true)]
 async fn no_token_means_no_connection_and_one_report() {
-    let mut dials = 0u32;
     let mut seen = Vec::new();
     let dialed = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let counter = dialed.clone();
@@ -246,10 +245,7 @@ async fn no_token_means_no_connection_and_one_report() {
                 Err::<DuplexStream, _>(std::io::Error::from(std::io::ErrorKind::ConnectionRefused))
             }
         },
-        move || {
-            dials += 1;
-            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
-        },
+        || Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
         |item| {
             seen.push(item);
             false
