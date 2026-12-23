@@ -405,7 +405,7 @@ fn failed_write_is_retried() {
 #[test]
 fn writes_failing_past_retry_limit_leave_a_write_failed_gap() {
     let dir = TempDir::new("ingest");
-    let (sink, gate, path) = gated(&dir, 7);
+    let (sink, gate, path) = gated(&dir, 2);
     open_gate(&gate);
     let mut ingest = spawn(sink, u64::MAX, now_ms);
     let t0 = now_ms() / MIN * MIN;
@@ -414,7 +414,11 @@ fn writes_failing_past_retry_limit_leave_a_write_failed_gap() {
         offer_until_taken(&mut ingest, || tick(n + 1, t0 + n * MIN + 1_000));
         std::thread::sleep(Duration::from_millis(50));
     }
-    std::thread::sleep(Duration::from_millis(1_500));
+    std::thread::sleep(Duration::from_millis(2_500));
+    // Writes work again: the next minutes close and are written.
+    offer_until_taken(&mut ingest, || tick(11, t0 + 11 * MIN + 1_000));
+    offer_until_taken(&mut ingest, || tick(12, t0 + 12 * MIN + 1_000));
+    std::thread::sleep(Duration::from_millis(500));
     ingest.finish();
     let conn = rusqlite::Connection::open(&path).unwrap();
     let (from, to): (i64, i64) = conn
@@ -434,4 +438,52 @@ fn writes_failing_past_retry_limit_leave_a_write_failed_gap() {
         )
         .unwrap();
     assert!(kept >= 1, "later minutes not written");
+}
+
+#[test]
+fn write_failed_keeps_config_epochs_and_covers_dropped_findings() {
+    let dir = TempDir::new("ingest");
+    let (sink, gate, path) = gated(&dir, 2);
+    open_gate(&gate);
+    let mut ingest = spawn(sink, u64::MAX, now_ms);
+    let t0 = now_ms() / MIN * MIN;
+    offer_until_taken(&mut ingest, || Item::Connected { agent_start_ms: 1 });
+    offer_until_taken(&mut ingest, || {
+        stream(
+            t0,
+            r#"{"type":"capture_config","config":{"filter":"tcp","snaplen":65535}}"#,
+        )
+    });
+    // A finding whose capture minute is just before the first tick's.
+    offer_until_taken(&mut ingest, || {
+        stream(
+            t0 + 1_000,
+            &format!(
+                r#"{{"type":"finding","finding":{{"id":"f1","timestamp":"{}","severity":"warning","code":"x","summary":"x"}}}}"#,
+                t0 - 30_000
+            ),
+        )
+    });
+    for n in 0..10 {
+        offer_until_taken(&mut ingest, || tick(n + 1, t0 + n * MIN + 1_000));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(2_500));
+    ingest.finish();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let epochs: i64 = conn
+        .query_row("SELECT count(*) FROM config_epoch", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(epochs, 1, "the configuration epoch was dropped");
+    let from: i64 = conn
+        .query_row(
+            "SELECT from_ms FROM gap WHERE reason = 'write_failed'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        from as u64 <= t0 - MIN,
+        "gap starts after a dropped finding's minute"
+    );
 }

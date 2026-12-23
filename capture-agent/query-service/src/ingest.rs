@@ -22,6 +22,8 @@ pub const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Closed minutes kept for retry while summaries.db refuses writes; past
 /// this they are dropped and a `write_failed` gap stands for them.
 pub const RETRY_MINUTES: usize = 5;
+/// Rows of any kind kept for retry; past this the batch collapses too.
+pub const RETRY_ROWS: usize = 500_000;
 
 /// Where batches go: the store, or a test wrapper around it.
 pub trait Sink: SeriesLookup {
@@ -112,13 +114,31 @@ impl Ingest {
     }
 }
 
-/// What stays of a batch that could not be written: one gap over its
-/// minutes, plus its own gaps.
+fn rows(b: &Batch) -> usize {
+    b.rollups.len()
+        + b.bounds.len()
+        + b.hierarchy.len()
+        + b.service_times.len()
+        + b.findings.len()
+        + b.health.len()
+        + b.config_epochs.len()
+        + b.gaps.len()
+}
+
+/// What stays of a batch that could not be written: its gaps and
+/// configuration epochs (few and small; later rows refer to the epochs),
+/// plus one gap over every minute it held, findings' minutes included.
 fn write_failed(pending: &Batch) -> Batch {
-    let minutes = pending.health.iter().map(|h| h.minute_ms);
+    let minutes = pending
+        .health
+        .iter()
+        .map(|h| h.minute_ms)
+        .chain(pending.findings.iter().map(|f| f.minute_ms))
+        .chain(pending.rollups.iter().map(|r| r.minute_ms));
     let (from_ms, to_ms) = (minutes.clone().min(), minutes.max());
     let mut kept = Batch {
         gaps: pending.gaps.clone(),
+        config_epochs: pending.config_epochs.clone(),
         ..Batch::default()
     };
     if let (Some(from_ms), Some(to_ms)) = (from_ms, to_ms) {
@@ -126,7 +146,11 @@ fn write_failed(pending: &Batch) -> Batch {
             from_ms,
             to_ms: Some(to_ms + 60_000),
             reason: GapReason::WriteFailed.as_str(),
-            agent_start_ms: pending.health.first().map(|h| h.agent_start_ms),
+            agent_start_ms: pending
+                .health
+                .first()
+                .map(|h| h.agent_start_ms)
+                .or_else(|| pending.findings.first().map(|f| f.agent_start_ms)),
         });
     }
     kept
@@ -142,6 +166,7 @@ pub fn spawn<S: Sink + Send + 'static>(sink: S, cap_bytes: u64, now_ms: fn() -> 
             let mut aggregator = Aggregator::new();
             let mut pending = Batch::default();
             let mut last_write = Instant::now();
+            let mut last_failed = false;
             let mut last_prune: Option<Instant> = None;
             loop {
                 let open = match rx.recv_timeout(FLUSH_EVERY) {
@@ -155,15 +180,20 @@ pub fn spawn<S: Sink + Send + 'static>(sink: S, cap_bytes: u64, now_ms: fn() -> 
                 };
                 pending.append(aggregator.poll(Instant::now(), &mut sink));
                 let minute_closed = !pending.health.is_empty();
-                if !pending.is_empty()
-                    && (minute_closed || !open || last_write.elapsed() >= FLUSH_EVERY)
-                {
+                let due = last_write.elapsed() >= FLUSH_EVERY;
+                // After a failure, wait FLUSH_EVERY before trying again; on
+                // shutdown, always make a last attempt.
+                if !pending.is_empty() && (!open || due || (!last_failed && minute_closed)) {
                     match sink.write(&pending) {
-                        Ok(()) => pending = Batch::default(),
+                        Ok(()) => {
+                            pending = Batch::default();
+                            last_failed = false;
+                        }
                         Err(e) => {
                             // rusqlite's message names the failure, not row data.
                             eprintln!("netmon-query: summaries.db write failed: {e}");
-                            if pending.health.len() > RETRY_MINUTES {
+                            last_failed = true;
+                            if pending.health.len() > RETRY_MINUTES || rows(&pending) > RETRY_ROWS {
                                 pending = write_failed(&pending);
                             }
                         }
