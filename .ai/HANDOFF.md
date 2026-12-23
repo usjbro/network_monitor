@@ -1,3 +1,19 @@
+# KAN-422 stage 3 merged — 2026-12-23
+
+**Shipped:** #437 (`88a01eb`): client data layer stage 3 of 6 (Packets group). Plan `docs/superpowers/plans/2026-12-22-client-data-layer-stage3.md`.
+- `components/PacketsTab.tsx` reads packets, decrypted segments, findings, capture stats and the packet buffer limit from the layer; `PacketStreamView` unchanged.
+- `lib/datalayer/use-packet-nav.ts`: the IO drill (JAM-18 Task 4) and ladder-frame focus (KAN-130 P7), opened from other tabs; reads the layer at click time.
+- `timed` and `DrillHeader` moved to `lib/io-graph.ts`; `lib/datalayer` imports no component (SonarCloud S7788). `app/page.tsx` 948 lines.
+- The stage 1 clamp test (`page-command-bar-capture`, 10,050 packets) got a 30 s timeout: about 8 s on CI runners. It had also failed main's CI after #436.
+
+**Checks:** vitest 2,986 passed (5 known macOS `follow-replay-audit` failures); Playwright on production builds 12/12, relay-auth 5/5, dashboards 5/5; CI 10/10 on `cd6a53d`. Opus review 0 Critical/Important; `/code-review` and security review clean. Codex did not review (usage limit).
+
+**Left open (minors, KAN-422 comment 10329):** `usePacketNav` reads `packets` without retaining it (alive only through the page's F4 count; stage 6 must retain it); unused re-exports of `timed` and `DrillHeader`; packets-tab drill fixture cast `as never`.
+
+**Next:** KAN-422 stage 4 (Rollups group: EndpointsView, ProtocolMatrixView, ServiceTimeView). Worktree `.worktrees/dashboard-data-layer`, branch `KAN-422-stage4-rollups`.
+
+---
+
 # KAN-422 stage 2 merged — 2026-12-22
 
 **Shipped:** #436 (`73655d8`): client data layer stage 2 of 6 (Connections group). Plan `docs/superpowers/plans/2026-12-22-client-data-layer-stage2.md`.

@@ -24,9 +24,8 @@ import { DashboardView } from '@/components/DashboardView';
 import { LayerDetailView } from '@/components/LayerDetailView';
 import { PacketsTab } from '@/components/PacketsTab';
 import { FindingsPanel, type FindingNavigateTarget } from '@/components/FindingsPanel';
-import { ProtocolMatrixView } from '@/components/ProtocolMatrixView';
-import { ServiceTimeView } from '@/components/ServiceTimeView';
-import { EndpointsView } from '@/components/EndpointsView';
+import { HostsTab } from '@/components/HostsTab';
+import { TopologyTab } from '@/components/TopologyTab';
 import { InstallModal } from '@/components/InstallModal';
 import { SignInNotice } from '@/components/SignInNotice';
 import { DataLayerProvider } from '@/lib/datalayer/provider';
@@ -97,23 +96,12 @@ function TerminalAppInner() {
   const captureFileStatus = useSlice('captureFileStatus');
   const liveLayers = useSlice('liveLayers');
   const layers = useMemo(() => mergeLayerStats(liveLayers), [liveLayers]);
-  // JAM-13: measured protocol hierarchy. null until the agent's first
-  // protocol_hierarchy_update tick arrives — ProtocolMatrixView shows an
-  // honest "not yet measured" state for that gap, never a fabricated one.
-  const protocolHierarchy = useSlice('protocolHierarchy');
   // JAM-14/KAN-131: per-host/per-pair traffic rollups, aggregated in the agent
   // so totals survive flow eviction — see docs/wire-protocol.md's
   // endpoint_rollup/conversation_rollup events. Each tick's event carries a
   // bounded part of the agent's table and replaces the previous one wholesale.
+  // Read here for the F7 tab count; the Hosts tab reads its own rows.
   const endpoints = useSlice('endpoints');
-  const setEndpoints = layer.slice('endpoints').set;
-  const conversations = useSlice('conversations');
-  const setConversations = layer.slice('conversations').set;
-  // The rows as received, before enrichment, so a later result can be applied
-  // to them; empty unless that table is ready.
-  // JAM-15: per-protocol service response time, replaced wholesale each
-  // tick. null until the first service_time_update arrives.
-  const serviceTimes = useSlice('serviceTimes');
   // Capture health (issue #61) — null until the agent's first capture_stats
   // tick arrives, distinct from "zero drops so far" (a real, healthy state).
   const captureStats = useSlice('captureStats');
@@ -177,8 +165,6 @@ function TerminalAppInner() {
   const lastCompleteTickAt = useSlice('lastCompleteTickAt');
   const setStale = layer.slice('stale').set;
   const staleSince = useStaleSince();
-  // After interface_changed, until a tick from the new interface arrives.
-  const interfaceLoading = useSlice('interfaceLoading');
   // This tab's own losses (delivery_status), shown while they keep rising.
   const deliveryLoss = useSlice('deliveryLoss');
   // Tier B (opt-in decrypted TLS content) — same 100-entry cap discipline
@@ -198,15 +184,7 @@ function TerminalAppInner() {
 
   // Ownership enrichment (spec Components §7 and §1): the data layer's
   // EnrichmentController (lib/datalayer/enrichment.ts).
-  const {
-    mode: enrichmentMode,
-    disclosureText,
-    lookingUpIds,
-    unavailableIds,
-    requestLookup,
-    control: enrichmentControl,
-    dismissDisclosure,
-  } = useEnrichment();
+  const { disclosureText, control: enrichmentControl, dismissDisclosure } = useEnrichment();
   const controlSeq = useRef(new Map<string, number>());
 
   // KAN-129: the TCP graphs panel for one flow, polled from
@@ -285,14 +263,6 @@ function TerminalAppInner() {
     }
   };
 
-  // JAM-14: ownership lookup for an Endpoints-table row. Reuses
-  // requestLookup wholesale rather than a parallel implementation — there's
-  // no dedicated host-keyed wire event, so the host string itself stands in
-  // for connectionId (EnrichmentClient's cache is keyed by remoteAddr
-  // regardless, same as it already is for multiple per-flow lookups against
-  // one host today). The connection_enrichment handler applies the result to
-  // all matching endpoint/conversation rows by the event's remoteAddr.
-  const requestEndpointLookup = (host: string) => requestLookup(host, host);
 
   // GeoIP mode is opt-in and runtime-only (never persisted) — see
   // lib/geoip.ts and docs/geoip-protocol.md.
@@ -868,17 +838,7 @@ function TerminalAppInner() {
           )}
 
           {activeTab === 'hosts' && (
-            <EndpointsView
-              endpoints={endpoints}
-              staleSince={staleSince}
-              loading={interfaceLoading}
-              conversations={conversations}
-              theme={themeConfig}
-              enrichmentMode={enrichmentMode}
-              onRequestLookup={requestEndpointLookup}
-              lookingUpIds={lookingUpIds}
-              unavailableIds={unavailableIds}
-            />
+            <HostsTab theme={themeConfig} />
           )}
 
           {activeTab === 'packets' && (
@@ -886,20 +846,13 @@ function TerminalAppInner() {
           )}
 
           {activeTab === 'topology' && (
-            <div className="space-y-3">
-              <ProtocolMatrixView
-                layers={layers}
-                theme={themeConfig}
-                hierarchy={protocolHierarchy}
-                onSelectLayer={(num) => {
-                  setSelectedLayerNum(num);
-                  setActiveTab('layer');
-                }}
-              />
-              <div className="px-3 pb-3">
-                <ServiceTimeView summaries={serviceTimes} theme={themeConfig} />
-              </div>
-            </div>
+            <TopologyTab
+              theme={themeConfig}
+              onSelectLayer={(num) => {
+                setSelectedLayerNum(num);
+                setActiveTab('layer');
+              }}
+            />
           )}
 
           {activeTab === 'io' && (
