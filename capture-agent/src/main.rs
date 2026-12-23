@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, watch};
+mod feed_connection;
 
 const MAX_TLS_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TLS_ACTIVE_DIRECTIONS: usize = 1024;
@@ -4485,6 +4486,9 @@ async fn main() -> std::io::Result<()> {
             .map_err(credential_error)?,
     );
     let admission = Arc::new(Admission::new());
+    // KAN-447: the read-only feed credential, behind AGENT_FEED_CREDENTIAL=1.
+    let agent_start_ms = wall_clock_ms();
+    let feed_credential = publish_feed_credential();
     println!("capture-agent: listening on 127.0.0.1:9990");
 
     loop {
@@ -4501,6 +4505,7 @@ async fn main() -> std::io::Result<()> {
         };
         let admission = admission.clone();
         let credential = credential.clone();
+        let feed_credential = feed_credential.clone();
         let paused = paused.clone();
         let keylog_watcher = keylog_watcher.clone();
         let decrypt_state = decrypt_state.clone();
@@ -4524,10 +4529,38 @@ async fn main() -> std::io::Result<()> {
         tokio::spawn(async move {
             let (read_half, mut write_half) = socket.into_split();
             let mut reader = BufReader::new(read_half);
-            if control_auth::verify_peer(&mut reader, credential.token(), None)
-                .await
-                .is_err()
+            let role = match control_auth::verify_peer(
+                &mut reader,
+                credential.token(),
+                feed_credential.as_deref().map(PublishedCredential::token),
+            )
+            .await
             {
+                Ok(role) => role,
+                Err(_) => return,
+            };
+            if role == control_auth::AuthRole::Feed {
+                let Ok(_authenticated) = admission.try_authenticated() else {
+                    return;
+                };
+                let Ok(_feed) = admission.try_feed() else {
+                    return;
+                };
+                if control_auth::write_feed_ack(&mut write_half, agent_start_ms)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                drop(pending);
+                let shared = feed_connection::FeedShared {
+                    state_tx,
+                    trace_tx,
+                    relay_lagged_events,
+                    capture_config_state,
+                    provenance: provenance_on,
+                };
+                feed_connection::serve_feed(reader, write_half, &shared).await;
                 return;
             }
             let _authenticated = match admission.try_authenticated() {
@@ -4566,6 +4599,39 @@ async fn main() -> std::io::Result<()> {
             };
             serve_connection(reader, write_half, &shared).await;
         });
+    }
+}
+
+/// KAN-447: publishes the feed credential when `AGENT_FEED_CREDENTIAL=1`. Any
+/// failure is one stderr line (path and reason, never the token) and the agent
+/// runs on without it: the feed never stops capture.
+fn publish_feed_credential() -> Option<Arc<PublishedCredential>> {
+    if std::env::var("AGENT_FEED_CREDENTIAL").as_deref() != Ok("1") {
+        return None;
+    }
+    let root = std::env::var_os("NETMON_QUERY_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(control_auth::DEFAULT_QUERY_ROOT));
+    let shown = root.join("feed").join("agent-feed-token");
+    let group = std::env::var("NETMON_QUERY_GROUP").unwrap_or_else(|_| "netmon-query".into());
+    let published = control_auth::feed_credential_path_in(&root).and_then(|path| {
+        let gid = control_auth::group_gid(&group)?;
+        PublishedCredential::publish_with(
+            &path,
+            AgentToken::generate()?,
+            &control_auth::CredentialPolicy::feed(gid),
+        )
+    });
+    match published {
+        Ok(credential) => Some(Arc::new(credential)),
+        Err(e) => {
+            eprintln!(
+                "capture-agent: feed credential unavailable at {}: {:?}; continuing without it",
+                shown.display(),
+                e.kind()
+            );
+            None
+        }
     }
 }
 
