@@ -37,6 +37,39 @@ pub fn is_feed_line(line: &str) -> bool {
     event_type(line).is_some_and(|name| FEED_EVENT_TYPES.contains(&name))
 }
 
+/// KAN-447: the fixed summary a feed connection gets for each finding code.
+/// A finding's own summary can carry request-derived text (an HTTP target
+/// with its query string), and the feed's consumer stores findings on disk.
+fn feed_finding_summary(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "retransmission" => "TCP retransmission",
+        "connection-reset" => "TCP connection reset",
+        "malformed-frame" => "malformed frame",
+        "unanswered-request" => "request with no response",
+        _ => return None,
+    })
+}
+
+/// The line to write to a feed connection, or `None` to withhold it. Every
+/// allowlisted line passes unchanged except `finding`, whose summary is
+/// replaced by its code's fixed text; a finding with an unknown code, or one
+/// that doesn't parse, is withheld.
+pub fn feed_line(line: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if !is_feed_line(line) {
+        return None;
+    }
+    if event_type(line) != Some("finding") {
+        return Some(std::borrow::Cow::Borrowed(line));
+    }
+    let mut value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let finding = value.get_mut("finding")?.as_object_mut()?;
+    let summary = feed_finding_summary(finding.get("code")?.as_str()?)?;
+    finding.insert("summary".into(), summary.into());
+    let mut out = serde_json::to_string(&value).ok()?;
+    out.push('\n');
+    Some(std::borrow::Cow::Owned(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,5 +189,79 @@ mod tests {
         ] {
             assert!(!is_feed_line(line), "{line}");
         }
+    }
+
+    fn finding_line(code: crate::wire::FindingCode, summary: &str) -> String {
+        encode_event(&AgentEvent::Finding {
+            finding: Box::new(crate::wire::FindingJson {
+                id: "f-1".into(),
+                timestamp: "2026-12-23T10:00:00.000Z".into(),
+                severity: crate::wire::Severity::Warning,
+                code,
+                summary: summary.into(),
+                frame_id: Some("pkt-1".into()),
+                flow_id: Some("Tcp-a".into()),
+                field_provenance: None,
+            }),
+        })
+    }
+
+    #[test]
+    fn finding_summary_never_reaches_feed() {
+        // KAN-447: a finding's summary can carry request-derived text (an
+        // HTTP target with its query string); the feed's consumer stores
+        // findings, so the feed gets a fixed summary per code instead.
+        let line = finding_line(
+            crate::wire::FindingCode::UnansweredRequest,
+            "no HTTP response to GET /x?token=secret within 30 s",
+        );
+        let out = feed_line(&line).expect("findings are allowlisted");
+        assert!(!out.contains("secret") && !out.contains("/x"), "{out}");
+        assert!(out.ends_with('\n'));
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["type"], "finding");
+        assert_eq!(value["finding"]["summary"], "request with no response");
+        assert_eq!(value["finding"]["code"], "unanswered-request");
+        assert_eq!(value["finding"]["id"], "f-1");
+        assert_eq!(value["finding"]["frameId"], "pkt-1");
+        assert_eq!(value["finding"]["flowId"], "Tcp-a");
+        assert_eq!(value["finding"]["severity"], "warning");
+    }
+
+    #[test]
+    fn every_finding_code_has_a_fixed_summary() {
+        use crate::wire::FindingCode::*;
+        for (code, text) in [
+            (Retransmission, "TCP retransmission"),
+            (ConnectionReset, "TCP connection reset"),
+            (MalformedFrame, "malformed frame"),
+            (UnansweredRequest, "request with no response"),
+        ] {
+            let line = finding_line(code, "anything 10.0.0.1:443");
+            let out = feed_line(&line).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(value["finding"]["summary"], text);
+        }
+    }
+
+    #[test]
+    fn unknown_or_malformed_finding_is_withheld() {
+        assert!(feed_line(
+            "{\"type\":\"finding\",\"finding\":{\"code\":\"new-code\",\"summary\":\"s\"}}\n"
+        )
+        .is_none());
+        assert!(feed_line("{\"type\":\"finding\",\"x\":1}\n").is_none());
+        assert!(feed_line("{\"type\":\"finding\",not json\n").is_none());
+    }
+
+    #[test]
+    fn other_allowlisted_lines_pass_unchanged() {
+        let begin = encode_event(&AgentEvent::TickBegin {
+            tick: 1,
+            interface_epoch: 0,
+            agent_time_ms: 2,
+        });
+        assert_eq!(feed_line(&begin).as_deref(), Some(begin.as_str()));
+        assert!(feed_line("{\"type\":\"packet\"}\n").is_none());
     }
 }

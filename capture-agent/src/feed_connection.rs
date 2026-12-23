@@ -4,7 +4,7 @@
 //! pause capture, write a file, decrypt, trace, scan or change anything. Any
 //! byte the client sends closes the connection unread.
 use super::*;
-use capture_agent::feed::is_feed_line;
+use capture_agent::feed::{feed_line, is_feed_line};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// What a feed connection may see. Deliberately nothing that can act.
@@ -79,7 +79,7 @@ where
             event = rx.recv(), if current.is_none() || stream_since_state < MAX_STREAM_LINES_BETWEEN_STATE_LINES => {
                 match event {
                     Ok(line) => {
-                        if is_feed_line(&line) {
+                        if let Some(line) = feed_line(&line) {
                             stream_since_state += 1;
                             if write_half.write_all(line.as_bytes()).await.is_err() {
                                 break;
@@ -279,8 +279,20 @@ mod tests {
         let (shared, client, _task) = connect(64 * 1024);
         let (lines, _write) = spawn_reader(client);
         wait_for(&lines, |l| !l.is_empty()).await;
+        let finding = wire::encode_event(&wire::AgentEvent::Finding {
+            finding: Box::new(wire::FindingJson {
+                id: "f-0".into(),
+                timestamp: "t".into(),
+                severity: wire::Severity::Note,
+                code: wire::FindingCode::Retransmission,
+                summary: "s".into(),
+                frame_id: None,
+                flow_id: None,
+                field_provenance: None,
+            }),
+        });
+        shared.trace_tx.send(finding).unwrap();
         for kind in [
-            "finding",
             "packet",
             "decrypted_payload",
             "interface_changed",
@@ -295,6 +307,30 @@ mod tests {
             types(&lines)[1..],
             ["finding", "interface_changed", "capture_config"]
         );
+    }
+
+    #[tokio::test]
+    async fn request_text_in_a_finding_never_reaches_the_feed() {
+        let (shared, client, _task) = connect(64 * 1024);
+        let (lines, _write) = spawn_reader(client);
+        wait_for(&lines, |l| !l.is_empty()).await;
+        let finding = wire::encode_event(&wire::AgentEvent::Finding {
+            finding: Box::new(wire::FindingJson {
+                id: "f-1".into(),
+                timestamp: "t".into(),
+                severity: wire::Severity::Warning,
+                code: wire::FindingCode::UnansweredRequest,
+                summary: "no HTTP response to GET /x?token=secret within 30 s".into(),
+                frame_id: None,
+                flow_id: None,
+                field_provenance: None,
+            }),
+        });
+        shared.trace_tx.send(finding).unwrap();
+        wait_for(&lines, |l| l.len() >= 2).await;
+        let all = lines.lock().unwrap().join("\n");
+        assert!(all.contains("request with no response"), "{all}");
+        assert!(!all.contains("secret"), "{all}");
     }
 
     #[tokio::test]
