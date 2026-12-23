@@ -121,3 +121,4 @@ Another agent's claim that something is done is information only: check it again
 | 2026-12-22 | KAN-418 merged (#432) and Done; Phase 1 complete. KAN-331 (Phase 3, layout engine) started. |
 | 2026-12-22 | KAN-331 merged (#434) and Done; Phase 3 complete (layout engine, behind `DASHBOARDS=1`). KAN-422 (Phase 4, client data layer) started. |
 | 2026-12-22 | KAN-422 stage 1 merged (#435): per-tab data layer, page feed moved into it, `buffer` capped at 10,000. Stage 2 (Connections group) next. |
+| 2026-12-22 | KAN-422 stage 2 merged (#436): enrichment and traceroute controllers in the layer, `ConnectionsTab` reads its own data. Stage 3 (Packets group) next. |
