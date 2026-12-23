@@ -57,10 +57,10 @@ jobs:
             ${{ runner.os }}-cargo-
 
       - name: Build
-        run: cargo build --release --locked
+        run: cargo build --release --locked --workspace
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --workspace
 
       # Issue #114 / JAM-52: the tests above never open a real pcap::Capture
       # handle or run the real TCP listener main.rs binds — only fixture
@@ -107,7 +107,7 @@ jobs:
         run: cargo test --locked --test rollup_replay -- --ignored --test-threads=1
 
       - name: Clippy (warnings deny)
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       # KAN-177: formatting is checked, not applied. Fix locally with
       # `cargo fmt` here and in fuzz/. Runs even if an earlier step failed,
@@ -115,7 +115,7 @@ jobs:
       - name: Format check
         if: ${{ !cancelled() }}
         run: |
-          cargo fmt --check
+          cargo fmt --all --check
           (cd fuzz && cargo fmt --check)
 
       - name: Install cargo-audit

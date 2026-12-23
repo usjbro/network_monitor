@@ -75,6 +75,10 @@ Three later sub-projects extended the agent in place, each opt-in and each with 
 
 See [wire-protocol.md](wire-protocol.md) for the `decrypted_payload` and `traceroute_hop` event shapes these produce.
 
+### 1a. `capture-agent/query-service/` — the query process (KAN-447, in progress)
+
+`netmon-query` is a separate Rust process in the agent's Cargo workspace. It doesn't link the agent's library, so it carries no capture, TLS or decryption code. It reads the agent's read-only feed (`AGENT_FEED_CREDENTIAL=1`; see [wire-protocol.md](wire-protocol.md), "Feed credential") and keeps per-minute summary history in `QUERY_ROOT/query/summaries.db` (SQLite, 72 hours or a 2 GiB cap). It doesn't yet serve queries, and doesn't yet run under its own account; those come in later stages (`docs/superpowers/specs/2026-12-23-query-service-part1-design.md`).
+
 ### 2. The Next.js relay — unprivileged
 
 - `lib/agent-client.ts` — a Node `net.Socket` client that connects to the agent, parses its NDJSON stream (handling TCP chunk boundaries splitting a JSON object across reads), and re-emits `'event'`/`'status'` on an `EventEmitter`. Reconnects automatically if the agent isn't running or drops, with a guard against the classic "both `error` and `close` fire, doubling reconnect attempts" bug.

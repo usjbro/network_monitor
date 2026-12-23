@@ -13,6 +13,7 @@ Build and maintain Network Monitor from verified repository code, approved requi
 **Single-host mode (built, the only mode today):**
 
 - `capture-agent/`: the Rust capture agent. It captures and parses traffic with `pcap` and serves loopback-only NDJSON on `127.0.0.1:9990`, behind a per-launch control token.
+- `capture-agent/query-service/`: `netmon-query`, a separate Rust process (KAN-447) in the same Cargo workspace. It reads the agent's read-only feed and keeps per-minute summary history in SQLite. No account, installer or query API yet.
 - `lib/agent-client.ts` is the relay. It connects to the agent; `app/api/stream/route.ts` sends SSE to the browser and `app/api/control/route.ts` forwards controls.
 - `app/`, `components/`, `lib/`: the Next.js 16 / React 19 UI. `lib/datalayer/` holds client state (the live feed, slices, hooks and controllers), `app/page.tsx` lays out the tabs, `lib/agent-mapping.ts` maps wire events, and `lib/types.ts` defines domain types.
 - `deploy/`: the Caddy/mTLS front door, the only route for LAN access. `macos-app/` is the native viewer, which authenticates with a client certificate.
@@ -65,7 +66,7 @@ Run the checks that apply to what you changed (CI runs them all; `CONTRIBUTING.m
 
 ```sh
 npx vitest run && ./node_modules/.bin/tsc --noEmit && npm run lint     # tests (web)
-(cd capture-agent && cargo fmt --check && (cd fuzz && cargo fmt --check) && cargo test --locked && cargo clippy --all-targets --locked -- -D warnings)  # tests (Rust)
+(cd capture-agent && cargo fmt --all --check && (cd fuzz && cargo fmt --check) && cargo test --locked --workspace && cargo clippy --workspace --all-targets --locked -- -D warnings)  # tests (Rust)
 node .github/scripts/check-agent-docs-sync.mjs                           # Standing Rules sync
 node scripts/protocols/check-catalog.mjs                                 # protocol catalog vs docs/protocols/decoders.json
 deploy/test-mtls-rejection.sh                                            # exposure: after any deploy/ change
