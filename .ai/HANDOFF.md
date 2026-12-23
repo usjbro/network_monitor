@@ -1,3 +1,19 @@
+# KAN-422 stage 2 merged — 2026-12-22
+
+**Shipped:** #436 (`73655d8`): client data layer stage 2 of 6 (Connections group). Plan `docs/superpowers/plans/2026-12-22-client-data-layer-stage2.md`.
+- `layer.enrichment` (`EnrichmentController`: lookups with 25 s timeout, mode, disclosure, clear rules) and `layer.traceroute` (`TracerouteController`: start, restore the previous trace on refusal) replace page state; slice `controlError` holds the banner text.
+- Hooks `useEnrichment`, `useTraceroute`, `useStaleSince`, `useTcpGraphs(live)`, `useFollowStream()`; pure `captureDegraded(stats)`.
+- `components/ConnectionsTab.tsx` reads its own data; the existing views keep their props. `app/page.tsx` is 996 lines.
+- `PanelTab` moved to `lib/tcp-graphs.ts` (SonarCloud S7788: `lib/` must not import `components/`).
+
+**Checks:** vitest 2,974 passed (5 known macOS `follow-replay-audit` failures); Playwright on production builds 12/12, relay-auth 5/5, dashboards 5/5; Follow Stream acceptance 18/18 browser, 4/4 cargo (live recapture not run: Linux only). CI 10/10. Opus review 0 Critical/Important; `/code-review` and `/security-review` clean. Codex did not review (usage limit).
+
+**Left open (minors, KAN-422 comment 10328):** failed-POST half of two lookups untested; hooks return new functions each render; two forwarding helpers in the page; `DataLayer.stop()` leaves lookup timers pending. `lib/datalayer/feed.ts` still imports `timed` from `components/IoGraphView` (same Sonar rule; move in stage 3).
+
+**Next:** KAN-422 stage 3 (Packets group). Worktree `.worktrees/dashboard-data-layer`, branch `KAN-422-stage3-packets`.
+
+---
+
 # KAN-422 stage 1 merged — 2026-12-22
 
 **Shipped:** #435 (`cb11ef9`): client data layer stage 1 of 6 (core and feed). Spec `docs/superpowers/specs/2026-12-22-client-data-layer-design.md`.

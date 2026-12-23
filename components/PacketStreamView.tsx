@@ -22,23 +22,10 @@ import { useProtocolNames } from '@/components/ProtocolNamesContext';
 import { downloadBlob, packetsToJson } from '@/lib/export';
 import type { CompiledDisplayFilter } from '@/lib/display-filter';
 import { answeredBy, formatServiceTime, responseLinkOf } from '@/lib/service-time';
-import { describeDrill, type DrillInfo } from '@/lib/io-graph';
+import { describeDrill, type DrillHeader } from '@/lib/io-graph';
 
-/** An IO graph click-through (JAM-18 Task 4): the agent's counts for the interval. */
-export interface DrillHeader {
-  info: DrillInfo;
-  /** The series filter source, as shown in the header. */
-  filter: string;
-  /**
-   * Set when the series filter does not compile in the browser's evaluator
-   * (the agent's accepted it). The view then lists every packet in the time
-   * range and says the filter was not applied, rather than counting k
-   * against a filter it could not evaluate.
-   */
-  filterError?: string;
-  /** For tests: the time zone the interval bounds are shown in. */
-  timeZone?: string;
-}
+// DrillHeader moved to lib/io-graph.ts (KAN-422: lib/ must not import components/).
+export type { DrillHeader } from '@/lib/io-graph';
 
 interface PacketStreamViewProps {
   packets: PacketFrame[];

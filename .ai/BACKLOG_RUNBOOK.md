@@ -162,3 +162,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-22: KAN-418 merged (#432, `a333b2b`) and Done; minors in KAN-446. parse5 audit fix #433. KAN-331 (layout engine) started; spec and plan to James first.
 - 2026-12-22: KAN-331 merged (#434, `18ecb36`) and Done; minors in KAN-446. Next: KAN-422 (client data layer); spec and plan to James first.
 - 2026-12-22: KAN-422 stage 1 (data layer core and feed) merged (#435, `cb11ef9`); minors in KAN-422 comment 10327. Next: stage 2 (Connections group).
+- 2026-12-22: KAN-422 stage 2 (Connections group) merged (#436, `73655d8`); minors in KAN-422 comment 10328. Next: stage 3 (Packets group).

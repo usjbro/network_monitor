@@ -22,7 +22,7 @@ import { mergeLayerStats } from '@/lib/agent-mapping';
 import { HeaderBar } from '@/components/HeaderBar';
 import { DashboardView } from '@/components/DashboardView';
 import { LayerDetailView } from '@/components/LayerDetailView';
-import { PacketStreamView, type DrillHeader } from '@/components/PacketStreamView';
+import { PacketsTab } from '@/components/PacketsTab';
 import { FindingsPanel, type FindingNavigateTarget } from '@/components/FindingsPanel';
 import { ProtocolMatrixView } from '@/components/ProtocolMatrixView';
 import { ServiceTimeView } from '@/components/ServiceTimeView';
@@ -43,8 +43,9 @@ import {
 import { CommandLineBar } from '@/components/CommandLineBar';
 import { compileDisplayFilter, type CompiledDisplayFilter } from '@/lib/display-filter';
 import { IoGraphView, type SetIoSeriesMessage } from '@/components/IoGraphView';
-import { drillDown, type IoInterval } from '@/lib/io-graph';
+import type { IoInterval } from '@/lib/io-graph';
 import { useTcpGraphs } from '@/lib/datalayer/use-tcp-graphs';
+import { usePacketNav } from '@/lib/datalayer/use-packet-nav';
 import { useFollowStream } from '@/lib/datalayer/use-follow-stream';
 
 // KAN-314: a tab with no complete tick for longer than this is stale.
@@ -74,14 +75,9 @@ function TerminalAppInner() {
   // arrays mutated in place by the feed); its version re-renders.
   const ioStatus = useSlice('ioStatus');
   const { history: ioHistory, version: ioVersion } = useSlice('io');
-  // JAM-18 Task 4: an IO graph interval opened in the Packets view. While
-  // set, it replaces the shared display filter there with the series' own
-  // filter (the shared filter itself is left as it was).
-  const [ioDrill, setIoDrill] = useState<{
-    timeRange: { fromMs: number; toMs: number };
-    header: DrillHeader;
-    predicate?: CompiledDisplayFilter;
-  } | null>(null);
+  // JAM-18 Task 4 / KAN-130 P7: an IO graph interval or a ladder frame
+  // opened in the Packets view (lib/datalayer/use-packet-nav.ts).
+  const packetNav = usePacketNav();
   const [selectedLayerNum, setSelectedLayerNum] = useState<OSILayerNumber>(7);
   const [selectedTheme, setSelectedTheme] = useState<TerminalTheme>('sophisticated');
   const [isPaused, setIsPaused] = useState(false);
@@ -191,13 +187,6 @@ function TerminalAppInner() {
   const decryptedSegments = useSlice('decryptedSegments');
   const setDecryptedSegments = layer.slice('decryptedSegments').set;
 
-  // How many recent items this browser tab keeps, per view (JAM-6/GitHub
-  // #73's `buffer packets|connections|decrypted <n>` command-bar verbs).
-  // Purely client-side, held by the data layer (KAN-422, at most
-  // BUFFER_CEILING), and never sent to the agent — the agent's own
-  // flow-table ceiling is `MAX_FLOWS`, a separate, server-side knob.
-  const { packets: packetBufferLimit } = useSlice('bufferLimits');
-
   // KAN-314: no complete tick for over STALE_AFTER_MS marks the tables
   // stale; StaleMarker counts the seconds itself, so the page re-renders
   // once when it goes stale, not every second.
@@ -225,21 +214,12 @@ function TerminalAppInner() {
   // Polled only while it is on screen: the panel lives in the Sockets tab.
   const tcpGraphsLive = agentConnected && !isPaused && activeTab === 'connections';
   const tcpGraphs = useTcpGraphs(tcpGraphsLive);
-  // KAN-130 plan P7: a frame the Packets view is asked to select.
-  const [focusPacketId, setFocusPacketId] = useState<string | undefined>(undefined);
-  const clearFocusPacket = useCallback(() => setFocusPacketId(undefined), []);
   // KAN-130 spec D4 / plan P7: a linked ladder arrow opens its frame in the
-  // Packets view. The lookup is repeated here, at click time.
+  // Packets view. The lookup is repeated at click time.
   const openLadderFrame = (packetId: string): string | null => {
-    const target = packets.find((p) => p.id === packetId);
-    if (!target) return 'This frame has left the packet view.';
-    if (displayFilter?.predicate && !displayFilter.predicate({ kind: 'packet', packet: target })) {
-      return 'That frame is hidden by the display filter.';
-    }
-    setIoDrill(null);
-    setFocusPacketId(packetId);
-    setActiveTab('packets');
-    return null;
+    const refusal = packetNav.openFrame(packetId, displayFilter?.predicate);
+    if (refusal === null) setActiveTab('packets');
+    return refusal;
   };
 
   // KAN-105: sign-in state. A 401 from any API call reports signed-out; a
@@ -261,22 +241,9 @@ function TerminalAppInner() {
   }, [setSignInState]);
 
 
-  // JAM-18 Task 4: open one series' interval in the Packets view, with the
-  // agent's counts for it captured now (the header compares them with the
-  // packets buffered, which it recounts on every render).
+  // JAM-18 Task 4: open one series' interval in the Packets view.
   const openIoDrill = (seriesId: string, interval: IoInterval, startMs: number) => {
-    const info = drillDown(ioHistory, seriesId, interval, startMs);
-    if (!info) return;
-    const filter = ioStatus?.series.find((s) => s.id === seriesId)?.filter ?? '';
-    let predicate: CompiledDisplayFilter | undefined;
-    let filterError: string | undefined;
-    if (filter.trim()) {
-      const compiled = compileDisplayFilter(filter);
-      if (compiled.ok) predicate = compiled.predicate;
-      else filterError = `${compiled.error.message} at position ${compiled.error.position}`;
-    }
-    setIoDrill({ timeRange: { fromMs: info.fromMs, toMs: info.toMs }, header: { info, filter, filterError }, predicate });
-    setActiveTab('packets');
+    if (packetNav.openDrill(seriesId, interval, startMs)) setActiveTab('packets');
   };
 
   // JAM-18: replaces the agent's shared IO graph series set. The route
@@ -915,22 +882,7 @@ function TerminalAppInner() {
           )}
 
           {activeTab === 'packets' && (
-            <PacketStreamView
-              packets={packets}
-              theme={themeConfig}
-              onClearPackets={() => setPackets([])}
-              decryptedSegments={decryptedSegments}
-              totalObserved={captureStats?.received}
-              bufferLimit={packetBufferLimit}
-              displayFilter={ioDrill ? ioDrill.predicate : displayFilter?.predicate}
-              displayFilterExpression={ioDrill ? ioDrill.header.filter : displayFilter?.expression}
-              findings={findings}
-              timeRange={ioDrill?.timeRange}
-              drillHeader={ioDrill?.header}
-              onClearDrill={() => setIoDrill(null)}
-              focusPacketId={focusPacketId}
-              onFocusHandled={clearFocusPacket}
-            />
+            <PacketsTab theme={themeConfig} displayFilter={displayFilter} nav={packetNav} />
           )}
 
           {activeTab === 'topology' && (

@@ -646,3 +646,37 @@ export function describeDrill(info: DrillInfo, k: number, opts: { filter: string
   if (info.lossy) detail.push('Frames were lost before counting in this interval (dropped by the kernel or interface, unparseable, or skipped), so the agent\'s count is itself incomplete.');
   return { headline, detail };
 }
+
+/**
+ * Runs `fn`, recording its duration as a performance measure (read by the
+ * e2e frame-budget check). Best effort where measure() is unavailable.
+ */
+export function timed<T>(name: string, fn: () => T): T {
+  const perf = typeof performance !== 'undefined' ? performance : null;
+  const t0 = perf ? perf.now() : 0;
+  const result = fn();
+  if (perf && typeof perf.measure === 'function') {
+    try {
+      perf.measure(name, { start: t0, end: perf.now() });
+    } catch {
+      // older engines
+    }
+  }
+  return result;
+}
+
+/** An IO graph click-through (JAM-18 Task 4): the agent's counts for the interval. */
+export interface DrillHeader {
+  info: DrillInfo;
+  /** The series filter source, as shown in the header. */
+  filter: string;
+  /**
+   * Set when the series filter does not compile in the browser's evaluator
+   * (the agent's accepted it). The view then lists every packet in the time
+   * range and says the filter was not applied, rather than counting k
+   * against a filter it could not evaluate.
+   */
+  filterError?: string;
+  /** For tests: the time zone the interval bounds are shown in. */
+  timeZone?: string;
+}
