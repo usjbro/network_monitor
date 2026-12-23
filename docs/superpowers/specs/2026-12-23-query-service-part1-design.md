@@ -1,6 +1,6 @@
 # KAN-447: query service part 1 — design
 
-**Status:** draft for James, 2026-12-23.
+**Status:** approved by James in chat, 2026-12-23.
 **Issue:** KAN-447, split from KAN-328 on 2026-12-23 with James's approval. Blocks KAN-327 and KAN-328.
 **Parent design:** `2026-12-14-analytics-architecture-baseline-design.md` (KAN-326, approved 2026-12-14). This document implements its phased plan, step 3. Where this document is silent, the baseline governs. Where they disagree, this document says so explicitly.
 
