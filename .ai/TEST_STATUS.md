@@ -1,3 +1,14 @@
+# KAN-422 client data layer, stage 5 (Overview group) — 2026-12-23
+
+Branch `KAN-422-stage5-overview`, macOS, local:
+
+- New tests: DashboardTab 2, LayerTab 1, IoTab 2, FindingsTab 1, StatusBanners 4. Existing page, dashboard, layer-detail, IO graph and findings tests unchanged. `app/page.tsx` 703 lines.
+- Web: `vitest run` 3,002 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). The 18 page test files: 261 passed. `tsc --noEmit`, `npm run lint`: pass.
+- Playwright, production builds (`E2E_PRODUCTION=1`): default 12 passed (IO graph key update median 3.4 ms, live ingest+compute 2.1 ms; TCP graphs 2.5 ms); relay-auth 5 passed; dashboards 5 passed.
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing. `lib/` imports no component. No Rust or Follow Stream change.
+
+---
+
 # KAN-422 client data layer, stage 4 (Rollups group) — 2026-12-23
 
 Branch `KAN-422-stage4-rollups`, macOS, local:
