@@ -20,28 +20,37 @@ pub(crate) struct FeedShared {
     pub(crate) provenance: bool,
 }
 
-/// One line, or false if it failed or made no progress within
-/// `FEED_WRITE_TIMEOUT`.
-async fn write_line<W: AsyncWrite + Unpin>(write_half: &mut W, bytes: &[u8]) -> bool {
-    matches!(
-        tokio::time::timeout(FEED_WRITE_TIMEOUT, write_half.write_all(bytes)).await,
-        Ok(Ok(()))
-    )
+/// One line, or false if it failed, made no progress within
+/// `FEED_WRITE_TIMEOUT`, or the client sent anything meanwhile: input closes
+/// the connection even while a write is blocked.
+async fn write_line<R, W>(reader: &mut R, write_half: &mut W, bytes: &[u8]) -> bool
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut byte = [0u8; 1];
+    tokio::select! {
+        biased;
+        _ = reader.read(&mut byte) => false,
+        written = tokio::time::timeout(FEED_WRITE_TIMEOUT, write_half.write_all(bytes)) => {
+            matches!(written, Ok(Ok(())))
+        }
+    }
 }
 
-/// `write_capture_config`, under the same timeout.
-async fn write_config<W: AsyncWrite + Unpin>(
+/// The current `capture_config`, under the same rules.
+async fn write_config<R, W>(
+    reader: &mut R,
     write_half: &mut W,
     capture_config_state: &Mutex<wire::CaptureConfigJson>,
-) -> bool {
-    matches!(
-        tokio::time::timeout(
-            FEED_WRITE_TIMEOUT,
-            write_capture_config(write_half, capture_config_state)
-        )
-        .await,
-        Ok(Ok(()))
-    )
+) -> bool
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let config = capture_config_state.lock().unwrap().clone();
+    let line = wire::encode_event(&wire::AgentEvent::CaptureConfig { config });
+    write_line(reader, write_half, line.as_bytes()).await
 }
 
 pub(crate) async fn serve_feed<R, W>(mut reader: R, mut write_half: W, shared: &FeedShared)
@@ -69,7 +78,7 @@ where
     let mut status_timer = tokio::time::interval(DELIVERY_STATUS_INTERVAL);
     status_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // The capture filter and snap length, which no tick carries.
-    if !write_config(&mut write_half, capture_config_state).await {
+    if !write_config(&mut reader, &mut write_half, capture_config_state).await {
         return;
     }
     let mut byte = [0u8; 1];
@@ -96,7 +105,7 @@ where
                         field_provenance: provenance
                             .then(|| wire::delivery_status_provenance(false)),
                     });
-                    if !write_line(&mut write_half, status.as_bytes()).await {
+                    if !write_line(&mut reader, &mut write_half, status.as_bytes()).await {
                         break;
                     }
                 }
@@ -106,7 +115,7 @@ where
                     Ok(line) => {
                         if let Some(line) = feed_line(&line) {
                             stream_since_state += 1;
-                            if !write_line(&mut write_half, line.as_bytes()).await {
+                            if !write_line(&mut reader, &mut write_half, line.as_bytes()).await {
                                 break;
                             }
                         }
@@ -116,7 +125,7 @@ where
                         stream_dropped += skipped;
                         stream_since_state += 1;
                         // A lost capture_config change is sent again here.
-                        if !write_config(&mut write_half, capture_config_state).await {
+                        if !write_config(&mut reader, &mut write_half, capture_config_state).await {
                             break;
                         }
                     }
@@ -132,7 +141,7 @@ where
                 }
                 if *index < state.lines.len() {
                     stream_since_state = 0;
-                    if !write_line(&mut write_half, state.lines[*index].as_bytes()).await {
+                    if !write_line(&mut reader, &mut write_half, state.lines[*index].as_bytes()).await {
                         break;
                     }
                     *index += 1;
@@ -374,6 +383,26 @@ mod tests {
             .expect("the stalled feed connection closed")
             .unwrap();
         drop(client);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn input_closes_even_while_a_write_is_blocked() {
+        // Real time: the client stops reading until the agent's write blocks,
+        // then sends a byte. Close-on-input must not wait for the 30 s
+        // write timeout.
+        let (shared, client, task) = connect(256);
+        for n in 1..=50 {
+            shared
+                .state_tx
+                .send_replace(Some(tick(n, &["capture_stats"; 20])));
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let (_read, mut write) = tokio::io::split(client);
+        write.write_all(b"x").await.unwrap();
+        timeout(Duration::from_secs(2), task)
+            .await
+            .expect("closed on input without waiting for the write timeout")
+            .unwrap();
     }
 
     #[tokio::test]
