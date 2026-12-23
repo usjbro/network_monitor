@@ -7,6 +7,11 @@ edition = "2021"
 [package.metadata]
 cargo-fuzz = true
 
+# KAN-447: capture-agent/ is now a Cargo workspace. This crate stays its own
+# workspace, with its own lockfile (cargo-fuzz's usual layout).
+[workspace]
+members = ["."]
+
 [dependencies]
 libfuzzer-sys = "0.4"
 # KAN-110 Task 3c-2: follow_store decodes the replies it pages through.

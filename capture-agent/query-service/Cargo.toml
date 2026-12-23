@@ -1,0 +1,29 @@
+[package]
+name = "netmon-query"
+version = "0.1.0"
+edition = "2021"
+description = "KAN-447: keeps per-minute summary history from the capture agent's read-only feed"
+
+[lib]
+name = "netmon_query"
+path = "src/lib.rs"
+
+[[bin]]
+name = "netmon-query"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1.9.0"
+libc = "0.2.189"
+# Approved in the KAN-326 baseline: SQLite >= 3.51.3, bundled.
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
+[lints.rust]
+# The only unsafe is the umask call in root.rs, allowed and commented there.
+unsafe_code = "deny"

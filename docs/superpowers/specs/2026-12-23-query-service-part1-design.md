@@ -153,6 +153,8 @@ Every row carries agent start time, interface epoch, source event type, `schemaV
 
 **Tests (stage 2):** each fixture from the baseline's "Test data" table that concerns summaries: exact deltas from the replay captures, an evicted and re-inserted key, a filter change mid-range, an agent restart and an interface switch mid-series, a forced slow client, and an older build opening a newer database. Also: the 72 h prune, the cap prune, reconnect gaps, and an oversized or malformed line.
 
+**Stage 2 as built (2026-12-23):** the largest feed line measured against the real agent was 57 KB at home load (1,000 hosts), 288 KB at office load (20,000 hosts, `ROLLUP_TOP_N=1000`) and 290 KB at datacenter load (60,000 hosts); all `conversation_rollup`, all under 1/14 of the 4 MiB limit. A minute at top-1,000 writes in about 4 ms and adds about 330 KB (1.4 GiB over 72 h, under the 2 GiB cap). The stage 2 plan's decisions 1–3 (what history stores field by field, the first row of a series holding the full total, and findings placed by capture minute unless more than 5 min from the tick) were approved with the stage 2 plan (`docs/superpowers/plans/2026-12-23-query-service-stage2-summary-ingest.md`).
+
 ## Stage 3: serving queries
 
 **Socket:** `QUERY_ROOT/run/query.sock`, created with `umask 0117` so it's 0660, in `run/` (group `netmon-clients`, 0750). Each accepted connection's peer UID (`UnixStream::peer_cred`) must equal the configured relay UID, `relayUid` in `config.json`, written by the installer. Anything else is closed without a response and counted.

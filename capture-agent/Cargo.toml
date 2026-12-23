@@ -1,3 +1,9 @@
+# KAN-447: the query process is a second crate in this workspace. fuzz/ keeps
+# its own implicit workspace and lockfile, so it is excluded.
+[workspace]
+members = [".", "query-service"]
+exclude = ["fuzz"]
+
 [package]
 name = "capture-agent"
 version = "0.1.0"
@@ -30,6 +36,8 @@ etherparse = { version = "0.20", features = ["std"] }
 # KAN-226: paused tokio time (start_paused, advance) for deterministic
 # deadline and cancellation tests. A feature of the existing tokio crate.
 tokio = { version = "1", features = ["test-util"] }
+# KAN-447: the contract test decodes agent output with the query crate.
+netmon-query = { path = "query-service" }
 
 [patch.crates-io]
 # fluke-hpack 0.3.1's update_max_dynamic_size() panics (`.ok().unwrap()`)
