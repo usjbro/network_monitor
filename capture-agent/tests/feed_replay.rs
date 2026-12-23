@@ -153,6 +153,8 @@ fn read_types(reader: &mut BufReader<TcpStream>, window: Duration) -> Vec<Value>
         match reader.by_ref().take(room).read_until(b'\n', &mut line) {
             Ok(0) => break,
             Ok(_) if line.ends_with(b"\n") => {
+                // Every agent line, rewritten or not, is tag-first.
+                assert!(line.starts_with(b"{\"type\":\""), "not tag-first");
                 out.push(serde_json::from_slice(&line).expect("whole JSON line"));
                 line.clear();
             }

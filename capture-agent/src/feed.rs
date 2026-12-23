@@ -65,7 +65,12 @@ pub fn feed_line(line: &str) -> Option<std::borrow::Cow<'_, str>> {
     let finding = value.get_mut("finding")?.as_object_mut()?;
     let summary = feed_finding_summary(finding.get("code")?.as_str()?)?;
     finding.insert("summary".into(), summary.into());
-    let mut out = serde_json::to_string(&value).ok()?;
+    // Written by hand so `type` stays first, as in every agent line:
+    // serde_json's `Value` would sort the keys and put `finding` first.
+    let mut out = format!(
+        "{{\"type\":\"finding\",\"finding\":{}}}",
+        serde_json::to_string(finding).ok()?
+    );
     out.push('\n');
     Some(std::borrow::Cow::Owned(out))
 }
@@ -226,6 +231,9 @@ mod tests {
         assert_eq!(value["finding"]["frameId"], "pkt-1");
         assert_eq!(value["finding"]["flowId"], "Tcp-a");
         assert_eq!(value["finding"]["severity"], "warning");
+        // Still tag-first, like every agent line, so prefix readers keep it.
+        assert_eq!(event_type(&out), Some("finding"));
+        assert!(is_feed_line(&out));
     }
 
     #[test]
@@ -263,5 +271,107 @@ mod tests {
         });
         assert_eq!(feed_line(&begin).as_deref(), Some(begin.as_str()));
         assert!(feed_line("{\"type\":\"packet\"}\n").is_none());
+    }
+
+    /// Every `AgentEvent` variant, classified. A new variant fails to build
+    /// here until someone decides whether the feed may carry it (and, if so,
+    /// adds it to `FEED_EVENT_TYPES` too).
+    fn feed_classification(event: &AgentEvent) -> Option<&'static str> {
+        use AgentEvent::*;
+        match event {
+            TickBegin { .. } => Some("tick_begin"),
+            TickEnd { .. } => Some("tick_end"),
+            AgentStatus { .. } => Some("agent_status"),
+            CaptureStats { .. } => Some("capture_stats"),
+            DeliveryStatus { .. } => Some("delivery_status"),
+            InterfaceChanged { .. } => Some("interface_changed"),
+            EndpointRollup { .. } => Some("endpoint_rollup"),
+            ConversationRollup { .. } => Some("conversation_rollup"),
+            ProtocolHierarchyUpdate { .. } => Some("protocol_hierarchy_update"),
+            ServiceTimeUpdate { .. } => Some("service_time_update"),
+            Finding { .. } => Some("finding"),
+            CaptureConfig { .. } => Some("capture_config"),
+            ConnectionClosed { .. }
+            | Packet { .. }
+            | LayerUpdate { .. }
+            | DecryptedPayload { .. }
+            | DecryptionStatus { .. }
+            | TracerouteHop { .. }
+            | SystemStats { .. }
+            | CaptureConfigError { .. }
+            | InterfaceList { .. }
+            | InterfaceError { .. }
+            | CaptureFileStatus { .. }
+            | CaptureFileError { .. }
+            | IoSeriesStatus { .. }
+            | IoBuckets { .. }
+            | TcpSamples { .. }
+            | ConnectionsSnapshot { .. }
+            | MeasurementState { .. }
+            | MeasurementSample { .. }
+            | MeasurementSummary { .. }
+            | MeasurementSession { .. }
+            | MeasurementList { .. }
+            | MeasurementError { .. }
+            | ScanPolicyStatus(..)
+            | ScanJob(..)
+            | ScanError(..)
+            | ScanResult(..)
+            | ScanChange(..)
+            | ScanBackoff(..)
+            | ScanJobList(..)
+            | ScanJobDetail(..)
+            | SecurityFinding { .. }
+            | SecurityFindingList { .. }
+            | SecurityFindingDetail { .. }
+            | SecurityError(..) => None,
+        }
+    }
+
+    #[test]
+    fn classification_matches_the_filter_on_real_encoder_output() {
+        let events = [
+            AgentEvent::TickBegin {
+                tick: 1,
+                interface_epoch: 0,
+                agent_time_ms: 2,
+            },
+            AgentEvent::TickEnd { tick: 1 },
+            AgentEvent::DeliveryStatus {
+                state_ticks_skipped: 0,
+                stream_events_dropped: 0,
+                security_findings_dropped: None,
+                since_ms: 0,
+                field_provenance: None,
+            },
+            AgentEvent::CaptureConfig {
+                config: crate::wire::CaptureConfigJson {
+                    filter: Some("tcp".into()),
+                    snaplen: 65535,
+                    field_provenance: None,
+                },
+            },
+            AgentEvent::ConnectionClosed { id: "c".into() },
+            AgentEvent::CaptureConfigError {
+                message: "m".into(),
+            },
+            AgentEvent::InterfaceError {
+                message: "m".into(),
+            },
+        ];
+        let mut classified: Vec<&str> = FEED_EVENT_TYPES.to_vec();
+        classified.sort_unstable();
+        for event in events {
+            let line = encode_event(&event);
+            let expected = feed_classification(&event);
+            let out = feed_line(&line);
+            assert_eq!(out.is_some(), expected.is_some(), "{line}");
+            if let (Some(out), Some(name)) = (out, expected) {
+                assert_eq!(event_type(&out), Some(name));
+                assert!(classified.binary_search(&name).is_ok());
+            }
+        }
+        let finding = finding_line(crate::wire::FindingCode::Retransmission, "s");
+        assert_eq!(event_type(&feed_line(&finding).unwrap()), Some("finding"));
     }
 }
