@@ -28,6 +28,7 @@ New, James, 2026-12-23:
 - **Order:** build and accept on Linux CI first. macOS (launchd, the sandbox profile, the installer run on James's Mac) is the final stage.
 - **Approach A, a vertical slice from the agent outward:** feed credential, then ingest, then the query API, then the Linux installer, then macOS. The real account boundary is first tested in stage 4. Until then the query process runs in tests as an ordinary user.
 - **Jira:** KAN-447 blocks KAN-327 and KAN-328.
+- **Sign-in:** `/api/query` works only with `RELAY_CALLER_AUTH=1`. This is the baseline's "read-only query capability": the route can only read, never reaches the agent's control path, and needs a signed-in caller.
 
 ## Goals
 
@@ -177,12 +178,13 @@ Every value is validated against an allowlist before a statement is built, and e
 
 **Relay:**
 - `POST /api/query`, behind `QUERY_SERVICE=1`. Off, the route returns 404, as other flagged routes do.
+- **Sign-in is required** (James, 2026-12-23). If `RELAY_CALLER_AUTH` isn't `1`, the route returns `503 {"status":"unavailable","reason":"sign-in required"}` even with `QUERY_SERVICE=1`, because 72 hours of history mustn't be readable by any local process. Signed-in callers of every kind (`session`, `relay-token`, `proxy`) may query, since there are no roles yet. The query process refuses a request whose `caller` is `disabled`, as a second layer.
 - It runs `checkRelayCaller` (which returns the caller kind that `rejectUnlessRelayCaller` doesn't expose) before reading the body, and rejects with the same 401/503 bodies. It caps the body at 64 KiB, validates the query shape in TypeScript (the same closed set), and forwards it with the caller kind.
 - If the socket is missing or refuses: `503 {"status":"unavailable","reason":"query service not installed"}`, or `"not running"` when the socket exists but doesn't answer.
 - Response bodies are passed through as they are, with `Cache-Control: no-store`.
 - A relay-side timeout of 6 s, one second past the process deadline.
 
-**Tests (stage 3):** a wrong-UID peer is refused (tested with an injected expected UID); every limit and its limit+1 returns `partial` or `busy` with its reason; injection attempts in every string parameter return `invalid`; coverage is exact over constructed gaps; the relay rejects unauthenticated callers, oversized bodies and unknown kinds; tier query-time and memory targets with the synthetic rollup generators (home 1k hosts, office 20k pairs, datacenter at the agent's top-N limit), recorded for the CI runner. A fuzz target covers the request decoder and the feed event decoder.
+**Tests (stage 3):** a wrong-UID peer is refused (tested with an injected expected UID); every limit and its limit+1 returns `partial` or `busy` with its reason; injection attempts in every string parameter return `invalid`; coverage is exact over constructed gaps; the relay rejects unauthenticated callers, oversized bodies and unknown kinds; with `RELAY_CALLER_AUTH` off the route answers "sign-in required" and never touches the socket; the query process refuses `caller: "disabled"`; tier query-time and memory targets with the synthetic rollup generators (home 1k hosts, office 20k pairs, datacenter at the agent's top-N limit), recorded for the CI runner. A fuzz target covers the request decoder and the feed event decoder.
 
 ## Stage 4: the Linux installer and the account boundary
 
