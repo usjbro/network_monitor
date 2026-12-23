@@ -1,3 +1,18 @@
+# KAN-422 stage 5 merged — 2026-12-23
+
+**Shipped:** #439 (`392a830`): client data layer stage 5 of 6 (Overview group). Plan `docs/superpowers/plans/2026-12-23-client-data-layer-stage5.md`.
+- `DashboardTab`, `LayerTab`, `IoTab` (with `sendIoSeries`, moved unchanged) and `FindingsTab` read their own slices; the views are unchanged.
+- `components/StatusBanners.tsx`: mode, capture loss, delivery loss, decrypting and the four dismissible error banners, moved unchanged and in order. SignInNotice and the enrichment disclosure stay in the page.
+- `app/page.tsx` 703 lines.
+
+**Checks:** vitest 3,002 passed (5 known macOS `follow-replay-audit` failures); page tests 261/261; Playwright on production builds 12/12, relay-auth 5/5, dashboards 5/5. CI 10/10 after one rerun of the Rust job (`live_loopback` `authentication_rejects_without_feed_or_control_side_effects` flaked; no Rust change). Opus review 0 Critical/Important; `/code-review`, security review and Codex clean.
+
+**Left open (minors, KAN-422 comment 10331):** `sendIoSeries` is a non-component export in a component file; no new test for a Findings flow link or an IO interval click through `IoTab`; `DashboardTab` and `LayerTab` each memoize `mergeLayerStats`.
+
+**Next:** KAN-422 stage 6 (controls into `useControl`, page under 300 lines, final memory measurement, `docs/architecture.md`; retain `packets` in `usePacketNav`). Worktree `.worktrees/dashboard-data-layer`, branch `KAN-422-stage6-controls`.
+
+---
+
 # KAN-422 stage 4 merged — 2026-12-23
 
 **Shipped:** #438 (`6a057a2`): client data layer stage 4 of 6 (Rollups group). Plan `docs/superpowers/plans/2026-12-23-client-data-layer-stage4.md`.
