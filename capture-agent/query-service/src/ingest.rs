@@ -7,7 +7,7 @@
 
 use crate::aggregate::Aggregator;
 use crate::feed::GapReason;
-use crate::store::{Batch, PruneReport, SeriesLookup, Store};
+use crate::store::{Batch, GapRow, PruneReport, SeriesLookup, Store};
 use crate::ticks::Item;
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
 use std::thread::JoinHandle;
@@ -19,6 +19,9 @@ pub const QUEUE: usize = 2;
 /// Findings and gaps reach the store at least this often.
 pub const FLUSH_EVERY: Duration = Duration::from_secs(1);
 pub const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
+/// Closed minutes kept for retry while summaries.db refuses writes; past
+/// this they are dropped and a `write_failed` gap stands for them.
+pub const RETRY_MINUTES: usize = 5;
 
 /// Where batches go: the store, or a test wrapper around it.
 pub trait Sink: SeriesLookup {
@@ -40,6 +43,9 @@ pub struct Ingest {
     tx: Option<SyncSender<Item>>,
     /// The start of a stretch dropped because the queue was full.
     behind_since: Option<u64>,
+    /// A Connected the queue refused. It is never dropped: it goes before
+    /// anything else, since it resets per-connection state.
+    connected: Option<Item>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -59,6 +65,15 @@ impl Ingest {
         let Some(tx) = &self.tx else {
             return false;
         };
+        if let Some(connected) = self.connected.take() {
+            match tx.try_send(connected) {
+                Ok(()) => {}
+                Err(TrySendError::Full(c) | TrySendError::Disconnected(c)) => {
+                    self.connected = Some(c);
+                    return self.refuse(item);
+                }
+            }
+        }
         if let Some(from_ms) = self.behind_since {
             let gap = Item::Gap {
                 reason: GapReason::IngestBehind,
@@ -71,17 +86,21 @@ impl Ingest {
                 Err(TrySendError::Disconnected(_)) => return false,
             }
         }
-        let time = item_time(&item);
         match tx.try_send(item) {
             Ok(()) => true,
-            Err(_) => {
-                // Consecutive drops are one gap, from the first.
-                if self.behind_since.is_none() {
-                    self.behind_since = time;
-                }
-                false
-            }
+            Err(TrySendError::Full(item) | TrySendError::Disconnected(item)) => self.refuse(item),
         }
+    }
+
+    /// Keeps a refused Connected (a newer one replaces it); anything else
+    /// is dropped and opens, or extends, one `ingest_behind` gap.
+    fn refuse(&mut self, item: Item) -> bool {
+        if matches!(item, Item::Connected { .. }) {
+            self.connected = Some(item);
+        } else if self.behind_since.is_none() {
+            self.behind_since = item_time(&item);
+        }
+        false
     }
 
     /// Closes the queue and waits for the thread to write what it holds.
@@ -91,6 +110,26 @@ impl Ingest {
             let _ = thread.join();
         }
     }
+}
+
+/// What stays of a batch that could not be written: one gap over its
+/// minutes, plus its own gaps.
+fn write_failed(pending: &Batch) -> Batch {
+    let minutes = pending.health.iter().map(|h| h.minute_ms);
+    let (from_ms, to_ms) = (minutes.clone().min(), minutes.max());
+    let mut kept = Batch {
+        gaps: pending.gaps.clone(),
+        ..Batch::default()
+    };
+    if let (Some(from_ms), Some(to_ms)) = (from_ms, to_ms) {
+        kept.gaps.push(GapRow {
+            from_ms,
+            to_ms: Some(to_ms + 60_000),
+            reason: GapReason::WriteFailed.as_str(),
+            agent_start_ms: pending.health.first().map(|h| h.agent_start_ms),
+        });
+    }
+    kept
 }
 
 /// Starts the ingest thread.
@@ -119,11 +158,16 @@ pub fn spawn<S: Sink + Send + 'static>(sink: S, cap_bytes: u64, now_ms: fn() -> 
                 if !pending.is_empty()
                     && (minute_closed || !open || last_write.elapsed() >= FLUSH_EVERY)
                 {
-                    if let Err(e) = sink.write(&pending) {
-                        // rusqlite's message names the failure, not row data.
-                        eprintln!("netmon-query: summaries.db write failed: {e}");
+                    match sink.write(&pending) {
+                        Ok(()) => pending = Batch::default(),
+                        Err(e) => {
+                            // rusqlite's message names the failure, not row data.
+                            eprintln!("netmon-query: summaries.db write failed: {e}");
+                            if pending.health.len() > RETRY_MINUTES {
+                                pending = write_failed(&pending);
+                            }
+                        }
                     }
-                    pending = Batch::default();
                     last_write = Instant::now();
                 }
                 if last_prune.is_none_or(|at| at.elapsed() >= PRUNE_EVERY) {
@@ -141,6 +185,7 @@ pub fn spawn<S: Sink + Send + 'static>(sink: S, cap_bytes: u64, now_ms: fn() -> 
     Ingest {
         tx: Some(tx),
         behind_since: None,
+        connected: None,
         thread: Some(thread),
     }
 }

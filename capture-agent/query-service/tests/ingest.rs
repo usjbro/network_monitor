@@ -11,7 +11,7 @@ use netmon_query::wire::parse_line;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const MIN: u64 = 60_000;
@@ -278,4 +278,160 @@ fn binary_idles_on_newer_schema() {
     assert_eq!(text.lines().count(), 1, "{text}");
     assert!(text.contains("schema v2"), "{text}");
     assert_eq!(std::fs::read(&db).unwrap(), bytes);
+}
+
+/// A store whose first prune waits until the test opens the gate, so the
+/// queue fills deterministically; `fail_writes` makes that many writes fail.
+struct Gated {
+    store: Store,
+    gate: Arc<(Mutex<bool>, Condvar)>,
+    fail_writes: usize,
+}
+
+impl SeriesLookup for Gated {
+    fn last(&mut self, key: &SeriesKey) -> Option<(u64, Totals)> {
+        self.store.last(key)
+    }
+}
+
+impl Sink for Gated {
+    fn write(&mut self, batch: &Batch) -> rusqlite::Result<()> {
+        if self.fail_writes > 0 {
+            self.fail_writes -= 1;
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.store.write(batch)
+    }
+
+    fn prune(&mut self, now_ms: u64, cap_bytes: u64) -> rusqlite::Result<PruneReport> {
+        let (open, wake) = &*self.gate;
+        let mut open = open.lock().unwrap();
+        while !*open {
+            open = wake.wait(open).unwrap();
+        }
+        self.store.prune(now_ms, cap_bytes)
+    }
+}
+
+fn gated(
+    dir: &TempDir,
+    fail_writes: usize,
+) -> (Gated, Arc<(Mutex<bool>, Condvar)>, std::path::PathBuf) {
+    let path = dir.path().join("summaries.db");
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let sink = Gated {
+        store: Store::open(&path).unwrap(),
+        gate: gate.clone(),
+        fail_writes,
+    };
+    (sink, gate, path)
+}
+
+fn open_gate(gate: &Arc<(Mutex<bool>, Condvar)>) {
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+}
+
+fn stream(at: u64, line: &str) -> Item {
+    Item::Stream {
+        agent_start_ms: 1,
+        at_ms: at,
+        event: parse_line(line).unwrap(),
+    }
+}
+
+fn delivery(dropped: u64) -> String {
+    format!(
+        r#"{{"type":"delivery_status","stateTicksSkipped":0,"streamEventsDropped":{dropped},"sinceMs":0}}"#
+    )
+}
+
+fn offer_until_taken(ingest: &mut Ingest, item: impl Fn() -> Item) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ingest.offer(item()) {
+        assert!(Instant::now() < deadline, "never taken");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn refused_connected_is_delivered_before_later_items() {
+    let dir = TempDir::new("ingest");
+    let (sink, gate, path) = gated(&dir, 0);
+    let mut ingest = spawn(sink, u64::MAX, now_ms);
+    let t0 = now_ms() / MIN * MIN;
+    assert!(ingest.offer(Item::Connected { agent_start_ms: 1 }));
+    std::thread::sleep(Duration::from_millis(200)); // the thread is in prune
+    assert!(ingest.offer(tick(1, t0 + 1_000)));
+    assert!(ingest.offer(stream(t0 + 2_000, &delivery(10))));
+    // The queue is full: the reconnect is refused, but must not be lost.
+    assert!(!ingest.offer(Item::Connected { agent_start_ms: 1 }));
+    open_gate(&gate);
+    offer_until_taken(&mut ingest, || tick(2, t0 + MIN + 1_000));
+    offer_until_taken(&mut ingest, || stream(t0 + MIN + 2_000, &delivery(2)));
+    offer_until_taken(&mut ingest, || tick(3, t0 + 2 * MIN + 1_000));
+    ingest.finish();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let dropped: i64 = conn
+        .query_row(
+            "SELECT stream_dropped FROM minute_health WHERE minute_ms = ?1",
+            [(t0 + MIN) as i64],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(dropped, 2, "the reconnect's counter reset was lost");
+}
+
+#[test]
+fn failed_write_is_retried() {
+    let dir = TempDir::new("ingest");
+    let (sink, gate, path) = gated(&dir, 2);
+    open_gate(&gate);
+    let mut ingest = spawn(sink, u64::MAX, now_ms);
+    let t0 = now_ms() / MIN * MIN;
+    offer_until_taken(&mut ingest, || Item::Connected { agent_start_ms: 1 });
+    offer_until_taken(&mut ingest, || tick(1, t0 + 1_000));
+    offer_until_taken(&mut ingest, || tick(2, t0 + MIN + 1_000));
+    std::thread::sleep(Duration::from_millis(2_500));
+    offer_until_taken(&mut ingest, || tick(3, t0 + 2 * MIN + 1_000));
+    ingest.finish();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let minutes: i64 = conn
+        .query_row("SELECT count(*) FROM minute_health", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(minutes, 2, "a minute whose write failed was dropped");
+}
+
+#[test]
+fn writes_failing_past_retry_limit_leave_a_write_failed_gap() {
+    let dir = TempDir::new("ingest");
+    let (sink, gate, path) = gated(&dir, 7);
+    open_gate(&gate);
+    let mut ingest = spawn(sink, u64::MAX, now_ms);
+    let t0 = now_ms() / MIN * MIN;
+    offer_until_taken(&mut ingest, || Item::Connected { agent_start_ms: 1 });
+    for n in 0..10 {
+        offer_until_taken(&mut ingest, || tick(n + 1, t0 + n * MIN + 1_000));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(1_500));
+    ingest.finish();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let (from, to): (i64, i64) = conn
+        .query_row(
+            "SELECT from_ms, to_ms FROM gap WHERE reason = 'write_failed'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(from as u64, t0);
+    assert!(to as u64 > t0 + 5 * MIN);
+    let kept: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM minute_health WHERE minute_ms >= ?1",
+            [to],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(kept >= 1, "later minutes not written");
 }

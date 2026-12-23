@@ -5,6 +5,7 @@
 //! later minute arrives, or 90 s after its last tick, and its rows go out in
 //! the next batch. Findings, configuration epochs and gaps go out at once.
 
+use crate::feed::GapReason;
 use crate::store::{
     Batch, BoundsRow, ConfigEpochRow, FindingRow, GapRow, HealthRow, HierarchyRow, RollupRow,
     SeriesKey, SeriesLookup, ServiceTimeRow, Totals,
@@ -121,21 +122,28 @@ impl Aggregator {
         let mut batch = Batch::default();
         match item {
             Item::Connected { agent_start_ms } => {
-                self.close(lookup, &mut batch);
-                if agent_start_ms != self.agent_start_ms {
-                    self.cache.clear();
-                }
-                self.agent_start_ms = agent_start_ms;
-                self.delivery = (0, 0);
-                self.last_tick = None;
-                // The agent re-sends capture_config first on every connect.
-                self.config = ConfigState::Unknown;
+                self.reset(agent_start_ms, lookup, &mut batch);
             }
             Item::Gap {
                 reason,
                 from_ms,
                 to_ms,
             } => {
+                if matches!(reason, GapReason::IngestBehind) {
+                    // A dropped item may have been a capture_config.
+                    // An earlier minute keeps the configuration it had.
+                    if self
+                        .open
+                        .as_ref()
+                        .is_some_and(|o| o.minute_ms < minute_of(from_ms))
+                    {
+                        self.close(lookup, &mut batch);
+                    }
+                    self.config = ConfigState::Unknown;
+                    if let Some(open) = &mut self.open {
+                        open.config_unknown_during = true;
+                    }
+                }
                 let row = GapRow {
                     from_ms,
                     to_ms,
@@ -151,10 +159,40 @@ impl Aggregator {
                     });
                 }
             }
-            Item::Stream { at_ms, event, .. } => self.stream(at_ms, event, now, lookup, &mut batch),
-            Item::Tick(tick) => self.tick(tick, now, lookup, &mut batch),
+            Item::Stream {
+                agent_start_ms,
+                at_ms,
+                event,
+            } => {
+                if agent_start_ms != self.agent_start_ms {
+                    self.reset(agent_start_ms, lookup, &mut batch);
+                }
+                self.stream(at_ms, event, now, lookup, &mut batch)
+            }
+            Item::Tick(tick) => {
+                // Every item names its agent start, so a lost Connected
+                // still starts new series.
+                if tick.agent_start_ms != self.agent_start_ms {
+                    self.reset(tick.agent_start_ms, lookup, &mut batch);
+                }
+                self.tick(tick, now, lookup, &mut batch)
+            }
         }
         batch
+    }
+
+    /// A new connection, or a new agent start seen on an item: closes the
+    /// open minute and forgets the per-connection state.
+    fn reset(&mut self, agent_start_ms: u64, lookup: &mut dyn SeriesLookup, batch: &mut Batch) {
+        self.close(lookup, batch);
+        if agent_start_ms != self.agent_start_ms {
+            self.cache.clear();
+        }
+        self.agent_start_ms = agent_start_ms;
+        self.delivery = (0, 0);
+        self.last_tick = None;
+        // The agent re-sends capture_config first on every connect.
+        self.config = ConfigState::Unknown;
     }
 
     /// Closes the open minute 90 s after its last activity, and writes any

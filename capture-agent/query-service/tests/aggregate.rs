@@ -406,3 +406,35 @@ fn gap_is_closed_by_next_tick() {
         (T0 + 5_000, Some(T0 + 4 * MIN), "disconnected")
     );
 }
+
+#[test]
+fn tick_from_new_agent_start_resets_without_connected() {
+    let mut run = Run::new(1);
+    run.tick_at(T0 + 5_000, 0, &[host(T0 + 1, 500)]);
+    // The Connected for the restarted agent was lost; its ticks carry 2.
+    run.start = 2;
+    run.tick_at(T0 + MIN + 5_000, 0, &[host(T0 + 1, 40)]);
+    run.tick_at(T0 + 2 * MIN + 5_000, 0, &[]);
+    let rows = run.rows("203.0.113.5");
+    assert_eq!((rows[0].agent_start_ms, rows[1].agent_start_ms), (1, 2));
+    assert!(rows[1].series_start && !rows[1].inconsistent);
+    assert_eq!(rows[1].delta.rx_bytes, 40);
+}
+
+#[test]
+fn ingest_behind_gap_makes_config_unknown() {
+    let mut run = Run::new(1);
+    run.stream(T0, &capture_config("tcp"));
+    run.tick_at(T0 + 5_000, 0, &[]);
+    run.item(Item::Gap {
+        reason: GapReason::IngestBehind,
+        from_ms: T0 + MIN + 1_000,
+        to_ms: None,
+    });
+    run.tick_at(T0 + MIN + 5_000, 0, &[]);
+    run.tick_at(T0 + 2 * MIN + 5_000, 0, &[]);
+    let mut health = run.out.health.clone();
+    health.sort_by_key(|h| h.minute_ms);
+    let epochs: Vec<Option<u64>> = health.iter().map(|h| h.config_epoch).collect();
+    assert_eq!(epochs, [Some(T0), None]);
+}

@@ -29,6 +29,8 @@ pub enum GapReason {
     IngestBehind,
     TickTooLarge,
     IncompleteTick,
+    /// summaries.db refused writes for longer than the ingest keeps rows.
+    WriteFailed,
 }
 
 impl GapReason {
@@ -40,6 +42,7 @@ impl GapReason {
             GapReason::IngestBehind => "ingest_behind",
             GapReason::TickTooLarge => "tick_too_large",
             GapReason::IncompleteTick => "incomplete_tick",
+            GapReason::WriteFailed => "write_failed",
         }
     }
 }
