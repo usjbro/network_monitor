@@ -76,6 +76,14 @@ export class DataLayer {
     };
   }
 
+  /** Reset (header button and `reset`): empties the live connection, packet, decrypted and findings buffers. */
+  clearLiveBuffers(): void {
+    this.slice('connections').set([]);
+    this.slice('packets').set([]);
+    this.slice('decryptedSegments').set([]);
+    this.slice('findings').set([]);
+  }
+
   /** Open the live feed (once; a second call while running does nothing). */
   start(): void {
     if (this.stopFeed) return;
