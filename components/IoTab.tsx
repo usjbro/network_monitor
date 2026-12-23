@@ -5,24 +5,9 @@
 // is the page's business, so it goes back through onDrill.
 import type { ThemeConfig } from '@/lib/types';
 import type { IoInterval } from '@/lib/io-graph';
-import { relayFetch } from '@/lib/relay-session';
 import { useSlice } from '@/lib/datalayer/hooks';
-import { IoGraphView, type SetIoSeriesMessage } from './IoGraphView';
-
-// JAM-18: replaces the agent's shared IO graph series set. The route
-// validates and forwards; the agent's answer arrives as io_series_status.
-export async function sendIoSeries(message: SetIoSeriesMessage): Promise<boolean> {
-  try {
-    const res = await relayFetch('/api/control', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(message),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
+import { sendIoSeries } from '@/lib/datalayer/use-control';
+import { IoGraphView } from './IoGraphView';
 
 export function IoTab({
   theme,

@@ -5,7 +5,7 @@
 // ladder arrow (KAN-130 P7) selects one frame. The open functions read the
 // IO history, series status and packets from the layer at click time; the
 // caller switches to the Packets tab when they succeed.
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { compileDisplayFilter, type CompiledDisplayFilter } from '@/lib/display-filter';
 import { drillDown, type DrillHeader, type IoInterval } from '@/lib/io-graph';
 import { useDataLayer } from './hooks';
@@ -18,6 +18,9 @@ export interface PacketDrill {
 
 export function usePacketNav() {
   const layer = useDataLayer();
+  // Opening a frame reads the packets slice at click time, so it stays
+  // held while this hook is mounted, without re-rendering on each packet.
+  useEffect(() => layer.retain('packets'), [layer]);
   const [drill, setDrill] = useState<PacketDrill | null>(null);
   const [focusPacketId, setFocusPacketId] = useState<string | undefined>(undefined);
 

@@ -15,8 +15,17 @@
 // counts, so they live exactly as long as the counts they describe: no side
 // list can be truncated while the rings still hold the data.
 
-import type { IoAggregateFn, IoBuckets, IoNotObservedReason, IoSeriesStatus } from './types';
+import type { IoAggregate, IoAggregateFn, IoBuckets, IoNotObservedReason, IoSeriesStatus } from './types';
 import { clock } from './time-axis';
+
+/** JAM-18: replaces the agent's shared IO graph series set (docs/wire-protocol.md). */
+export type SetIoSeriesMessage = {
+  type: 'set_io_series';
+  baseEpoch: string;
+  baseRevision: number;
+  requestId: string;
+  series: { id: string; filter: string; aggregate?: IoAggregate }[];
+};
 
 // Moved to lib/time-axis.ts (KAN-129 plan P6), shared with the TCP graphs.
 export { clock, ticks, zoneOffsetMs, type Tick } from './time-axis';

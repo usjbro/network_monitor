@@ -1,55 +1,40 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import {
-  Activity,
-  BarChart2,
-  Globe,
-  Layers,
-  Network,
-  Radio,
-  ShieldAlert,
-  Users,
-} from 'lucide-react';
-import {
-  TerminalTheme,
-  ThemeConfig,
-  OSILayerNumber,
-  TracerouteHop,
-} from '@/lib/types';
+// The main page: layout, tab selection and wiring. Live data, capture
+// status and controls live in the data layer (lib/datalayer/, KAN-422);
+// each tab reads its own slices. What stays here is UI state: the open
+// tab, the selected layer, theme, CRT, pause, the install dialog and the
+// display filter.
+import { useState, useRef, useCallback, useMemo } from 'react';
+import type { AppTab, OSILayerNumber, TerminalTheme } from '@/lib/types';
 import { THEMES } from '@/lib/osi-engine';
-import { HeaderBar } from '@/components/HeaderBar';
-import { DashboardTab } from '@/components/DashboardTab';
-import { LayerTab } from '@/components/LayerTab';
-import { PacketsTab } from '@/components/PacketsTab';
-import { FindingsTab } from '@/components/FindingsTab';
-import type { FindingNavigateTarget } from '@/components/FindingsPanel';
-import { StatusBanners } from '@/components/StatusBanners';
-import { IoTab } from '@/components/IoTab';
-import { HostsTab } from '@/components/HostsTab';
-import { TopologyTab } from '@/components/TopologyTab';
-import { InstallModal } from '@/components/InstallModal';
-import { SignInNotice } from '@/components/SignInNotice';
-import { DataLayerProvider } from '@/lib/datalayer/provider';
-import { useDataLayer, useEnrichment, useSlice } from '@/lib/datalayer/hooks';
-import { ConnectionsTab } from '@/components/ConnectionsTab';
-import {
-  initialSignInState,
-  nextSignInState,
-  onSignInStateChange,
-  relayFetch,
-  STORAGE_KEY as RELAY_SESSION_KEY,
-  type SignInState,
-} from '@/lib/relay-session';
-import { CommandLineBar } from '@/components/CommandLineBar';
-import { compileDisplayFilter, type CompiledDisplayFilter } from '@/lib/display-filter';
+import { initialSignInState } from '@/lib/relay-session';
 import type { IoInterval } from '@/lib/io-graph';
+import { useDisplayFilter } from '@/lib/use-display-filter';
+import { DataLayerProvider } from '@/lib/datalayer/provider';
+import { useDataLayer, useSlice, useStaleTimer } from '@/lib/datalayer/hooks';
+import { useControl } from '@/lib/datalayer/use-control';
+import { useCommands, type CommandUi } from '@/lib/datalayer/use-commands';
+import { useSignInSync } from '@/lib/datalayer/use-sign-in';
 import { useTcpGraphs } from '@/lib/datalayer/use-tcp-graphs';
 import { usePacketNav } from '@/lib/datalayer/use-packet-nav';
 import { useFollowStream } from '@/lib/datalayer/use-follow-stream';
-
-// KAN-314: a tab with no complete tick for longer than this is stale.
-const STALE_AFTER_MS = 5_000;
+import { AppHeader } from '@/components/AppHeader';
+import { TabBar } from '@/components/TabBar';
+import { StatusBanners } from '@/components/StatusBanners';
+import { EnrichmentDisclosure } from '@/components/EnrichmentDisclosure';
+import { SignInNotice } from '@/components/SignInNotice';
+import { DashboardTab } from '@/components/DashboardTab';
+import { LayerTab } from '@/components/LayerTab';
+import { ConnectionsTab } from '@/components/ConnectionsTab';
+import { HostsTab } from '@/components/HostsTab';
+import { PacketsTab } from '@/components/PacketsTab';
+import { TopologyTab } from '@/components/TopologyTab';
+import { IoTab } from '@/components/IoTab';
+import { FindingsTab } from '@/components/FindingsTab';
+import type { FindingNavigateTarget } from '@/components/FindingsPanel';
+import { InstallModal } from '@/components/InstallModal';
+import { CommandLineBar } from '@/components/CommandLineBar';
 
 export default function TerminalApp() {
   return (
@@ -61,12 +46,12 @@ export default function TerminalApp() {
 
 function TerminalAppInner() {
   const layer = useDataLayer();
-  // Application State
-  const [activeTab, setTab] = useState<'dashboard' | 'layer' | 'connections' | 'hosts' | 'packets' | 'topology' | 'findings' | 'io'>('dashboard');
+  const control = useControl();
+  const [activeTab, setTab] = useState<AppTab>('dashboard');
   // Follow Stream: which connection it shows (lib/datalayer/use-follow-stream.ts).
   const follow = useFollowStream();
   const { close: closeFollow } = follow;
-  const setActiveTab = useCallback((tab: typeof activeTab) => {
+  const setActiveTab = useCallback((tab: AppTab) => {
     if (tab !== 'connections') closeFollow();
     setTab(tab);
   }, [closeFollow]);
@@ -80,75 +65,11 @@ function TerminalAppInner() {
   const [crtEnabled, setCrtEnabled] = useState(false);
   const [isInstallOpen, setIsInstallOpen] = useState(false);
   const agentConnected = useSlice('agentConnected');
-  // Capture-to-file status (epic #55/JAM-132/GitHub #70, ring rotation
-  // JAM-5/GitHub #72) — null until the agent's first capture_file_status
-  // tick arrives.
-  const captureFileStatus = useSlice('captureFileStatus');
-  // JAM-14/KAN-131: per-host/per-pair traffic rollups, aggregated in the agent
-  // so totals survive flow eviction — see docs/wire-protocol.md's
-  // endpoint_rollup/conversation_rollup events. Each tick's event carries a
-  // bounded part of the agent's table and replaces the previous one wholesale.
-  // Read here for the F7 tab count; the Hosts tab reads its own rows.
-  const endpoints = useSlice('endpoints');
-
-  // System Stats State (issue #64) — null until the agent's first
-  // system_stats tick arrives; every field is then a real measurement, not
-  // a placeholder. HeaderBar/DashboardView render an explicit "—" for
-  // anything not yet received.
-  const stats = useSlice('stats');
-
-  // Capture-time controls (issue #68) — null until the first capture_config
-  // arrives, same "no placeholder" discipline as `stats` above. The capture
-  // status banners (components/StatusBanners.tsx) show the error slices.
-  const captureConfig = useSlice('captureConfig');
-  const [displayFilter, setDisplayFilter] = useState<{ expression: string; predicate: CompiledDisplayFilter } | null>(null);
-  const [displayFilterError, setDisplayFilterError] = useState<string | null>(null);
-
-  // Interface selection (issue #69) — `availableInterfaces` starts empty
-  // and is populated on-demand by an explicit `iface list` (or opening the
-  // header's picker), not fetched automatically on load, matching this
-  // app's existing "opt-in trigger" pattern for enrichment/geoip.
-  const availableInterfaces = useSlice('availableInterfaces');
-  const setCaptureFileError = layer.slice('captureFileError').set;
-  const setControlError = layer.slice('controlError').set;
   // KAN-105: whether this browser is signed in to a relay that requires it.
-  const signInState = useSlice('signInState');
-  const setSignInState = layer.slice('signInState').set;
-  // For the storage listener, which must not reload from inside a state updater.
-  const signInStateRef = useRef<SignInState>('unknown');
-  useEffect(() => {
-    signInStateRef.current = signInState;
-  }, [signInState]);
-
-  // Live data and capture status: slices of the data layer (KAN-422),
-  // written by its feed (lib/datalayer/feed.ts).
-  const connections = useSlice('connections');
-  const setConnections = layer.slice('connections').set;
-  const packets = useSlice('packets');
-  const setPackets = layer.slice('packets').set;
-  // Expert Info (JAM-12) — capped by the packets buffer limit.
-  const findings = useSlice('findings');
-  const setFindings = layer.slice('findings').set;
-  // KAN-314: when this tab last got a complete tick (browser clock), and
-  // how long ago that was once it is over STALE_AFTER_MS; null while live.
-  const lastCompleteTickAt = useSlice('lastCompleteTickAt');
-  const setStale = layer.slice('stale').set;
-  // Tier B (opt-in decrypted TLS content): Reset clears it.
-  const setDecryptedSegments = layer.slice('decryptedSegments').set;
-
-  // KAN-314: no complete tick for over STALE_AFTER_MS marks the tables
-  // stale; StaleMarker counts the seconds itself, so the page re-renders
-  // once when it goes stale, not every second.
-  useEffect(() => {
-    if (lastCompleteTickAt === null) return;
-    const timeout = setTimeout(() => setStale(true), STALE_AFTER_MS + 1);
-    return () => clearTimeout(timeout);
-  }, [lastCompleteTickAt, setStale]);
-
-  // Ownership enrichment (spec Components §7 and §1): the data layer's
-  // EnrichmentController (lib/datalayer/enrichment.ts).
-  const { disclosureText, control: enrichmentControl, dismissDisclosure } = useEnrichment();
-  const controlSeq = useRef(new Map<string, number>());
+  const signInState = useSignInSync();
+  // KAN-314: the stale marker on the tables.
+  useStaleTimer();
+  const { displayFilter, displayFilterError, applyDisplayFilter, clearDisplayFilter } = useDisplayFilter();
 
   // KAN-129: the TCP graphs panel for one flow, polled from
   // /api/tcp-samples while it is open and the capture is live.
@@ -162,295 +83,32 @@ function TerminalAppInner() {
     if (refusal === null) setActiveTab('packets');
     return refusal;
   };
-
-  // KAN-105: sign-in state. A 401 from any API call reports signed-out; a
-  // token stored by another tab (npm run open) reloads a signed-out page so
-  // it picks the session up.
-  useEffect(() => {
-    const off = onSignInStateChange((reported) => setSignInState((current) => nextSignInState(current, reported)));
-    const onStorage = (event: StorageEvent) => {
-      const current = signInStateRef.current;
-      if (event.key === RELAY_SESSION_KEY && event.newValue && (current === 'signed-out' || current === 'link-invalid' || current === 'sign-in-failed')) {
-        window.location.reload();
-      }
-    };
-    window.addEventListener('storage', onStorage);
-    return () => {
-      off();
-      window.removeEventListener('storage', onStorage);
-    };
-  }, [setSignInState]);
-
   // JAM-18 Task 4: open one series' interval in the Packets view.
   const openIoDrill = (seriesId: string, interval: IoInterval, startMs: number) => {
     if (packetNav.openDrill(seriesId, interval, startMs)) setActiveTab('packets');
   };
 
-  // KAN-290: a new request clears only its own earlier failure (DataLayer).
-  const clearControlErrorStartingWith = (prefix: string) => layer.clearControlErrorStartingWith(prefix);
-  const clearOwnControlError = (label: string) => layer.clearOwnControlError(label);
-
-  // Sends a pause/resume control message to the capture agent via the relay.
-  const sendControl = async (type: 'pause' | 'resume') => {
-    clearOwnControlError('Capture control');
-    try {
-      const res = await relayFetch('/api/control', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type }),
-      });
-      if (!res.ok) {
-        setControlError(`Capture control request failed (HTTP ${res.status}).`);
-        return false;
-      }
-      return true;
-    } catch {
-      setControlError('Capture control request failed.');
-      return false;
-    }
+  // Reset (header button and `reset`): empties the live buffers and closes
+  // Follow Stream.
+  const reset = useCallback(() => {
+    layer.clearLiveBuffers();
+    closeFollow();
+  }, [layer, closeFollow]);
+  const selectLayer = (num: OSILayerNumber) => {
+    setSelectedLayerNum(num);
+    setActiveTab('layer');
   };
 
-  // GeoIP mode is opt-in and runtime-only (never persisted) — see
-  // lib/geoip.ts and docs/geoip-protocol.md.
-  const sendGeoIpControl = async (action: 'enable' | 'disable' | 'clear') => {
-    clearOwnControlError('GeoIP control');
-    try {
-      const res = await relayFetch('/api/geoip/control', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
-      });
-      if (!res.ok) setControlError(`GeoIP control request failed (HTTP ${res.status}).`);
-    } catch {
-      setControlError('GeoIP control request failed.');
-    }
-  };
-
-  // KAN-290: posts one agent control message and shows a request that failed
-  // or was refused in the control-error banner, naming the control (and
-  // clearing only that control's earlier failure). The
-  // agent still validates the message itself and reports its own rejections
-  // as events (`capture_file_error`, ...); this covers only the request.
-  const postControl = async (label: string, message: Record<string, unknown>) => {
-    clearOwnControlError(label);
-    // A slower earlier request of the same control must not report over a
-    // later one.
-    const seq = (controlSeq.current.get(label) ?? 0) + 1;
-    controlSeq.current.set(label, seq);
-    const isLatest = () => controlSeq.current.get(label) === seq;
-    try {
-      const res = await relayFetch('/api/control', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(message),
-      });
-      if (!res.ok && isLatest()) setControlError(`${label} request failed (HTTP ${res.status}).`);
-    } catch {
-      if (isLatest()) setControlError(`${label} request failed.`);
-    }
-  };
-
-  // Capture-time controls (issue #68) — routed through the same
-  // /api/control endpoint as pause/resume, since both are just control
-  // messages forwarded to the agent's existing control channel.
-  const sendCaptureFilter = (filter: string) => {
-    void postControl('Capture filter', { type: 'set_capture_filter', filter });
-  };
-  const sendSnaplen = (bytes: number) => {
-    void postControl('Snaplen', { type: 'set_snaplen', bytes });
-  };
-
-  // Capture-to-file (epic #55/JAM-132/GitHub #70, ring rotation JAM-5/
-  // GitHub #72) — the same /api/control POST route as pause/filter/snaplen
-  // above; no dedicated route. The agent is the authoritative validator and
-  // reports a rejection via `capture_file_error`, so nothing here tries to
-  // second-guess whether a path is writable.
-  const sendStartCaptureFile = (
-    path: string,
-    ring?: { mode: string; threshold: number },
-    autostop?: { mode: string; threshold: number },
-  ) => {
-    // A new explicit attempt supersedes the previous rejection. If this
-    // attempt is also rejected, the agent will send a fresh error event.
-    setCaptureFileError(null);
-    void postControl('Capture file start', { type: 'start_capture_file', path, ring, autostop });
-  };
-  const sendStopCaptureFile = () => {
-    void postControl('Capture file stop', { type: 'stop_capture_file' });
-  };
-
-  // Parses the `ring`/`autostop` option pairs out of a `capture <path> ...`
-  // command's token list. Returns `undefined` when the keyword is absent
-  // (the common case — a plain, non-rotating capture) and `null` when it's
-  // present but malformed, which the caller treats as "don't send anything"
-  // rather than silently starting a capture with the option dropped.
-  const parseCaptureOption = (
-    tokens: string[],
-    keyword: string,
-    allowedModes: string[],
-  ): { mode: string; threshold: number } | undefined | null => {
-    const idx = tokens.indexOf(keyword);
-    if (idx === -1) return undefined;
-    const mode = tokens[idx + 1];
-    const threshold = Number(tokens[idx + 2]);
-    if (!mode || !allowedModes.includes(mode)) return null;
-    if (!Number.isInteger(threshold) || threshold <= 0) return null;
-    return { mode, threshold };
-  };
-
-  // Interface selection (issue #69). Listing is on-demand only (the header
-  // picker requests it when opened; `iface list` does the same from the
-  // command bar) — never fetched automatically, matching this app's
-  // existing opt-in-trigger pattern for enrichment/geoip.
-  const sendListInterfaces = () => {
-    void postControl('Interface list', { type: 'list_interfaces' });
-  };
-  const sendSetInterface = (name: string) => {
-    void postControl('Interface switch', { type: 'set_interface', name });
-  };
-
-  // These async control handlers report their own failures in the banner.
-  // Command Line Handler
-  const handleExecuteCommand = (cmdStr: string) => {
-    const parts = cmdStr.toLowerCase().split(' ');
-    const mainCmd = parts[0];
-    const arg1 = parts[1];
-
-    if (mainCmd === 'dash' || mainCmd === 'dashboard') {
-      setActiveTab('dashboard');
-    } else if (mainCmd === 'layer' && arg1) {
-      const num = Number.parseInt(arg1, 10) as OSILayerNumber;
-      if (num >= 1 && num <= 7) {
-        setSelectedLayerNum(num);
-        setActiveTab('layer');
-      }
-    } else if (mainCmd === 'conn' || mainCmd === 'sockets' || mainCmd === 'connections') {
-      setActiveTab('connections');
-    } else if (mainCmd === 'pcap' || mainCmd === 'packets') {
-      setActiveTab('packets');
-    } else if (mainCmd === 'matrix' || mainCmd === 'topology') {
-      setActiveTab('topology');
-    } else if (mainCmd === 'io' || mainCmd === 'iograph') {
-      setActiveTab('io');
-    } else if (mainCmd === 'theme' && arg1) {
-      if (THEMES[arg1 as TerminalTheme]) {
-        setSelectedTheme(arg1 as TerminalTheme);
-      }
-    } else if (mainCmd === 'pause') {
-      void sendControl('pause');
-    } else if (mainCmd === 'resume') {
-      void sendControl('resume');
-    } else if (mainCmd === 'reset') {
-      setConnections([]);
-      setPackets([]);
-      setDecryptedSegments([]);
-      closeFollow();
-      setFindings([]);
-    } else if (mainCmd === 'geoip' && arg1 === 'enable') {
-      void sendGeoIpControl('enable');
-    } else if (mainCmd === 'geoip' && arg1 === 'disable') {
-      void sendGeoIpControl('disable');
-    } else if (mainCmd === 'geoip' && arg1 === 'clear') {
-      void sendGeoIpControl('clear');
-    } else if (['install', 'macos', 'brew', 'curl', 'sw_vers'].includes(mainCmd)) {
-      setIsInstallOpen(true);
-    } else if (mainCmd === 'enrich' && arg1 === 'on') {
-      void enrichmentControl('enable');
-    } else if (mainCmd === 'enrich' && arg1 === 'off') {
-      void enrichmentControl('disable');
-    } else if (mainCmd === 'enrich' && arg1 === 'background' && parts[2] === 'on') {
-      // `parts` comes from cmdStr.toLowerCase().split(' ') above, so this
-      // three-token form is reachable — a two-token-only mainCmd/arg1 check
-      // would silently drop the "on"/"off" token here.
-      void enrichmentControl('enable_background');
-    } else if (mainCmd === 'enrich' && arg1 === 'background' && parts[2] === 'off') {
-      void enrichmentControl('disable_background');
-    } else if (mainCmd === 'enrich' && arg1 === 'clear') {
-      void enrichmentControl('clear');
-    } else if (mainCmd === 'display') {
-      const expression = cmdStr.includes(' ') ? cmdStr.slice(cmdStr.indexOf(' ') + 1).trim() : '';
-      if (expression.toLowerCase() === 'clear') {
-        setDisplayFilter(null);
-        setDisplayFilterError(null);
-      } else {
-        const result = compileDisplayFilter(expression);
-        if (result.ok) {
-          setDisplayFilter({ expression, predicate: result.predicate });
-          setDisplayFilterError(null);
-        } else {
-          setDisplayFilterError(`Display filter error: ${result.error.message} at token "${result.error.token}" (character ${result.error.position + 1}).`);
-        }
-      }
-    } else if (mainCmd === 'filter' && arg1 === 'clear') {
-      sendCaptureFilter('');
-    } else if (mainCmd === 'filter' && arg1) {
-      // The BPF expression's case matters (e.g. a hostname in `host
-      // Example.com`), so this is sliced off the ORIGINAL cmdStr, not the
-      // lowercased `parts` used for command routing above.
-      const filterExpr = cmdStr.slice(cmdStr.indexOf(' ') + 1).trim();
-      if (filterExpr) sendCaptureFilter(filterExpr);
-    } else if (mainCmd === 'snaplen' && arg1 === 'full') {
-      sendSnaplen(65535);
-    } else if (mainCmd === 'snaplen' && arg1) {
-      const bytes = Number.parseInt(arg1, 10);
-      if (Number.isInteger(bytes) && bytes > 0) sendSnaplen(bytes);
-    } else if (mainCmd === 'iface' && arg1 === 'list') {
-      sendListInterfaces();
-    } else if (mainCmd === 'iface' && arg1) {
-      // Interface names (en0, lo0, utun8, ...) are conventionally already
-      // lowercase, so the pre-lowercased `arg1` is fine here — unlike a
-      // free-text filter expression, there's no case-sensitive content to
-      // preserve.
-      sendSetInterface(arg1);
-    } else if (mainCmd === 'capture' && arg1 === 'stop') {
-      sendStopCaptureFile();
-    } else if (mainCmd === 'capture' && arg1) {
-      // `capture /Users/Me/Captures/Run1.pcapng ring size 104857600 autostop duration 3600`
-      //
-      // A filesystem path is case-sensitive on any volume that isn't
-      // case-insensitive, so the path is sliced off the ORIGINAL cmdStr,
-      // not the lowercased `parts` used for routing — the same precedent
-      // `filter <expr>` sets above, and the single thing most likely to
-      // regress here (see lib/__tests__/page-command-bar-capture.test.tsx).
-      const rest = cmdStr.slice(cmdStr.indexOf(' ') + 1).trim();
-      const tokens = rest.split(/\s+/);
-      const path = tokens[0];
-      // The option KEYWORDS and mode names are matched case-insensitively
-      // (they're command syntax, not data) while the path above keeps its
-      // case. Lowercasing only the tokens used for option lookup is what
-      // keeps those two requirements from fighting.
-      const optionTokens = tokens.map((t) => t.toLowerCase());
-      const ring = parseCaptureOption(optionTokens, 'ring', ['size', 'duration', 'count']);
-      const autostop = parseCaptureOption(optionTokens, 'autostop', ['duration', 'totalsize']);
-      // A malformed option is refused locally rather than sent with the
-      // option silently dropped — starting an un-rotated, un-autostopped
-      // capture when the operator asked for both is the worse failure.
-      if (path && ring !== null && autostop !== null) {
-        sendStartCaptureFile(
-          path,
-          ring,
-          // The wire contract spells this mode "totalSize" (camelCase);
-          // the command bar accepts it in any case, so it's normalized
-          // back here rather than at the parse site.
-          autostop && autostop.mode === 'totalsize' ? { ...autostop, mode: 'totalSize' } : autostop,
-        );
-      }
-    } else if (mainCmd === 'buffer' && arg1 && parts[2]) {
-      // Purely client-side: re-caps what this tab keeps, no agent
-      // round-trip. A non-positive or unparseable count is ignored rather
-      // than clamped, matching `snaplen <n>`'s own validation posture.
-      const n = Number.parseInt(parts[2], 10);
-      if (Number.isInteger(n) && n > 0) {
-        // The layer truncates what is already held at once (packets and
-        // decrypted; connections is a display limit only, KAN-314) and
-        // never keeps more than BUFFER_CEILING (KAN-422).
-        if (arg1 === 'packets' || arg1 === 'connections' || arg1 === 'decrypted') {
-          const { applied, clamped } = layer.setBufferLimit(arg1, n);
-          if (clamped) setControlError(`buffer ${arg1}: limited to ${applied.toLocaleString('en-US')}.`);
-        }
-      }
-    }
-  };
+  const commandUi = useMemo<CommandUi>(() => ({
+    setActiveTab,
+    selectLayer: setSelectedLayerNum,
+    setTheme: setSelectedTheme,
+    openInstall: () => setIsInstallOpen(true),
+    reset,
+    applyDisplayFilter,
+    clearDisplayFilter,
+  }), [setActiveTab, reset, applyDisplayFilter, clearDisplayFilter]);
+  const handleExecuteCommand = useCommands(commandUi);
 
   const themeConfig = THEMES[selectedTheme];
 
@@ -460,35 +118,14 @@ function TerminalAppInner() {
 
       <StatusBanners />
 
-      {/* Ownership enrichment disclosure — re-shown on every "enrich on" /
-          "enrich background on", per spec §1. Simple dismissible banner,
-          consistent with the "agent not connected" banner's styling above,
-          not a full modal. */}
-      {disclosureText && (
-        <div className="w-full bg-amber-900/40 border-b border-amber-700 text-amber-100 text-sm px-4 py-2 flex items-start justify-between gap-3">
-          <span>{disclosureText}</span>
-          <button
-            onClick={dismissDisclosure}
-            className="shrink-0 text-amber-200 hover:text-white font-bold"
-            aria-label="Dismiss disclosure"
-          >
-            [CLOSE]
-          </button>
-        </div>
-      )}
+      <EnrichmentDisclosure />
 
       {/* CRT Scanline Overlay Effect */}
       {crtEnabled && <div className="pointer-events-none fixed inset-0 z-50 crt-scanlines opacity-40"></div>}
 
       <div className="flex-1 flex flex-col">
         {/* Header Navigation Bar */}
-        <HeaderBar
-          stats={stats}
-          captureConfig={captureConfig}
-          captureFileStatus={captureFileStatus}
-          availableInterfaces={availableInterfaces}
-          onListInterfaces={sendListInterfaces}
-          onSelectInterface={sendSetInterface}
+        <AppHeader
           theme={themeConfig}
           onSelectTheme={setSelectedTheme}
           isPaused={isPaused}
@@ -497,137 +134,23 @@ function TerminalAppInner() {
             pausePending.current = true;
             try {
               const next = !isPaused;
-              if (await sendControl(next ? 'pause' : 'resume')) setIsPaused(next);
+              if (await control.sendPauseResume(next ? 'pause' : 'resume')) setIsPaused(next);
             } finally {
               pausePending.current = false;
             }
           }}
-          onReset={() => {
-            setConnections([]);
-            setPackets([]);
-            setDecryptedSegments([]);
-            closeFollow();
-            setFindings([]);
-          }}
+          onReset={reset}
           crtEnabled={crtEnabled}
           onToggleCrt={() => setCrtEnabled(!crtEnabled)}
           onOpenInstall={() => setIsInstallOpen(true)}
         />
 
-        {/* View Navigation Tabs Bar (F1-F6) */}
-        <nav className={`bg-slate-950 border-b ${themeConfig.border} px-3 py-1.5 flex items-center space-x-1 overflow-x-auto text-xs`}>
-          <button
-            onClick={() => setActiveTab('dashboard')}
-            data-testid="tab-dashboard"
-            className={`flex items-center space-x-1.5 px-3 py-1.5 rounded transition font-bold ${
-              activeTab === 'dashboard'
-                ? themeConfig.highlight
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
-            }`}
-          >
-            <BarChart2 className="h-3.5 w-3.5" />
-            <span>F1: DASHBOARD</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('layer')}
-            className={`flex items-center space-x-1.5 px-3 py-1.5 rounded transition font-bold ${
-              activeTab === 'layer'
-                ? themeConfig.highlight
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
-            }`}
-          >
-            <Layers className="h-3.5 w-3.5" />
-            <span>F2: LAYER {selectedLayerNum} INSPECTOR</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('connections')}
-            data-testid="tab-connections"
-            className={`flex items-center space-x-1.5 px-3 py-1.5 rounded transition font-bold ${
-              activeTab === 'connections'
-                ? themeConfig.highlight
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
-            }`}
-          >
-            <Network className="h-3.5 w-3.5" />
-            <span>F3: SOCKETS ({connections.length})</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('hosts')}
-            className={`flex items-center space-x-1.5 px-3 py-1.5 rounded transition font-bold ${
-              activeTab === 'hosts'
-                ? themeConfig.highlight
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
-            }`}
-          >
-            <Users className="h-3.5 w-3.5" />
-            <span>F7: HOSTS ({endpoints.status === 'ready' ? endpoints.bounds.tracked.toLocaleString('en-US') : '–'})</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('packets')}
-            className={`flex items-center space-x-1.5 px-3 py-1.5 rounded transition font-bold ${
-              activeTab === 'packets'
-                ? themeConfig.highlight
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
-            }`}
-          >
-            <Radio className="h-3.5 w-3.5" />
-            <span>F4: LIVE PCAP ({packets.length})</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('topology')}
-            className={`flex items-center space-x-1.5 px-3 py-1.5 rounded transition font-bold ${
-              activeTab === 'topology'
-                ? themeConfig.highlight
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
-            }`}
-          >
-            <Globe className="h-3.5 w-3.5" />
-            <span>F5: TOPOLOGY</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('findings')}
-            className={`flex items-center space-x-1.5 px-3 py-1.5 rounded transition font-bold ${
-              activeTab === 'findings'
-                ? themeConfig.highlight
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
-            }`}
-          >
-            <ShieldAlert className="h-3.5 w-3.5" />
-            <span>F6: FINDINGS ({findings.length})</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('io')}
-            className={`flex items-center space-x-1.5 px-3 py-1.5 rounded transition font-bold ${
-              activeTab === 'io'
-                ? themeConfig.highlight
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
-            }`}
-            data-testid="tab-io"
-          >
-            <Activity className="h-3.5 w-3.5" />
-            <span>F8: IO GRAPH</span>
-          </button>
-
-        </nav>
+        {/* View Navigation Tabs Bar (F1-F8) */}
+        <TabBar theme={themeConfig} activeTab={activeTab} selectedLayerNum={selectedLayerNum} onSelect={setActiveTab} />
 
         {/* Active View Container */}
         <main className="flex-1 max-w-7xl w-full mx-auto">
-          {activeTab === 'dashboard' && (
-            <DashboardTab
-              theme={themeConfig}
-              onSelectLayer={(num) => {
-                setSelectedLayerNum(num);
-                setActiveTab('layer');
-              }}
-            />
-          )}
+          {activeTab === 'dashboard' && <DashboardTab theme={themeConfig} onSelectLayer={selectLayer} />}
 
           {activeTab === 'layer' && (
             <LayerTab
@@ -648,27 +171,13 @@ function TerminalAppInner() {
             />
           )}
 
-          {activeTab === 'hosts' && (
-            <HostsTab theme={themeConfig} />
-          )}
+          {activeTab === 'hosts' && <HostsTab theme={themeConfig} />}
 
-          {activeTab === 'packets' && (
-            <PacketsTab theme={themeConfig} displayFilter={displayFilter} nav={packetNav} />
-          )}
+          {activeTab === 'packets' && <PacketsTab theme={themeConfig} displayFilter={displayFilter} nav={packetNav} />}
 
-          {activeTab === 'topology' && (
-            <TopologyTab
-              theme={themeConfig}
-              onSelectLayer={(num) => {
-                setSelectedLayerNum(num);
-                setActiveTab('layer');
-              }}
-            />
-          )}
+          {activeTab === 'topology' && <TopologyTab theme={themeConfig} onSelectLayer={selectLayer} />}
 
-          {activeTab === 'io' && (
-            <IoTab theme={themeConfig} onDrill={openIoDrill} />
-          )}
+          {activeTab === 'io' && <IoTab theme={themeConfig} onDrill={openIoDrill} />}
 
           {activeTab === 'findings' && (
             <FindingsTab

@@ -29,16 +29,11 @@ import {
   type IoInterval,
   type IoPoint,
   type Measure,
+  type SetIoSeriesMessage,
 } from '@/lib/io-graph';
 import { plotFraction as timeAxisFraction, zoomView as zoomTimeView, type TimeView } from '@/lib/time-axis';
 
-export type SetIoSeriesMessage = {
-  type: 'set_io_series';
-  baseEpoch: string;
-  baseRevision: number;
-  requestId: string;
-  series: { id: string; filter: string; aggregate?: IoAggregate }[];
-};
+export type { SetIoSeriesMessage } from '@/lib/io-graph';
 
 interface IoGraphViewProps {
   history: IoHistory;

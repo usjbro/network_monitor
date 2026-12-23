@@ -67,3 +67,17 @@ export function captureDegraded(stats: CaptureStats | null): boolean {
     (stats.dropped > 0 || stats.ifDropped > 0 || stats.relayLaggedEvents > 0 || stats.unparseableFrames > 0)
   );
 }
+
+// KAN-314: no complete tick for over this long marks the tables stale.
+export const STALE_AFTER_MS = 5_000;
+
+/** KAN-314: sets the stale flag once no complete tick has come for STALE_AFTER_MS. StaleMarker counts the seconds itself, so this re-renders once when it goes stale, not every second. */
+export function useStaleTimer(): void {
+  const layer = useDataLayer();
+  const lastCompleteTickAt = useSlice('lastCompleteTickAt');
+  useEffect(() => {
+    if (lastCompleteTickAt === null) return;
+    const timeout = setTimeout(() => layer.slice('stale').set(true), STALE_AFTER_MS + 1);
+    return () => clearTimeout(timeout);
+  }, [layer, lastCompleteTickAt]);
+}

@@ -3,6 +3,9 @@ import type { EvidenceRef, FieldProvenance, Subject } from './model';
 
 export type OSILayerNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
+// The main page's tabs (app/page.tsx).
+export type AppTab = 'dashboard' | 'layer' | 'connections' | 'hosts' | 'packets' | 'topology' | 'findings' | 'io';
+
 export interface OSILayerInfo {
   layer: OSILayerNumber;
   name: string;

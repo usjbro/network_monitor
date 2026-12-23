@@ -14,7 +14,7 @@ Build and maintain Network Monitor from repository code, approved requirements, 
 
 - `capture-agent/`: the Rust capture agent. It captures and parses traffic with `pcap` and serves loopback-only NDJSON on `127.0.0.1:9990`, behind a per-launch control token.
 - `lib/agent-client.ts` is the relay. It connects to the agent; `app/api/stream/route.ts` sends SSE to the browser and `app/api/control/route.ts` forwards controls.
-- `app/`, `components/`, `lib/`: the Next.js 16 / React 19 UI. `app/page.tsx` owns client state, `lib/agent-mapping.ts` maps wire events, and `lib/types.ts` defines domain types.
+- `app/`, `components/`, `lib/`: the Next.js 16 / React 19 UI. `lib/datalayer/` holds client state (the live feed, slices, hooks and controllers), `app/page.tsx` lays out the tabs, `lib/agent-mapping.ts` maps wire events, and `lib/types.ts` defines domain types.
 - `deploy/`: the Caddy/mTLS front door, the only route for LAN access. `macos-app/` is the native viewer, which authenticates with a client certificate.
 
 **Fleet mode (planned, not built yet):** many devices, each running a capture agent and a **fleet uplink**, a separate process. The uplink connects *out* to a **Rust ingest** service, which feeds a **central backend + dashboard**. No fleet code exists yet. Don't describe it as working, and don't infer its interfaces from this summary.
