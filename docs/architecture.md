@@ -85,9 +85,16 @@ Both routes share one `AgentClient` singleton (`global.__agentClient`) — there
 
 Sibling routes handle the three sub-projects: `app/api/enrichment/control/route.ts` + `app/api/enrichment/lookup/route.ts` (ownership enrichment, below), `app/api/traceroute/start/route.ts` + `app/api/geoip/control/route.ts` (path visualization, above). `pages/api/tcp-samples.ts` (behaviour in `lib/tcp-samples-route.ts`) is a Pages API route, not an App Router handler. A TCP stream graph fetches its flow's samples there on demand. The reply comes back on that HTTP response only, never on the SSE feed. The route uses the shared request/response core: `lib/agent-request.ts` (`AgentClient.request`), admission in `lib/agent-admission.ts`, and the one `AgentClient` from `lib/agent-client-singleton.ts`. See `docs/superpowers/specs/2026-11-11-tcp-stream-graphs-design.md` D5.
 
-### 3. `app/page.tsx` and `components/` — the browser UI
+### 3. `lib/datalayer/`, `app/page.tsx` and `components/` — the browser UI
 
-`app/page.tsx` is the entire application (one client component). It opens `new EventSource('/api/stream')` in a `useEffect` and folds incoming events into React state:
+The browser's data lives in a client data layer (`lib/datalayer/`, KAN-422; design in `docs/superpowers/specs/2026-12-22-client-data-layer-design.md`):
+
+- `feed.ts` opens the one `EventSource('/api/stream')` per browser tab and folds incoming events into **slices** (`slices.ts`), one per kind of data (connections, packets, rollups, capture status, ...). Buffers keep their caps (`buffer`, at most 10,000).
+- `store.ts` (`DataLayer`) holds the slices, counts their readers and resets live data a few seconds after its last reader goes (the main page holds every slice, so nothing is evicted there). Controllers in the layer own request/response features: enrichment lookups (`enrichment.ts`) and traceroute (`traceroute.ts`).
+- Views read slices through hooks (`hooks.ts` `useSlice`, `useEnrichment`, ...), so a change re-renders only its readers. Controls go through `useControl` (`use-control.ts`) and the command bar through `useCommands` (`use-commands.ts`, parsing in `lib/command-bar.ts`).
+- `app/page.tsx` is layout, tab selection and wiring. Each tab is a small component (`components/DashboardTab.tsx`, `ConnectionsTab.tsx`, `PacketsTab.tsx`, ...) that reads its own slices and renders the existing view.
+
+The feed applies these events, among others:
 
 | Event type | Effect |
 |---|---|
@@ -98,7 +105,7 @@ Sibling routes handle the three sub-projects: `app/api/enrichment/control/route.
 | `decrypted_payload` | mapped via `lib/decrypted-mapping.ts`, gated by `lib/decrypted-payload-gate.ts` to loopback/mTLS-authenticated transport, rendered in `PacketStreamView` |
 | `traceroute_hop` / `geo_hop_update` | folded into `lib/traceroute-state.ts`, rendered as a per-hop table in `ConnectionsView` |
 
-There is no simulation code anywhere in this path — but that's not quite the same as "every number displayed originates from the capture agent": the header bar's CPU%, memory%, hostname, and uptime are still static invented values from the original scaffold, not wired to anything (see "Known, deliberate gaps" below). `components/` holds one file per view (`DashboardView`, `LayerDetailView`, `ConnectionsView`, `PacketStreamView`, `ProtocolMatrixView`), plus chrome (`HeaderBar`, `CommandLineBar`, `InstallModal`). All are presentational — they receive `theme` and view-specific data as props; there's no separate client-side data-fetching layer.
+There is no simulation code anywhere in this path — but that's not quite the same as "every number displayed originates from the capture agent": the header bar's CPU%, memory%, hostname, and uptime are still static invented values from the original scaffold, not wired to anything (see "Known, deliberate gaps" below). `components/` holds one file per view (`DashboardView`, `LayerDetailView`, `ConnectionsView`, `PacketStreamView`, `ProtocolMatrixView`, ...), plus chrome (`HeaderBar`, `CommandLineBar`, `InstallModal`). The views are presentational — they receive `theme` and view-specific data as props from the tab components above, which read the data layer.
 
 ## Supporting files
 
