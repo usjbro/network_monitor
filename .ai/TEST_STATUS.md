@@ -1,3 +1,14 @@
+# KAN-422 client data layer, stage 3 (Packets group) — 2026-12-22
+
+Branch `KAN-422-stage3-packets`, macOS, local:
+
+- New tests: `timed` 2, `usePacketNav` 7, PacketsTab 3. Existing page and packet-stream tests unchanged. `app/page.tsx` 948 lines.
+- Web: `vitest run` 2,986 passed, 5 failed (the known macOS `follow-replay-audit` failures; file untouched). `tsc --noEmit`, `npm run lint`: pass.
+- Playwright, production builds (`E2E_PRODUCTION=1`): default 12 passed (IO graph key update median 2.8 ms, live ingest+compute 1.9 ms; TCP graphs 2.9 ms); `playwright.relay-auth.config.ts` 5 passed; `playwright.dashboards.config.ts` 5 passed.
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing. `grep -rn "@/components" lib/datalayer`: nothing. No Rust or Follow Stream change.
+
+---
+
 # KAN-422 client data layer, stage 2 (Connections group) — 2026-12-22
 
 Branch `KAN-422-stage2-connections`, macOS, local:
