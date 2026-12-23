@@ -3,5 +3,6 @@
 //! agent's library, so it carries no capture, TLS or decryption code.
 
 pub mod config;
+pub mod feed;
 pub mod root;
 pub mod wire;
