@@ -664,3 +664,19 @@ export function timed<T>(name: string, fn: () => T): T {
   }
   return result;
 }
+
+/** An IO graph click-through (JAM-18 Task 4): the agent's counts for the interval. */
+export interface DrillHeader {
+  info: DrillInfo;
+  /** The series filter source, as shown in the header. */
+  filter: string;
+  /**
+   * Set when the series filter does not compile in the browser's evaluator
+   * (the agent's accepted it). The view then lists every packet in the time
+   * range and says the filter was not applied, rather than counting k
+   * against a filter it could not evaluate.
+   */
+  filterError?: string;
+  /** For tests: the time zone the interval bounds are shown in. */
+  timeZone?: string;
+}
