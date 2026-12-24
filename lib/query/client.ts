@@ -1,0 +1,47 @@
+// KAN-447 stage 3: one request line to the query process's Unix socket and
+// one answer line back. The socket is never half-closed: the query process
+// reads EOF as "the client left" and cancels the query.
+import net from 'node:net';
+import path from 'node:path';
+
+export const QUERY_TIMEOUT_MS = 6000;
+export const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
+
+export type QueryFailure = 'query service not installed' | 'not running' | 'response too large';
+export type QueryResult = { ok: true; body: string } | { ok: false; reason: QueryFailure };
+
+/** `<NETMON_QUERY_ROOT>/run/query.sock`, with the platform's default root. */
+export function querySocketPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  const root = env.NETMON_QUERY_ROOT || (process.platform === 'darwin' ? '/Library/Application Support/NetworkMonitor' : '/var/lib/network-monitor');
+  return path.join(root, 'run', 'query.sock');
+}
+
+export function sendQuery(socketPath: string, line: string, timeoutMs = QUERY_TIMEOUT_MS): Promise<QueryResult> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let settled = false;
+    const socket = net.createConnection({ path: socketPath });
+    const finish = (result: QueryResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish({ ok: false, reason: 'not running' }), timeoutMs);
+    socket.on('connect', () => socket.write(line));
+    socket.on('data', (chunk: Buffer) => {
+      const nl = chunk.indexOf(0x0a);
+      const take = nl < 0 ? chunk : chunk.subarray(0, nl);
+      size += take.length;
+      if (size > MAX_ANSWER_BYTES) return finish({ ok: false, reason: 'response too large' });
+      chunks.push(take);
+      if (nl >= 0) finish({ ok: true, body: Buffer.concat(chunks).toString('utf8') });
+    });
+    socket.on('error', (err: NodeJS.ErrnoException) => {
+      finish({ ok: false, reason: err.code === 'ENOENT' ? 'query service not installed' : 'not running' });
+    });
+    socket.on('end', () => finish({ ok: false, reason: 'not running' }));
+  });
+}
