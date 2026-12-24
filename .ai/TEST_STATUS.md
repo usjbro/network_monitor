@@ -5,7 +5,7 @@ Branch `KAN-447-stage4-plan`, PR #446.
 - **Local (macOS 26.6.2, Apple M3):**
   - `packaging/linux/tests/render.sh` passed. It checks the unit, the config, the dry-run actions and their order, and its refusals: bad arguments, root as operator, a missing user, a missing binary, `/` as root, an unsafe root, and an unsafe missing ancestor.
   - `tests/installer_config.rs`: 1 passed (every tier, with and without a cap, through `Config::load`).
-- **CI, ubuntu-latest (run 51517025224 on `3f0453f`):** a real sudo install, then `boundary.sh install-and-probe`. All 15 checks passed: `config-symlink-not-followed`, `rerun-converges`, `layout`, `no-control-token`, `no-home`, `no-tls-key`, `no-read-by-permissions` ×2, `no-capture-device`, `feed-control-line-closes`, `service-holds-feed`, `relay-uid-answered`, `wrong-uid-refused`. `uninstall-and-check` passed `nothing-left` and `operator-files-kept`. Every other job was green.
+- **CI, ubuntu-latest (run 51520326777 on `d1b8dcd`, the final head; first passed on run 51517025224):** a real sudo install, then `boundary.sh install-and-probe`. All 15 checks passed: `config-symlink-not-followed`, `rerun-converges`, `layout`, `no-control-token`, `no-home`, `no-tls-key`, `no-read-by-permissions` ×2, `no-capture-device`, `feed-control-line-closes`, `service-holds-feed`, `relay-uid-answered`, `wrong-uid-refused`. `uninstall-and-check` passed `nothing-left` and `operator-files-kept`. Every other job was green.
 - **Negative run (run 51512470625 on `ef26ede`, installer replaced by `/bin/true`):** every probe failed, as required.
 - **Not run:** shellcheck (not installed).
 - **Intermittent, not caused by this branch:**
