@@ -1,3 +1,33 @@
+# KAN-447 query service part 1, stage 3 (serving queries) — 2026-12-23
+
+Branch `KAN-447-stage3`, macOS 26.6.2 (Apple M3), local:
+
+- New `netmon-query` tests:
+  - request decoding 5, over a 98-case fixture shared with the relay;
+  - coverage 10;
+  - execution 16;
+  - socket server 15;
+  - binary 3: serves with `relayUid`, no socket without it, unavailable on a newer schema;
+  - tier targets 3: ignored, so CI runs them in their own release step.
+- New web tests:
+  - `query-validate.test.ts` 79, the same fixture's query cases;
+  - `query-route.test.ts` 13.
+- New fuzz targets `query_request` and `query_feed_event`: 20 s each locally, about 860,000 and 900,000 runs, no crash.
+- Rust: `cargo test --locked --workspace` 1,572 passed, 0 failed, 28 ignored. `cargo fmt --all --check` (and fuzz) and `cargo clippy --workspace --all-targets --locked -- -D warnings`: pass.
+- Tier targets on 72 h of synthetic history (release):
+
+  | Tier | p95 | Target | Peak RSS | Target | Database |
+  |---|---|---|---|---|---|
+  | Home | 108 ms | < 500 ms | 26 MiB | ≤ 256 MiB | 285 MiB |
+  | Office | 532 ms | < 1,000 ms | 23 MiB | ≤ 512 MiB | 978 MiB |
+  | Datacenter | 544 ms | < 2,000 ms | 26 MiB | ≤ 1,024 MiB | 1.4 GiB |
+
+  The mix per tier was 50 queries: 10 each of series top 10 over 72 h, series by key over 24 h, top 100 over 72 h, findings over 72 h and coverage over 72 h. The slowest single query was `top 100` at 551 ms (datacenter).
+- Web: `vitest run` 3,122 passed, 5 failed: the known macOS `follow-replay-audit` failures, in a file not touched here. `tsc --noEmit` and `npm run lint`: pass.
+- `check-agent-docs-sync.mjs`, `check-catalog.mjs`: pass. Manual bind grep: prints nothing. Nothing new listens on TCP; the socket is a 0660 Unix socket. Relay-auth Playwright suite: not run.
+
+---
+
 # KAN-447 query service part 1, stage 2 (query process and summary ingest) — 2026-12-23
 
 Branch `KAN-447-stage2`, macOS 26.6.2 (Apple M3), local:

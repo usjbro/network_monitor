@@ -111,6 +111,12 @@ jobs:
       - name: Query ingest replay integration test
         run: cargo test --locked --test query_ingest_replay -- --ignored --test-threads=1 --nocapture
 
+      # KAN-447 stage 3: each tier's query-time and memory targets on 72 h of
+      # synthetic history (baseline "Limits by tier"). Release mode: a debug
+      # build compiles the bundled SQLite without optimization.
+      - name: Query tier targets
+        run: cargo test --release --locked -p netmon-query --test tier_targets -- --ignored --test-threads=1 --nocapture
+
       - name: Clippy (warnings deny)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
