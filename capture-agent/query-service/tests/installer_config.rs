@@ -9,12 +9,19 @@ use std::process::Command;
 
 fn installer_config(args: &[&str]) -> String {
     let out = Command::new("bash")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/packaging/linux/install.sh"))
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/packaging/linux/install.sh"
+        ))
         .args(["--print-config", "--relay-uid", "1001"])
         .args(args)
         .output()
         .expect("bash runs");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8(out.stdout).unwrap()
 }
 

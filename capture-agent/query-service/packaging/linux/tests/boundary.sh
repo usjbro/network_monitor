@@ -118,8 +118,13 @@ req = {"requestId": "boundary", "caller": "session",
 s = socket.socket(socket.AF_UNIX)
 s.settimeout(5)
 s.connect(sys.argv[1])
-s.sendall(json.dumps(req).encode() + b"\n")
-line = s.makefile("rb").readline()
+# The service closes a refused peer's connection unread; with our request
+# already sent, Linux reports that as a reset rather than end of input.
+try:
+    s.sendall(json.dumps(req).encode() + b"\n")
+    line = s.makefile("rb").readline()
+except (ConnectionResetError, BrokenPipeError):
+    line = b""
 print(json.loads(line).get("status") if line else "no-answer")
 PY
 
