@@ -1,3 +1,44 @@
+# KAN-447 stage 3 merged — 2026-12-23
+
+**Shipped:** #443 (`5538da8`): query service part 1, stage 3 of 5. Plan: `docs/superpowers/plans/2026-12-23-query-service-stage3-serving-queries.md`. Protocol: `docs/query-protocol.md`.
+- `netmon-query` serves read-only queries on `<root>/run/query.sock` (0660). It accepts only the peer UID in `config.json` `relayUid`; without one it serves no socket.
+- Four kinds: series, top, findings and coverage. SQL is fixed, with bound parameters only.
+- Limits:
+  - 10,000 rows;
+  - 64 MiB;
+  - 5 s from the moment the request is read (time in the queue counts);
+  - 2 s per statement;
+  - 4 running and 32 waiting, then busy (also after 5 s in the queue).
+- A client that closes its side cancels its query.
+- The relay serves `POST /api/query` behind `QUERY_SERVICE=1`, for signed-in callers only. Its validation runs the same fixture as Rust, and a caller's abort closes the socket.
+- No UI uses it yet.
+
+**Checks:**
+- Rust 1,576 passed; CI all green.
+- Tier targets, release build, 72 h of history: p95 108, 532 and 544 ms against 500, 1,000 and 2,000 ms. RSS 22–26 MiB against 256, 512 and 1,024 MiB.
+- Reviews, all findings fixed:
+  - Opus final review: 0 Critical or Important; 2 minors re-graded and fixed.
+  - `/code-review`: 2 Important.
+  - Codex: 4 P2.
+  - CodeQL: the UID in a log line.
+  - SonarCloud: 22 duplicated lines, now 0.
+- `/security-review`: no findings.
+
+**Also merged:** #444 (`38733aa`), etherparse 0.20.5 for RUSTSEC-2026-0720 and -0721. These had failed CI's audit; the agent doesn't reach either code path. `Cargo.toml` now requires at least 0.20.5.
+
+**Filed:** epic KAN-449, dashboard themes (KAN-450 to KAN-457), placed after KAN-421. Two open decisions for James: a feature flag for the new themes, and keeping pure black on the terminal themes.
+
+**Left open:**
+- **KAN-448**, the port-9990 impostor. Its text says "before stage 4 (the query API)", but the API was stage 3. Stage 4 (the installer) is what makes the service run for real, so the fix needs James's decision before stage 4.
+- Deferred minors:
+  - `bind` replaces a live second instance's socket;
+  - no route test for cross-site 403 with zero socket connections;
+  - the parity test compares validity, not error text.
+
+**Next:** KAN-448 decision, then KAN-447 stage 4 (Linux installer and account boundary); plan to James first. Branch `KAN-447-stage4` in `.worktrees/dashboard-data-layer`.
+
+---
+
 # KAN-447 stage 2 merged — 2026-12-23
 
 **Shipped:** #442 (`e108c76`): query service part 1, stage 2 of 5: Cargo workspace and the `netmon-query` crate, which reads the agent's read-only feed and keeps per-minute summary history in SQLite (`<root>/query/summaries.db`: WAL, 0600 in 0700, 72 h retention, 2 GiB cap, checked after each closed minute and hourly). Plan `docs/superpowers/plans/2026-12-23-query-service-stage2-summary-ingest.md`.

@@ -45,7 +45,7 @@ Four tracks are open: protocol coverage (KAN-22, spec #405), active scanning (KA
 | 2 | KAN-331 layout engine (`react-grid-layout`, approved) | dashboard | KAN-418 |
 | 3 | KAN-422 client data layer, KAN-424 extension registry | dashboard | KAN-418 |
 | 4 | KAN-327 capture catalog → KAN-328 query service | dashboard | KAN-215 (done), KAN-326 |
-| 5 | KAN-421 gadget engine → KAN-431 visualizations | dashboard | KAN-328, KAN-418 |
+| 5 | KAN-421 gadget engine → KAN-449 themes (KAN-450 to KAN-457; James, 2026-12-23) → KAN-431 visualizations | dashboard | KAN-328, KAN-418; KAN-421 blocks KAN-450 and KAN-454 |
 | 6 | KAN-423 existing views as gadgets, plus the Network Operations system dashboard | dashboard | KAN-421, KAN-422 |
 | 7 | Gadgets for data with no UI yet: KAN-415 Security panel, KAN-412 scan UI, a measurement-sessions gadget | security, scanning | KAN-421, KAN-422 |
 | 8 | KAN-354 capture health, with its gadget (James approved it as next after KAN-215; placed here so it lands in a gadget) | dashboard | KAN-421 |
@@ -169,3 +169,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-23: KAN-422 merged in 6 PRs (#435–#440, last `92adff5`) and Done. KAN-424 waits on KAN-421 (Jira Blocks; runbook row 3 said KAN-418). Next: KAN-327 capture catalog; spec to James first.
 - 2026-12-23: KAN-447 stage 1 (feed credential) merged (#441, `5ee5513`). KAN-447 split from KAN-328 and blocks KAN-327/KAN-328. Next: KAN-447 stage 2; plan to James first.
 - 2026-12-23: KAN-447 stage 2 (netmon-query, summary ingest) merged (#442, `e108c76`). Port-squatting risk tracked in KAN-448 (before stage 4). Next: KAN-447 stage 3; plan to James first.
+- 2026-12-23: KAN-447 stage 3 (serving queries) merged (#443, `5538da8`); etherparse RUSTSEC bump merged (#444). Filed theme epic KAN-449 (KAN-450 to KAN-457), placed after KAN-421. Next: KAN-448 decision (port-9990 impostor), then KAN-447 stage 4; plan to James first.
