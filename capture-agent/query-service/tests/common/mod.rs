@@ -18,6 +18,17 @@ impl TempDir {
         TempDir(path.canonicalize().unwrap())
     }
 
+    /// Under /tmp with a short name: a Unix socket path must fit in about
+    /// 104 bytes on macOS, and the per-user temp dir is long.
+    pub fn short(label: &str) -> TempDir {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = PathBuf::from("/tmp").join(format!("nq-{label}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        TempDir(path.canonicalize().unwrap())
+    }
+
     pub fn path(&self) -> &Path {
         &self.0
     }

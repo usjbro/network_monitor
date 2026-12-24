@@ -48,15 +48,19 @@ const REJECTIONS = {
   503: { body: JSON.stringify({ error: 'relay_auth_unavailable' }), headers: {} },
 } as const;
 
+/** The 401 or 503 response for a refused caller, for handlers that need the caller kind. */
+export function relayCallerRejection(status: 401 | 503): Response {
+  const rejection = REJECTIONS[status];
+  return new Response(rejection.body, {
+    status,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...rejection.headers },
+  });
+}
+
 /** For App Router handlers: a response to return as-is, or null to proceed. */
 export function rejectUnlessRelayCaller(request: Request, options?: CallerOptions): Response | null {
   const result = checkRelayCaller(request.headers, options);
-  if (result.ok) return null;
-  const rejection = REJECTIONS[result.status];
-  return new Response(rejection.body, {
-    status: result.status,
-    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...rejection.headers },
-  });
+  return result.ok ? null : relayCallerRejection(result.status);
 }
 
 /** For Pages API handlers: true when it has written the rejection. */

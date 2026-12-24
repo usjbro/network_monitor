@@ -168,3 +168,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-23: KAN-422 stage 5 (Overview group) merged (#439, `392a830`); minors in KAN-422 comment 10331. Next: stage 6 (controls and finish).
 - 2026-12-23: KAN-422 merged in 6 PRs (#435–#440, last `92adff5`) and Done. KAN-424 waits on KAN-421 (Jira Blocks; runbook row 3 said KAN-418). Next: KAN-327 capture catalog; spec to James first.
 - 2026-12-23: KAN-447 stage 1 (feed credential) merged (#441, `5ee5513`). KAN-447 split from KAN-328 and blocks KAN-327/KAN-328. Next: KAN-447 stage 2; plan to James first.
+- 2026-12-23: KAN-447 stage 2 (netmon-query, summary ingest) merged (#442, `e108c76`). Port-squatting risk tracked in KAN-448 (before stage 4). Next: KAN-447 stage 3; plan to James first.

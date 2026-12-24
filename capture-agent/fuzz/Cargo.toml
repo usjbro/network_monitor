@@ -21,6 +21,10 @@ base64 = "0.23.1"
 [dependencies.capture-agent]
 path = ".."
 
+# KAN-447 stage 3: the query process's request and feed event decoders.
+[dependencies.netmon-query]
+path = "../query-service"
+
 [[bin]]
 name = "parse_packet"
 path = "fuzz_targets/parse_packet.rs"
@@ -80,6 +84,20 @@ bench = false
 [[bin]]
 name = "scan_targets"
 path = "fuzz_targets/scan_targets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "query_request"
+path = "fuzz_targets/query_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "query_feed_event"
+path = "fuzz_targets/query_feed_event.rs"
 test = false
 doc = false
 bench = false

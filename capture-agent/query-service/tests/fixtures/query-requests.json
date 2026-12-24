@@ -1,0 +1,1912 @@
+[
+ {
+  "name": "valid series",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "endpoint",
+    "key": "203.0.113.5",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "valid seriesTop",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "conversation",
+    "top": 10,
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 300000
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "valid seriesHealth",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "captureHealth",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 900000
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "valid seriesProtocol",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "protocol",
+    "key": "Ethernet/IPv4/TCP",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 3600000
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "valid seriesService",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "serviceTime",
+    "key": "DNS",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "valid top",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "top",
+    "source": "endpoint",
+    "metric": "bytes",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "limit": 100
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "valid findings",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "retransmission",
+    "severity": "warning",
+    "cursor": {
+     "tsMs": 1766000001000,
+     "agentStartMs": 1765999995000,
+     "id": "finding-1766000000000-7"
+    }
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "valid findingsPlain",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "valid coverage",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "caller relay-token",
+  "scope": "envelope",
+  "request": {
+   "requestId": "r-1",
+   "caller": "relay-token",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "caller session",
+  "scope": "envelope",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "caller proxy",
+  "scope": "envelope",
+  "request": {
+   "requestId": "r-1",
+   "caller": "proxy",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "caller disabled",
+  "scope": "envelope",
+  "request": {
+   "requestId": "r-1",
+   "caller": "disabled",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "conversation key with IPv6",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "conversation",
+    "key": "[2001:db8::1]:443|[2001:db8::2]:51000",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "unknown top-level key",
+  "scope": "envelope",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   },
+   "extra": 1
+  },
+  "valid": false
+ },
+ {
+  "name": "missing requestId",
+  "scope": "envelope",
+  "request": {
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "empty requestId",
+  "scope": "envelope",
+  "request": {
+   "requestId": "",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "requestId too long",
+  "scope": "envelope",
+  "request": {
+   "requestId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "requestId 64 chars",
+  "scope": "envelope",
+  "request": {
+   "requestId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "unknown caller",
+  "scope": "envelope",
+  "request": {
+   "requestId": "r-1",
+   "caller": "admin",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "unknown kind",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "sql",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "unknown query key",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "table": "rollup"
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "series key on top kind",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "top",
+    "source": "endpoint",
+    "metric": "bytes",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "limit": 100,
+    "key": "x"
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "from equals to",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766000000000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "from after to",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000001,
+     "toMs": 1766000000000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "span over 7 days",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766604800001
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "span exactly 7 days",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766604800000
+    }
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "negative fromMs",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": -1,
+     "toMs": 1766000000000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "fromMs over 2^53",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 9007199254740993,
+     "toMs": 9007199254740994
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "fractional ms",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000.5,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "range extra key",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000,
+     "x": 1
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "bucket 7",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "endpoint",
+    "key": "203.0.113.5",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 7
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "bucket count 10080",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "endpoint",
+    "key": "203.0.113.5",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766604800000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "bucket count 8640",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "endpoint",
+    "key": "203.0.113.5",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766518400000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "series key and top",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "endpoint",
+    "key": "203.0.113.5",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000,
+    "top": 5
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "series neither key nor top",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "endpoint",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "captureHealth with key",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "captureHealth",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 900000,
+    "key": "x"
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "series top 0",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "conversation",
+    "top": 0,
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 300000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "series top 101",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "conversation",
+    "top": 101,
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 300000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "top limit 0",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "top",
+    "source": "endpoint",
+    "metric": "bytes",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "limit": 0
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "top limit 101",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "top",
+    "source": "endpoint",
+    "metric": "bytes",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "limit": 101
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "top source protocol",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "top",
+    "source": "protocol",
+    "metric": "bytes",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "limit": 100
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "top metric flows",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "top",
+    "source": "endpoint",
+    "metric": "flows",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "limit": 100
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "key 300 bytes",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "endpoint",
+    "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "key 301 bytes",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "endpoint",
+    "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "empty key",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "endpoint",
+    "key": "",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "key not a string",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "endpoint",
+    "key": 5,
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "cursor missing id",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "retransmission",
+    "severity": "warning",
+    "cursor": {
+     "tsMs": 1766000000000,
+     "agentStartMs": 1766000000000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "cursor extra key",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "retransmission",
+    "severity": "warning",
+    "cursor": {
+     "tsMs": 1766000000000,
+     "agentStartMs": 1766000000000,
+     "id": "a",
+     "x": 1
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "cursor as string",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "retransmission",
+    "severity": "warning",
+    "cursor": "abc"
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "unknown code",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "port-scan",
+    "severity": "warning",
+    "cursor": {
+     "tsMs": 1766000001000,
+     "agentStartMs": 1765999995000,
+     "id": "finding-1766000000000-7"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "unknown severity",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "retransmission",
+    "severity": "critical",
+    "cursor": {
+     "tsMs": 1766000001000,
+     "agentStartMs": 1765999995000,
+     "id": "finding-1766000000000-7"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "query not an object",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": [
+    1,
+    2
+   ]
+  },
+  "valid": false
+ },
+ {
+  "name": "injection requestId \"x' OR '1'='1\"",
+  "scope": "envelope",
+  "request": {
+   "requestId": "x' OR '1'='1",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection caller \"x' OR '1'='1\"",
+  "scope": "envelope",
+  "request": {
+   "requestId": "r-1",
+   "caller": "x' OR '1'='1",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection kind \"x' OR '1'='1\"",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "x' OR '1'='1",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection source \"x' OR '1'='1\"",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "x' OR '1'='1",
+    "key": "203.0.113.5",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection metric \"x' OR '1'='1\"",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "top",
+    "source": "endpoint",
+    "metric": "x' OR '1'='1",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "limit": 100
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection code \"x' OR '1'='1\"",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "x' OR '1'='1",
+    "severity": "warning",
+    "cursor": {
+     "tsMs": 1766000001000,
+     "agentStartMs": 1765999995000,
+     "id": "finding-1766000000000-7"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection severity \"x' OR '1'='1\"",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "retransmission",
+    "severity": "x' OR '1'='1",
+    "cursor": {
+     "tsMs": 1766000001000,
+     "agentStartMs": 1765999995000,
+     "id": "finding-1766000000000-7"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection key \"x' OR '1'='1\"",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "endpoint",
+    "key": "x' OR '1'='1",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection cursor id \"x' OR '1'='1\"",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "retransmission",
+    "severity": "warning",
+    "cursor": {
+     "tsMs": 1766000000000,
+     "agentStartMs": 1766000000000,
+     "id": "x' OR '1'='1"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection requestId 'x; DROP TABLE rollup;--'",
+  "scope": "envelope",
+  "request": {
+   "requestId": "x; DROP TABLE rollup;--",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection caller 'x; DROP TABLE rollup;--'",
+  "scope": "envelope",
+  "request": {
+   "requestId": "r-1",
+   "caller": "x; DROP TABLE rollup;--",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection kind 'x; DROP TABLE rollup;--'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "x; DROP TABLE rollup;--",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection source 'x; DROP TABLE rollup;--'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "x; DROP TABLE rollup;--",
+    "key": "203.0.113.5",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection metric 'x; DROP TABLE rollup;--'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "top",
+    "source": "endpoint",
+    "metric": "x; DROP TABLE rollup;--",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "limit": 100
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection code 'x; DROP TABLE rollup;--'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "x; DROP TABLE rollup;--",
+    "severity": "warning",
+    "cursor": {
+     "tsMs": 1766000001000,
+     "agentStartMs": 1765999995000,
+     "id": "finding-1766000000000-7"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection severity 'x; DROP TABLE rollup;--'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "retransmission",
+    "severity": "x; DROP TABLE rollup;--",
+    "cursor": {
+     "tsMs": 1766000001000,
+     "agentStartMs": 1765999995000,
+     "id": "finding-1766000000000-7"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection key 'x; DROP TABLE rollup;--'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "endpoint",
+    "key": "x; DROP TABLE rollup;--",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection cursor id 'x; DROP TABLE rollup;--'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "retransmission",
+    "severity": "warning",
+    "cursor": {
+     "tsMs": 1766000000000,
+     "agentStartMs": 1766000000000,
+     "id": "x; DROP TABLE rollup;--"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection requestId 'x\\x00'",
+  "scope": "envelope",
+  "request": {
+   "requestId": "x\u0000",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection caller 'x\\x00'",
+  "scope": "envelope",
+  "request": {
+   "requestId": "r-1",
+   "caller": "x\u0000",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection kind 'x\\x00'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "x\u0000",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection source 'x\\x00'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "x\u0000",
+    "key": "203.0.113.5",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection metric 'x\\x00'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "top",
+    "source": "endpoint",
+    "metric": "x\u0000",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "limit": 100
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection code 'x\\x00'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "x\u0000",
+    "severity": "warning",
+    "cursor": {
+     "tsMs": 1766000001000,
+     "agentStartMs": 1765999995000,
+     "id": "finding-1766000000000-7"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection severity 'x\\x00'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "retransmission",
+    "severity": "x\u0000",
+    "cursor": {
+     "tsMs": 1766000001000,
+     "agentStartMs": 1765999995000,
+     "id": "finding-1766000000000-7"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection key 'x\\x00'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "endpoint",
+    "key": "x\u0000",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection cursor id 'x\\x00'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "retransmission",
+    "severity": "warning",
+    "cursor": {
+     "tsMs": 1766000000000,
+     "agentStartMs": 1766000000000,
+     "id": "x\u0000"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection requestId 'x\\nkind'",
+  "scope": "envelope",
+  "request": {
+   "requestId": "x\nkind",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection caller 'x\\nkind'",
+  "scope": "envelope",
+  "request": {
+   "requestId": "r-1",
+   "caller": "x\nkind",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection kind 'x\\nkind'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "x\nkind",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection source 'x\\nkind'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "x\nkind",
+    "key": "203.0.113.5",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection metric 'x\\nkind'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "top",
+    "source": "endpoint",
+    "metric": "x\nkind",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "limit": 100
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection code 'x\\nkind'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "x\nkind",
+    "severity": "warning",
+    "cursor": {
+     "tsMs": 1766000001000,
+     "agentStartMs": 1765999995000,
+     "id": "finding-1766000000000-7"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection severity 'x\\nkind'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "retransmission",
+    "severity": "x\nkind",
+    "cursor": {
+     "tsMs": 1766000001000,
+     "agentStartMs": 1765999995000,
+     "id": "finding-1766000000000-7"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection key 'x\\nkind'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "endpoint",
+    "key": "x\nkind",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection cursor id 'x\\nkind'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "retransmission",
+    "severity": "warning",
+    "cursor": {
+     "tsMs": 1766000000000,
+     "agentStartMs": 1766000000000,
+     "id": "x\nkind"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection requestId 'rollup.key'",
+  "scope": "envelope",
+  "request": {
+   "requestId": "rollup.key",
+   "caller": "session",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection caller 'rollup.key'",
+  "scope": "envelope",
+  "request": {
+   "requestId": "r-1",
+   "caller": "rollup.key",
+   "query": {
+    "kind": "coverage",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection kind 'rollup.key'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "rollup.key",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection source 'rollup.key'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "rollup.key",
+    "key": "203.0.113.5",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection metric 'rollup.key'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "top",
+    "source": "endpoint",
+    "metric": "rollup.key",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "limit": 100
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection code 'rollup.key'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "rollup.key",
+    "severity": "warning",
+    "cursor": {
+     "tsMs": 1766000001000,
+     "agentStartMs": 1765999995000,
+     "id": "finding-1766000000000-7"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection severity 'rollup.key'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "retransmission",
+    "severity": "rollup.key",
+    "cursor": {
+     "tsMs": 1766000001000,
+     "agentStartMs": 1765999995000,
+     "id": "finding-1766000000000-7"
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "injection key 'rollup.key'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "series",
+    "source": "endpoint",
+    "key": "rollup.key",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "bucketMs": 60000
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "injection cursor id 'rollup.key'",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "findings",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "code": "retransmission",
+    "severity": "warning",
+    "cursor": {
+     "tsMs": 1766000000000,
+     "agentStartMs": 1766000000000,
+     "id": "rollup.key"
+    }
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "kind is an inherited property name: toString",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "toString",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "kind is an inherited property name: constructor",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "constructor",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "kind is an inherited property name: __proto__",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "__proto__",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "kind is an inherited property name: hasOwnProperty",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "hasOwnProperty",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "a top source that is an inherited property name",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "top",
+    "source": "toString",
+    "metric": "bytes",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "limit": 5
+   }
+  },
+  "valid": false
+ }
+]

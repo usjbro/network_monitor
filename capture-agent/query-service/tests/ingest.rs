@@ -279,8 +279,13 @@ fn binary_idles_on_newer_schema() {
     child.wait().unwrap();
     reader.join().unwrap();
     let text = stderr_lines.lock().unwrap().clone();
-    assert_eq!(text.lines().count(), 1, "{text}");
+    // The refusal, and (with no relayUid) that no socket is served.
     assert!(text.contains("schema v2"), "{text}");
+    assert!(
+        text.lines()
+            .all(|l| l.contains("schema v2") || l.contains("relayUid not configured")),
+        "{text}"
+    );
     assert_eq!(std::fs::read(&db).unwrap(), bytes);
 }
 
