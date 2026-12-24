@@ -6,6 +6,9 @@ here="$(cd "$(dirname "$0")" && pwd)"
 installer="$here/../install.sh"
 
 fail() { echo "render: FAIL: $*" >&2; exit 1; }
+# The README runs it directly with sudo.
+[ -x "$installer" ] || fail "install.sh is not executable"
+
 
 # has_line OUTPUT LINE: OUTPUT contains LINE as a whole line.
 has_line() { grep -qxF -- "$2" <<<"$1" || fail "missing line: $2"; }
@@ -65,6 +68,14 @@ refused --print-config
   = '{"tier":"office","capBytes":4294967296,"relayUid":1001}' ] || fail "office config"
 refused --print-config --relay-uid abc
 refused --print-config --relay-uid 1001 --cap-bytes 12x
+# netmon-query refuses a cap under 16 MiB or past u64, and 0123 isn't JSON.
+refused --print-config --relay-uid 1001 --cap-bytes 0
+refused --print-config --relay-uid 1001 --cap-bytes 16777215
+refused --print-config --relay-uid 1001 --cap-bytes 0123
+refused --print-config --relay-uid 1001 --cap-bytes 18446744073709551616
+refused --print-config --relay-uid 1001 --cap-bytes 99999999999999999999
+[ "$(bash "$installer" --print-config --relay-uid 1001 --cap-bytes 16777216)" = '{"tier":"home","capBytes":16777216,"relayUid":1001}' ] || fail "minimum cap"
+bash "$installer" --print-config --relay-uid 1001 --cap-bytes 18446744073709551615 >/dev/null || fail "maximum cap"
 
 # in_order OUTPUT LINE...: each LINE is a whole line of OUTPUT, in this order.
 in_order() {
@@ -99,13 +110,13 @@ in_order "$plan" \
 gone="$(bash "$installer" --dry-run --uninstall)"
 in_order "$gone" \
   "stop and disable netmon-query.service" \
-  "remove /etc/systemd/system/netmon-query.service" \
-  "remove /usr/local/lib/network-monitor/netmon-query" \
   "remove dir $r/query" \
   "remove dir $r/inbox" \
   "remove dir $r/run" \
   "remove dir $r/feed" \
   "remove root dir if empty" \
+  "remove /etc/systemd/system/netmon-query.service" \
+  "remove /usr/local/lib/network-monitor/netmon-query" \
   "delete user netmon-query" \
   "delete group netmon-query" \
   "delete group netmon-clients"
@@ -134,6 +145,12 @@ printf '[Service]\nEnvironment=NETMON_QUERY_ROOT=/srv/network-monitor\n' >"$fake
 gone_custom="$(NETMON_QUERY_UNIT_PATH="$fake_unit" bash "$installer" --dry-run --uninstall)"
 has_line "$gone_custom" "remove dir /srv/network-monitor/query"
 NETMON_QUERY_UNIT_PATH="$fake_unit" refused --dry-run --uninstall --root /var/lib/network-monitor
+# Install, too, keeps to the installed unit's root: a re-run without --root
+# uses it, and a different --root is refused (uninstall first), so the old
+# root's history is never orphaned.
+again="$(NETMON_QUERY_UNIT_PATH="$fake_unit" bash "$installer" --dry-run --operator "$op" --binary /bin/sh)"
+has_line "$again" "dir /srv/network-monitor/query netmon-query:netmon-query 0700"
+NETMON_QUERY_UNIT_PATH="$fake_unit" refused --dry-run --operator "$op" --binary /bin/sh --root /var/lib/network-monitor
 rm -f "$fake_unit"
 
 echo "render: ok"

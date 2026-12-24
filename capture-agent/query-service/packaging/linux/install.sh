@@ -14,6 +14,9 @@
 # Exit codes: 0 done, 2 bad arguments, 1 an action failed.
 # See README.md next to this script.
 set -euo pipefail
+# Folders created here (a custom root's missing parents) must be traversable
+# by the account and the operator, whatever root's own umask is.
+umask 022
 
 readonly ACCOUNT=netmon-query
 readonly CLIENTS=netmon-clients
@@ -95,20 +98,31 @@ memory_max() {
 }
 
 memory_max "$tier" >/dev/null || bad "--tier must be home, office or datacenter"
-# Uninstall without --root removes what the installed unit points at; with
-# --root, the two must agree, so stored history is never left behind.
-if [ "$mode" = uninstall ] && [ -f "$UNIT_PATH" ]; then
+# Install and uninstall keep to the installed unit's root: without --root
+# they use it, and a --root that differs is refused, so stored history is
+# never orphaned under a root nothing points at any more.
+if { [ "$mode" = uninstall ] || [ "$mode" = install ]; } && [ -f "$UNIT_PATH" ]; then
   unit_root="$(sed -n 's/^Environment=NETMON_QUERY_ROOT=//p' "$UNIT_PATH" | head -1)"
   [ -n "$unit_root" ] || unit_root=$DEFAULT_ROOT
   if [ "$root_given" -eq 0 ]; then
     root=$unit_root
   elif [ "$root" != "$unit_root" ]; then
-    bad "the installed service uses $unit_root, not $root; run --uninstall without --root"
+    bad "the installed service uses $unit_root, not $root; run --uninstall (without --root) first to move it"
   fi
 fi
 validate_root "$root" || bad "--root must be an absolute directory named network-monitor, with no trailing slash, '..' or spaces"
+# valid_cap N: what netmon-query accepts (16 MiB to u64::MAX), written as
+# JSON allows (no leading zero). Compared as strings: bash arithmetic stops
+# at 2^63.
+valid_cap() {
+  local max=18446744073709551615
+  is_decimal "$1" || return 1
+  case "$1" in 0*) return 1 ;; esac
+  [ "${#1}" -lt "${#max}" ] || { [ "${#1}" -eq "${#max}" ] && [[ ! "$1" > "$max" ]]; } || return 1
+  [ "${#1}" -gt 8 ] || [ "$1" -ge 16777216 ]
+}
 if [ -n "$cap_bytes" ]; then
-  is_decimal "$cap_bytes" || bad "--cap-bytes must be a whole number of bytes"
+  valid_cap "$cap_bytes" || bad "--cap-bytes must be a whole number of bytes from 16777216 (16 MiB) up, with no leading zero"
 fi
 
 render_unit() {
@@ -341,6 +355,14 @@ do_install() {
   check_encryption
   act "enable and restart $UNIT_NAME" restart_service
   if [ "$dry_run" -eq 0 ]; then
+    # Type=simple: restart returns before netmon-query has read its config.
+    sleep 2
+    if ! systemctl is-active --quiet "$UNIT_NAME"; then
+      echo "install.sh: $UNIT_NAME did not stay up; see journalctl -u $UNIT_NAME" >&2
+      exit 1
+    fi
+  fi
+  if [ "$dry_run" -eq 0 ]; then
     echo "installed. Restart the agent (AGENT_FEED_CREDENTIAL=1) so it publishes the feed token, and log in again as $operator so the relay can reach $root/run/query.sock."
   fi
 }
@@ -366,14 +388,16 @@ do_uninstall() {
   safe_root
   require_root
   act "stop and disable $UNIT_NAME" stop_service
-  act "remove $UNIT_PATH" remove_unit
-  act "remove $BIN_PATH" remove_binary
+  # The data goes before the unit: the unit is the only record of a custom
+  # root, so an uninstall stopped part way can be re-run and find it.
   # Only these four, by name: never the operator's own files.
   local sub
   for sub in query inbox run feed; do
     act "remove dir $root/$sub" rm -rf -- "${root:?}/$sub"
   done
   act "remove root dir if empty" remove_root_if_empty
+  act "remove $UNIT_PATH" remove_unit
+  act "remove $BIN_PATH" remove_binary
   act "delete user $ACCOUNT" delete_user
   act "delete group $ACCOUNT" delete_group "$ACCOUNT"
   act "delete group $CLIENTS" delete_group "$CLIENTS"

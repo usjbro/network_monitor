@@ -18,13 +18,13 @@ Options:
 | Option | Default | Meaning |
 |---|---|---|
 | `--tier home\|office\|datacenter` | `home` | Sets the service's memory limit (256M, 512M or 1G) and `tier` in its config |
-| `--cap-bytes N` | 2 GiB | Storage cap for the summary history |
+| `--cap-bytes N` | 2 GiB | Storage cap for the summary history; at least 16777216 (16 MiB) |
 | `--binary PATH` | `capture-agent/target/release/netmon-query` | The build to install |
 | `--root DIR` | `/var/lib/network-monitor` | Where the service keeps its data. Its last component must be `network-monitor` (for example `/srv/network-monitor`). The agent and the relay use the same default; with another root, set `NETMON_QUERY_ROOT` for them too |
 
 Run `install.sh --dry-run --operator "$USER"` first to see every action without taking any, and `install.sh --print-unit` to see the systemd unit.
 
-**Re-running** the installer is safe and is how you upgrade or change the tier. It rewrites `query/config.json` from its options each time, so hand edits there are replaced.
+**Re-running** the installer is safe and is how you upgrade or change the tier. It rewrites `query/config.json` from its options each time, so hand edits there are replaced. A re-run keeps the installed root; to move it, uninstall first. The installer fails if the service doesn't stay up after the restart.
 
 ## After installing
 
