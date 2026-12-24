@@ -7,7 +7,7 @@ installer="$here/../install.sh"
 
 fail() { echo "render: FAIL: $*" >&2; exit 1; }
 # The README runs it directly with sudo.
-[ -x "$installer" ] || fail "install.sh is not executable"
+[[ -x "$installer" ]] || fail "install.sh is not executable"
 
 
 # has_line OUTPUT LINE: OUTPUT contains LINE as a whole line.
@@ -18,8 +18,8 @@ lacks() { if grep -qF -- "$2" <<<"$1"; then fail "unexpected: $2"; fi; }
 refused() {
   local out status=0
   out="$(bash "$installer" "$@" 2>/dev/null)" || status=$?
-  [ "$status" -eq 2 ] || fail "expected exit 2 for: $* (got $status)"
-  [ -z "$out" ] || fail "expected no stdout for: $*"
+  [[ "$status" -eq 2 ]] || fail "expected exit 2 for: $* (got $status)"
+  [[ -z "$out" ]] || fail "expected no stdout for: $*"
 }
 
 unit="$(bash "$installer" --print-unit --tier home)"
@@ -62,10 +62,10 @@ refused --dry-run --uninstall --root /usr/local
 refused --dry-run --uninstall --root /home
 refused --print-config
 
-[ "$(bash "$installer" --print-config --relay-uid 1001)" = '{"tier":"home","relayUid":1001}' ] \
+[[ "$(bash "$installer" --print-config --relay-uid 1001)" = '{"tier":"home","relayUid":1001}' ]] \
   || fail "default config"
-[ "$(bash "$installer" --print-config --relay-uid 1001 --tier office --cap-bytes 4294967296)" \
-  = '{"tier":"office","capBytes":4294967296,"relayUid":1001}' ] || fail "office config"
+[[ "$(bash "$installer" --print-config --relay-uid 1001 --tier office --cap-bytes 4294967296)" \
+  = '{"tier":"office","capBytes":4294967296,"relayUid":1001}' ]] || fail "office config"
 refused --print-config --relay-uid abc
 refused --print-config --relay-uid 1001 --cap-bytes 12x
 # netmon-query refuses a cap under 16 MiB or past u64, and 0123 isn't JSON.
@@ -74,7 +74,7 @@ refused --print-config --relay-uid 1001 --cap-bytes 16777215
 refused --print-config --relay-uid 1001 --cap-bytes 0123
 refused --print-config --relay-uid 1001 --cap-bytes 18446744073709551616
 refused --print-config --relay-uid 1001 --cap-bytes 99999999999999999999
-[ "$(bash "$installer" --print-config --relay-uid 1001 --cap-bytes 16777216)" = '{"tier":"home","capBytes":16777216,"relayUid":1001}' ] || fail "minimum cap"
+[[ "$(bash "$installer" --print-config --relay-uid 1001 --cap-bytes 16777216)" = '{"tier":"home","capBytes":16777216,"relayUid":1001}' ]] || fail "minimum cap"
 bash "$installer" --print-config --relay-uid 1001 --cap-bytes 18446744073709551615 >/dev/null || fail "maximum cap"
 
 # in_order OUTPUT LINE...: each LINE is a whole line of OUTPUT, in this order.
@@ -83,8 +83,8 @@ in_order() {
   shift
   for line in "$@"; do
     n="$(grep -nxF -- "$line" <<<"$out" | head -1 | cut -d: -f1 || true)"
-    [ -n "$n" ] || fail "missing line: $line"
-    [ "$n" -gt "$prev" ] || fail "out of order: $line"
+    [[ -n "$n" ]] || fail "missing line: $line"
+    [[ "$n" -gt "$prev" ]] || fail "out of order: $line"
     prev=$n
   done
 }

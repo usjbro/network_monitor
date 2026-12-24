@@ -47,18 +47,18 @@ root_given=0
 binary=""
 relay_uid=""
 
-while [ $# -gt 0 ]; do
+while [[ $# -gt 0 ]]; do
   case "$1" in
     --print-unit) mode=print-unit ;;
     --print-config) mode=print-config ;;
     --uninstall) mode=uninstall ;;
     --dry-run) dry_run=1 ;;
-    --operator) [ $# -ge 2 ] || usage; operator=$2; shift ;;
-    --tier) [ $# -ge 2 ] || usage; tier=$2; shift ;;
-    --cap-bytes) [ $# -ge 2 ] || usage; cap_bytes=$2; shift ;;
-    --root) [ $# -ge 2 ] || usage; root=$2; root_given=1; shift ;;
-    --binary) [ $# -ge 2 ] || usage; binary=$2; shift ;;
-    --relay-uid) [ $# -ge 2 ] || usage; relay_uid=$2; shift ;;
+    --operator) [[ $# -ge 2 ]] || usage; operator=$2; shift ;;
+    --tier) [[ $# -ge 2 ]] || usage; tier=$2; shift ;;
+    --cap-bytes) [[ $# -ge 2 ]] || usage; cap_bytes=$2; shift ;;
+    --root) [[ $# -ge 2 ]] || usage; root=$2; root_given=1; shift ;;
+    --binary) [[ $# -ge 2 ]] || usage; binary=$2; shift ;;
+    --relay-uid) [[ $# -ge 2 ]] || usage; relay_uid=$2; shift ;;
     -h | --help) usage ;;
     *) bad "unknown argument: $1" ;;
   esac
@@ -69,7 +69,7 @@ done
 # uninstall removes query/, inbox/, run/ and feed/ under it, which under
 # /var, /usr/local or /home would be system or user directories.
 validate_root() {
-  [ "$(basename "$1")" = network-monitor ] || return 1
+  [[ "$(basename "$1")" = network-monitor ]] || return 1
   case "$1" in
     /) return 1 ;;
     /*) ;;
@@ -101,12 +101,12 @@ memory_max "$tier" >/dev/null || bad "--tier must be home, office or datacenter"
 # Install and uninstall keep to the installed unit's root: without --root
 # they use it, and a --root that differs is refused, so stored history is
 # never orphaned under a root nothing points at any more.
-if { [ "$mode" = uninstall ] || [ "$mode" = install ]; } && [ -f "$UNIT_PATH" ]; then
+if { [[ "$mode" = uninstall ]] || [[ "$mode" = install ]]; } && [[ -f "$UNIT_PATH" ]]; then
   unit_root="$(sed -n 's/^Environment=NETMON_QUERY_ROOT=//p' "$UNIT_PATH" | head -1)"
-  [ -n "$unit_root" ] || unit_root=$DEFAULT_ROOT
-  if [ "$root_given" -eq 0 ]; then
+  [[ -n "$unit_root" ]] || unit_root=$DEFAULT_ROOT
+  if [[ "$root_given" -eq 0 ]]; then
     root=$unit_root
-  elif [ "$root" != "$unit_root" ]; then
+  elif [[ "$root" != "$unit_root" ]]; then
     bad "the installed service uses $unit_root, not $root; run --uninstall (without --root) first to move it"
   fi
 fi
@@ -118,10 +118,10 @@ valid_cap() {
   local max=18446744073709551615
   is_decimal "$1" || return 1
   case "$1" in 0*) return 1 ;; esac
-  [ "${#1}" -lt "${#max}" ] || { [ "${#1}" -eq "${#max}" ] && [[ ! "$1" > "$max" ]]; } || return 1
-  [ "${#1}" -gt 8 ] || [ "$1" -ge 16777216 ]
+  [[ "${#1}" -lt "${#max}" ]] || { [[ "${#1}" -eq "${#max}" ]] && [[ ! "$1" > "$max" ]]; } || return 1
+  [[ "${#1}" -gt 8 ]] || [[ "$1" -ge 16777216 ]]
 }
-if [ -n "$cap_bytes" ]; then
+if [[ -n "$cap_bytes" ]]; then
   valid_cap "$cap_bytes" || bad "--cap-bytes must be a whole number of bytes from 16777216 (16 MiB) up, with no leading zero"
 fi
 
@@ -129,7 +129,7 @@ render_unit() {
   # netmon-query defaults to $DEFAULT_ROOT; only another root needs the
   # variable. The placeholder line is dropped below.
   local env_line="@@no-env@@"
-  if [ "$root" != "$DEFAULT_ROOT" ]; then
+  if [[ "$root" != "$DEFAULT_ROOT" ]]; then
     env_line="Environment=NETMON_QUERY_ROOT=$root"
   fi
   cat <<UNIT | grep -vx '@@no-env@@'
@@ -164,7 +164,7 @@ UNIT
 }
 
 render_config() {
-  if [ -n "$cap_bytes" ]; then
+  if [[ -n "$cap_bytes" ]]; then
     printf '{"tier":"%s","capBytes":%s,"relayUid":%s}\n' "$tier" "$cap_bytes" "$1"
   else
     printf '{"tier":"%s","relayUid":%s}\n' "$tier" "$1"
@@ -189,7 +189,7 @@ esac
 act() {
   echo "$1"
   shift
-  if [ "$dry_run" -eq 0 ]; then
+  if [[ "$dry_run" -eq 0 ]]; then
     "$@"
   fi
 }
@@ -202,7 +202,7 @@ has_group() { getent group "$1" >/dev/null 2>&1; }
 # Its parent is the root-owned, non-writable root (checked by safe_root), so
 # no other user can swap the entry between this check and the chown.
 ensure_dir() {
-  if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then
+  if [[ -L "$1" ]] || { [[ -e "$1" ]] && [[ ! -d "$1" ]]; }; then
     echo "install.sh: $1 is not a plain directory; refusing" >&2
     exit 1
   fi
@@ -225,18 +225,18 @@ owner_and_mode() {
 check_path() {
   local dir=$1 uid mode
   while :; do
-    if [ -L "$dir" ]; then
-      [ "$2" = links ] || bad "$dir must be a plain directory, not a symlink"
-      [ -d "$dir" ] || bad "$dir is a symlink to nothing"
+    if [[ -L "$dir" ]]; then
+      [[ "$2" = links ]] || bad "$dir must be a plain directory, not a symlink"
+      [[ -d "$dir" ]] || bad "$dir is a symlink to nothing"
       read -r uid mode <<<"$(owner_and_mode "$dir")"
-      [ "$uid" -eq 0 ] || bad "$dir is a symlink not owned by root"
-    elif [ -e "$dir" ]; then
-      [ -d "$dir" ] || bad "$dir must be a directory"
+      [[ "$uid" -eq 0 ]] || bad "$dir is a symlink not owned by root"
+    elif [[ -e "$dir" ]]; then
+      [[ -d "$dir" ]] || bad "$dir must be a directory"
       read -r uid mode <<<"$(owner_and_mode "$dir")"
-      [ "$uid" -eq 0 ] || bad "$dir must be owned by root"
-      [ $((8#$mode & 8#022)) -eq 0 ] || bad "$dir must not be writable by group or others"
+      [[ "$uid" -eq 0 ]] || bad "$dir must be owned by root"
+      [[ $((8#$mode & 8#022)) -eq 0 ]] || bad "$dir must not be writable by group or others"
     fi
-    [ "$dir" = / ] && break
+    [[ "$dir" = / ]] && break
     dir="$(dirname "$dir")"
   done
 }
@@ -249,11 +249,11 @@ check_path() {
 # chown or rm follows a link.
 safe_root() {
   local near=$root suffix="" resolved
-  if [ -L "$root" ]; then
+  if [[ -L "$root" ]]; then
     bad "$root must be a plain directory, not a symlink"
   fi
   check_path "$root" links
-  while [ ! -e "$near" ]; do
+  while [[ ! -e "$near" ]]; do
     suffix="/$(basename "$near")$suffix"
     near="$(dirname "$near")"
   done
@@ -296,31 +296,31 @@ restart_service() {
 # Warns, never fails, when the root isn't on a LUKS (dm-crypt) volume.
 check_encryption() {
   local target=$root source
-  [ -d "$target" ] || target="$(dirname "$target")"
+  [[ -d "$target" ]] || target="$(dirname "$target")"
   if ! command -v findmnt >/dev/null 2>&1 || ! command -v lsblk >/dev/null 2>&1; then
     echo "warning: could not check disk encryption (findmnt or lsblk missing)"
     return 0
   fi
   source="$(findmnt -no SOURCE --target "$target" 2>/dev/null || true)"
-  if [ -z "$source" ] || ! lsblk -s -no TYPE "$source" 2>/dev/null | grep -qx crypt; then
+  if [[ -z "$source" ]] || ! lsblk -s -no TYPE "$source" 2>/dev/null | grep -qx crypt; then
     echo "warning: $root is not on an encrypted (LUKS) volume; stored history is readable by anyone with the disk"
   fi
 }
 
 require_root() {
-  if [ "$dry_run" -eq 0 ] && [ "$(id -u)" -ne 0 ]; then
+  if [[ "$dry_run" -eq 0 ]] && [[ "$(id -u)" -ne 0 ]]; then
     echo "install.sh: run with sudo" >&2
     exit 1
   fi
 }
 
 do_install() {
-  [ -n "$operator" ] || bad "--operator USER is required: the user the agent and the relay run as"
+  [[ -n "$operator" ]] || bad "--operator USER is required: the user the agent and the relay run as"
   local op_uid
   op_uid="$(id -u "$operator" 2>/dev/null)" || bad "no such user: $operator"
-  [ "$op_uid" -ne 0 ] || bad "--operator must not be root: the agent and the relay run as an ordinary user"
-  [ -n "$binary" ] || binary="$(cd "$(dirname "$0")/../../.." && pwd)/target/release/netmon-query"
-  [ -f "$binary" ] && [ -x "$binary" ] || bad "no netmon-query binary at $binary (build it, or pass --binary)"
+  [[ "$op_uid" -ne 0 ]] || bad "--operator must not be root: the agent and the relay run as an ordinary user"
+  [[ -n "$binary" ]] || binary="$(cd "$(dirname "$0")/../../.." && pwd)/target/release/netmon-query"
+  [[ -f "$binary" ]] && [[ -x "$binary" ]] || bad "no netmon-query binary at $binary (build it, or pass --binary)"
   safe_root
   require_root
 
@@ -354,7 +354,7 @@ do_install() {
   echo "note: config.json is rewritten from these options on every install; hand edits are replaced"
   check_encryption
   act "enable and restart $UNIT_NAME" restart_service
-  if [ "$dry_run" -eq 0 ]; then
+  if [[ "$dry_run" -eq 0 ]]; then
     # Type=simple: restart returns before netmon-query has read its config.
     sleep 2
     if ! systemctl is-active --quiet "$UNIT_NAME"; then
@@ -362,13 +362,13 @@ do_install() {
       exit 1
     fi
   fi
-  if [ "$dry_run" -eq 0 ]; then
+  if [[ "$dry_run" -eq 0 ]]; then
     echo "installed. Restart the agent (AGENT_FEED_CREDENTIAL=1) so it publishes the feed token, and log in again as $operator so the relay can reach $root/run/query.sock."
   fi
 }
 
 stop_service() {
-  if [ -e "$UNIT_PATH" ]; then
+  if [[ -e "$UNIT_PATH" ]]; then
     systemctl disable --now "$UNIT_NAME" >/dev/null 2>&1 || true
   fi
 }

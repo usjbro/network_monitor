@@ -31,7 +31,7 @@ fail() {
   failures=$((failures + 1))
 }
 finish() {
-  if [ "$failures" -gt 0 ]; then
+  if [[ "$failures" -gt 0 ]]; then
     echo "boundary: $failures check(s) failed"
     exit 1
   fi
@@ -144,7 +144,7 @@ PY
 }
 
 stop_agent() {
-  if [ -f "$state/agent.pid" ]; then
+  if [[ -f "$state/agent.pid" ]]; then
     kill "$(cat "$state/agent.pid")" 2>/dev/null || true
     rm -f "$state/agent.pid"
   fi
@@ -170,14 +170,14 @@ install_and_probe() {
   echo victim | sudo tee "$key_dir/victim" >/dev/null
   sudo -u netmon-query ln -sfn "$key_dir/victim" "$root/query/config.json"
   sudo bash "$installer" --operator "$USER" --binary "$bin" --tier office || fail install "second install failed"
-  if [ "$(cat "$key_dir/victim")" = victim ] && sudo test -f "$root/query/config.json" && ! sudo test -L "$root/query/config.json"; then
+  if [[ "$(cat "$key_dir/victim")" = victim ]] && sudo test -f "$root/query/config.json" && ! sudo test -L "$root/query/config.json"; then
     pass config-symlink-not-followed
   else
     fail config-symlink-not-followed "victim now: $(cat "$key_dir/victim")"
   fi
   sudo usermod -aG netmon-clients "$other"
 
-  if [ "$(systemctl show -p MemoryMax --value netmon-query)" = 536870912 ] &&
+  if [[ "$(systemctl show -p MemoryMax --value netmon-query)" = 536870912 ]] &&
     sudo grep -q '"tier":"office"' "$root/query/config.json"; then
     pass rerun-converges
   else
@@ -191,12 +191,12 @@ feed $USER:netmon-query:2750
 inbox netmon-query:netmon-clients:1770"
   while read -r path want; do
     got="$(stat -c '%U:%G:%a' "$root/$path" 2>&1)"
-    if [ "$got" != "$want" ]; then
+    if [[ "$got" != "$want" ]]; then
       ok=0
       entry="$path is $got, want $want"
     fi
   done <<<"$layout"
-  if [ "$ok" -eq 1 ]; then pass layout; else fail layout "$entry"; fi
+  if [[ "$ok" -eq 1 ]]; then pass layout; else fail layout "$entry"; fi
 
   # The agent, as the operator, replaying one frame with the feed on.
   install -d -m 0700 "$HOME/.network-monitor"
@@ -207,10 +207,10 @@ inbox netmon-query:netmon-clients:1770"
   echo $! >"$state/agent.pid"
   local i
   for i in $(seq 1 50); do
-    [ -e "$root/feed/agent-feed-token" ] && [ -e "$control_token" ] && break
+    [[ -e "$root/feed/agent-feed-token" ]] && [[ -e "$control_token" ]] && break
     sleep 0.2
   done
-  [ -e "$root/feed/agent-feed-token" ] || fail agent-started "no feed token; agent log: $(cat "$state/agent.log")"
+  [[ -e "$root/feed/agent-feed-token" ]] || fail agent-started "no feed token; agent log: $(cat "$state/agent.log")"
 
   # Denials. Each target is first shown to exist and be readable by its
   # owner, so a probe can't pass because the file simply isn't there.
@@ -221,7 +221,7 @@ inbox netmon-query:netmon-clients:1770"
       no-home) target=$HOME ;;
       no-tls-key) target=$key_dir/server.key ;;
     esac
-    if ! { [ -e "$target" ] && { [ -d "$target" ] && ls "$target" >/dev/null || head -c1 "$target" >/dev/null; }; }; then
+    if ! { [[ -e "$target" ]] && { [[ -d "$target" ]] && ls "$target" >/dev/null || head -c1 "$target" >/dev/null; }; }; then
       fail "$name" "$target isn't readable by its owner, so the probe proves nothing"
       continue
     fi
@@ -256,7 +256,7 @@ inbox netmon-query:netmon-clients:1770"
       break
     fi
   done
-  if [ "$held" -eq 1 ] && ! sudo journalctl -u netmon-query --since "@$since" --no-pager | grep -q "feed unavailable"; then
+  if [[ "$held" -eq 1 ]] && ! sudo journalctl -u netmon-query --since "@$since" --no-pager | grep -q "feed unavailable"; then
     pass service-holds-feed
   else
     fail service-holds-feed "journal: $(sudo journalctl -u netmon-query --since "@$since" --no-pager | tail -5)"
@@ -270,7 +270,7 @@ inbox netmon-query:netmon-clients:1770"
     *) fail relay-uid-answered "got: $status" ;;
   esac
   status="$(cd / && sudo -u "$other" python3 - "$root/run/query.sock" <<<"$QUERY_PROBE" 2>&1)"
-  if [ "$status" = no-answer ] &&
+  if [[ "$status" = no-answer ]] &&
     sudo journalctl -u netmon-query --since "@$since" --no-pager | grep -q "refused a query socket peer that isn't relayUid"; then
     pass wrong-uid-refused
   else
@@ -290,15 +290,15 @@ uninstall_and_check() {
   getent passwd netmon-query >/dev/null && left="$left user"
   getent group netmon-query >/dev/null && left="$left group:netmon-query"
   getent group netmon-clients >/dev/null && left="$left group:netmon-clients"
-  [ -e "$unit" ] && left="$left unit"
-  [ -e /usr/local/lib/network-monitor/netmon-query ] && left="$left binary"
+  [[ -e "$unit" ]] && left="$left unit"
+  [[ -e /usr/local/lib/network-monitor/netmon-query ]] && left="$left binary"
   systemctl cat netmon-query >/dev/null 2>&1 && left="$left systemd-knows-unit"
   local sub
   for sub in query inbox run feed; do
-    [ -e "$root/$sub" ] && left="$left $root/$sub"
+    [[ -e "$root/$sub" ]] && left="$left $root/$sub"
   done
-  if [ -z "$left" ]; then pass nothing-left; else fail nothing-left "still there:$left"; fi
-  if [ "$(cat "$HOME/.network-monitor/boundary-marker" 2>/dev/null)" = kept ]; then
+  if [[ -z "$left" ]]; then pass nothing-left; else fail nothing-left "still there:$left"; fi
+  if [[ "$(cat "$HOME/.network-monitor/boundary-marker" 2>/dev/null)" = kept ]]; then
     pass operator-files-kept
   else
     fail operator-files-kept "~/.network-monitor/boundary-marker is gone"
