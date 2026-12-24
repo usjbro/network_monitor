@@ -19,7 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 pcap = "2.5"
-etherparse = "0.20"
+etherparse = "0.20.5"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -32,7 +32,7 @@ fluke-hpack = "0.3.1"
 base64 = "0.23.1"
 
 [dev-dependencies]
-etherparse = { version = "0.20", features = ["std"] }
+etherparse = { version = "0.20.5", features = ["std"] }
 # KAN-226: paused tokio time (start_paused, advance) for deterministic
 # deadline and cancellation tests. A feature of the existing tokio crate.
 tokio = { version = "1", features = ["test-util"] }
