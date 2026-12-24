@@ -24,6 +24,10 @@ Branch `KAN-448-feed-handshake`, macOS 26.6.2 (Apple M3), local:
 - **Whole workspace:** `cargo test --locked --workspace --no-fail-fast`, 1,590 passed, 0 failed, 28 ignored. fmt (with fuzz) and clippy `-D warnings` pass.
 - **Flake fixed, test only:** `binary_query` could connect between the socket file appearing at `bind()` and `listen()`. It was seen once, then passed 8 of 8 runs; `ask` now retries a refused connect for up to 2 s.
 - **Not changed or run:** web tests (no TypeScript changed), Playwright, fuzz.
+- **`/code-review` fixes:**
+  - one deadline now covers the agent's whole feed handshake, so a pending slot is held at most 5 s, as for a control handshake (`one_deadline_covers_the_whole_feed_handshake`);
+  - the client reads handshake lines with a 256-byte cap (`an_oversized_challenge_is_refused_at_256_bytes`).
+  - After the fixes: workspace 1,592 passed, 0 failed; `query_ingest_replay -- --ignored` 3 passed; clippy and fmt clean. `/security-review` found nothing.
 
 ---
 

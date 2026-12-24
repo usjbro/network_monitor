@@ -4527,6 +4527,7 @@ async fn main() -> std::io::Result<()> {
         let scanning = scanning.clone();
         let security = security.clone();
         tokio::spawn(async move {
+            let auth_deadline = tokio::time::Instant::now() + control_auth::AUTH_TIMEOUT;
             let (read_half, mut write_half) = socket.into_split();
             let mut reader = BufReader::new(read_half);
             let role = match control_auth::verify_peer(
@@ -4549,6 +4550,7 @@ async fn main() -> std::io::Result<()> {
                     &mut write_half,
                     feed.token(),
                     &client_nonce,
+                    auth_deadline,
                 )
                 .await
                 .is_err()

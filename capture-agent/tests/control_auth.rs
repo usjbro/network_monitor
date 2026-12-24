@@ -604,11 +604,12 @@ mod feed_handshake {
         control: &AgentToken,
         feed: Option<&AgentToken>,
     ) -> std::io::Result<()> {
+        let deadline = tokio::time::Instant::now() + capture_agent::control_auth::AUTH_TIMEOUT;
         let (read, mut write) = tokio::io::split(server);
         let mut reader = BufReader::new(read);
         match verify_peer(&mut reader, control, feed).await? {
             AuthRole::FeedHello(hello) => {
-                complete_feed(&mut reader, &mut write, feed.unwrap(), &hello).await
+                complete_feed(&mut reader, &mut write, feed.unwrap(), &hello, deadline).await
             }
             AuthRole::Control => Err(std::io::ErrorKind::InvalidData.into()),
         }
@@ -788,5 +789,31 @@ mod feed_handshake {
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
         assert!(start.elapsed() <= Duration::from_secs(6));
         drop(client);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_deadline_covers_the_whole_feed_handshake() {
+        // A hello sent late in the first 5 s doesn't buy a further 5 s:
+        // the pending slot is held at most AUTH_TIMEOUT from connect.
+        let control = AgentToken::generate().unwrap();
+        let feed = AgentToken::from_bytes(key_bytes());
+        let (mut client, server) = tokio::io::duplex(4096);
+        let start = tokio::time::Instant::now();
+        let late = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            client
+                .write_all(hello(&CLIENT_NONCE).as_bytes())
+                .await
+                .unwrap();
+            client
+        });
+        let err = agent_side(server, &control, Some(&feed)).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            start.elapsed() <= Duration::from_millis(5_100),
+            "{:?}",
+            start.elapsed()
+        );
+        drop(late.await.unwrap());
     }
 }

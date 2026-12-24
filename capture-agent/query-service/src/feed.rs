@@ -21,6 +21,9 @@ pub const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 pub const AGENT_ADDR: &str = "127.0.0.1:9990";
 
 const TOKEN_HEX_LEN: usize = 64;
+/// The longest handshake line accepted, newline included: the agent's own
+/// limit (`AUTH_LINE_LIMIT`), far under the feed's.
+pub const HANDSHAKE_LINE_BYTES: usize = 256;
 
 /// KAN-448: the handshake's HMAC labels, the same bytes the agent uses
 /// (`capture-agent/src/control_auth.rs`). One per direction, so neither
@@ -215,9 +218,7 @@ where
         stream.get_mut().write_all(hello.as_bytes()).await?;
         stream.get_mut().flush().await?;
         let mut line = Vec::new();
-        if !read_line(stream, &mut line).await? {
-            return Err(FeedError::BadAck);
-        }
+        read_handshake_line(stream, &mut line).await?;
         let (agent, proof) = parse_challenge(&line)?;
         hmac::verify(
             &hmac::Key::new(hmac::HMAC_SHA256, key.as_ref()),
@@ -233,9 +234,7 @@ where
         stream.get_mut().write_all(reply.as_bytes()).await?;
         stream.get_mut().flush().await?;
         let mut ack = Vec::new();
-        if !read_line(stream, &mut ack).await? {
-            return Err(FeedError::BadAck);
-        }
+        read_handshake_line(stream, &mut ack).await?;
         let ack: serde_json::Value = serde_json::from_slice(&ack).map_err(|_| FeedError::BadAck)?;
         if ack.get("type").and_then(|t| t.as_str()) != Some("authenticated") {
             return Err(FeedError::BadAck);
@@ -249,6 +248,31 @@ where
     })
     .await
     .map_err(|_| FeedError::Timeout)?
+}
+
+/// One handshake line into `buf`, without its newline; `BadAck` at end of
+/// stream or past `HANDSHAKE_LINE_BYTES`.
+async fn read_handshake_line<R>(reader: &mut R, buf: &mut Vec<u8>) -> Result<(), FeedError>
+where
+    R: AsyncBufRead + Unpin,
+{
+    buf.clear();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Err(FeedError::BadAck);
+        }
+        let newline = available.iter().position(|b| *b == b'\n');
+        let take = newline.map_or(available.len(), |n| n + 1);
+        if buf.len() + take > HANDSHAKE_LINE_BYTES {
+            return Err(FeedError::BadAck);
+        }
+        buf.extend_from_slice(&available[..newline.unwrap_or(take)]);
+        reader.consume(take);
+        if newline.is_some() {
+            return Ok(());
+        }
+    }
 }
 
 /// Reads one line into `buf`, without its newline. `Ok(false)` at a clean

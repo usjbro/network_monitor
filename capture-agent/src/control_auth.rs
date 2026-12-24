@@ -497,13 +497,16 @@ pub async fn verify_peer<R: AsyncRead + Unpin>(
     .map_err(timed_out)?
 }
 /// KAN-448: finishes the feed handshake. Sends a fresh agent nonce with the
-/// agent's proof, then reads the client's proof; both within a further
-/// `AUTH_TIMEOUT`. Ok means the peer holds the feed token.
+/// agent's proof, then reads the client's proof, by `deadline`: the caller
+/// passes connect time + `AUTH_TIMEOUT`, so the whole handshake, hello to
+/// proof, holds a pending slot no longer than a control handshake does.
+/// Ok means the peer holds the feed token.
 pub async fn complete_feed<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     reader: &mut BufReader<R>,
     writer: &mut W,
     feed: &AgentToken,
     client_nonce: &[u8; FEED_NONCE_BYTES],
+    deadline: tokio::time::Instant,
 ) -> io::Result<()> {
     let mut agent_nonce = [0; FEED_NONCE_BYTES];
     SystemRandom::new()
@@ -516,7 +519,7 @@ pub async fn complete_feed<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     })
     .map_err(io::Error::other)?;
     challenge.push(b'\n');
-    tokio::time::timeout(AUTH_TIMEOUT, async {
+    tokio::time::timeout_at(deadline, async {
         writer.write_all(&challenge).await?;
         writer.flush().await?;
         let line = read_auth_line(reader).await?;

@@ -221,6 +221,28 @@ async fn a_malformed_challenge_is_refused() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_oversized_challenge_is_refused_at_256_bytes() {
+    // Handshake lines are at most 256 bytes: a peer that sends more with no
+    // newline is refused at once, without buffering up to the feed limit.
+    let (ours, theirs) = tokio::io::duplex(1 << 16);
+    let task = tokio::spawn(async move {
+        let mut theirs = BufReader::new(theirs);
+        let mut hello = String::new();
+        theirs.read_line(&mut hello).await.unwrap();
+        theirs.get_mut().write_all(&[b'x'; 300]).await.unwrap();
+        theirs
+    });
+    let start = tokio::time::Instant::now();
+    let mut stream = BufReader::new(ours);
+    assert!(matches!(
+        authenticate(&mut stream, TOKEN).await,
+        Err(FeedError::BadAck)
+    ));
+    assert!(start.elapsed() < Duration::from_secs(1));
+    drop(task.await.unwrap());
+}
+
 #[tokio::test]
 async fn control_ack_is_refused() {
     let mut stream = BufReader::new(fake_agent(vec!["{\"type\":\"authenticated\"}\n".into()]));

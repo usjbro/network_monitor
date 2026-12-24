@@ -34,7 +34,7 @@ Behind `AGENT_FEED_CREDENTIAL=1` (exactly `1`; off by default) the agent publish
   1. Client: `{"type":"feed_hello","nonce":"<client nonce>"}`, from the OS random source, as the first line within the 5-second deadline above. The agent closes the connection when it has no feed credential, or on any other field or form.
   2. Agent: `{"type":"feed_challenge","nonce":"<agent nonce>","proof":"<agent proof>"}`, with a fresh random agent nonce.
   3. The client checks the agent's proof, in constant time. If it's wrong, the client closes without answering and reads nothing more. `netmon-query` then reports `agent did not prove the feed token` and stores nothing.
-  4. Client: `{"type":"feed_proof","proof":"<client proof>"}`. The agent checks it in constant time and closes on a wrong proof. Steps 2 to 4 must finish within a further 5 seconds.
+  4. Client: `{"type":"feed_proof","proof":"<client proof>"}`. The agent checks it in constant time and closes on a wrong proof. The whole handshake, from connect to the client's proof, must finish within that same 5-second deadline, so it holds a pending slot no longer than a control handshake does.
   5. Agent: exactly `{"type":"authenticated","role":"feed","agentStartMs":<u64>}` plus LF. `agentStartMs` is the agent's start time (wall clock, ms), fixed for the process's life, so a client can tell a restart from a reconnect.
 
   A plain `authenticate` line carrying the feed token is refused, like any wrong token. The control handshake and its acknowledgement are unchanged; the relay's control connection still sends its token (a follow-up gives it this handshake too). Neither handshake isolates same-UID programs, which can read the token files.
