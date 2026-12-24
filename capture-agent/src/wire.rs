@@ -5110,6 +5110,25 @@ mod tests {
 pub enum AuthenticateMessage {
     #[serde(rename = "authenticate")]
     Authenticate { token: String },
+    /// KAN-448: a feed client's opening line: 32 random bytes as 64
+    /// lowercase hex characters.
+    #[serde(rename = "feed_hello")]
+    FeedHello { nonce: String },
+}
+/// KAN-448: the agent's answer to `feed_hello`: its own nonce and its proof
+/// that it holds the feed token.
+#[derive(serde::Serialize)]
+#[serde(tag = "type")]
+pub enum FeedChallengeMessage {
+    #[serde(rename = "feed_challenge")]
+    FeedChallenge { nonce: String, proof: String },
+}
+/// KAN-448: the feed client's proof, its second and last handshake line.
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum FeedProofMessage {
+    #[serde(rename = "feed_proof")]
+    FeedProof { proof: String },
 }
 #[derive(serde::Serialize)]
 #[serde(tag = "type")]

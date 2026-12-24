@@ -4539,7 +4539,22 @@ async fn main() -> std::io::Result<()> {
                 Ok(role) => role,
                 Err(_) => return,
             };
-            if role == control_auth::AuthRole::Feed {
+            if let control_auth::AuthRole::FeedHello(client_nonce) = role {
+                // verify_peer answers FeedHello only when there is a feed credential.
+                let Some(feed) = feed_credential.as_deref() else {
+                    return;
+                };
+                if control_auth::complete_feed(
+                    &mut reader,
+                    &mut write_half,
+                    feed.token(),
+                    &client_nonce,
+                )
+                .await
+                .is_err()
+                {
+                    return;
+                }
                 let Ok(_authenticated) = admission.try_authenticated() else {
                     return;
                 };

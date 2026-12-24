@@ -95,7 +95,7 @@ browser
 - If the flag is on but validation fails or the directory is missing, the agent logs one line naming the path and the reason (never the token), publishes nothing, and runs normally. Capture never stops because of the feed.
 
 **Authentication:**
-- The same first line as today: `{"type":"authenticate","token":"<hex>"}`. The agent tries the control token, then the feed token, both in constant time.
+- The same first line as today: `{"type":"authenticate","token":"<hex>"}`. The agent tries the control token, then the feed token, both in constant time. *(Replaced by KAN-448: the feed connection now uses a challenge-response handshake and never sends its token; `docs/wire-protocol.md`, "Feed credential".)*
 - The ack for a feed connection is `{"type":"authenticated","role":"feed","agentStartMs":<u64>}` *(Claude's call)*. `agentStartMs` is the agent's wall-clock start time, fixed for the process's life. Nothing on the wire carries it today, and every stored row needs it to tell a restart from a reconnect: the query process starts new series exactly when `agentStartMs` changes, never because of a reconnect alone. The control ack is unchanged.
 - **At most one feed connection at a time** *(Claude's call)*. A second is refused after authentication with a closed connection. It counts against the existing 64-connection admission limit too.
 

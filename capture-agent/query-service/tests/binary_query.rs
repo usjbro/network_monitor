@@ -70,7 +70,21 @@ fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
 }
 
 fn ask(socket: &std::path::Path, line: &str) -> serde_json::Value {
-    let mut stream = UnixStream::connect(socket).unwrap();
+    // The socket file appears at bind(), a moment before listen(): a connect
+    // in between is refused, so retry that briefly.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut stream = loop {
+        match UnixStream::connect(socket) {
+            Ok(stream) => break stream,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ConnectionRefused
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("connect {}: {e}", socket.display()),
+        }
+    };
     stream.write_all(line.as_bytes()).unwrap();
     stream.write_all(b"\n").unwrap();
     // Our side stays open until the answer: EOF would cancel the query.

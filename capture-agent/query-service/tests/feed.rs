@@ -2,13 +2,14 @@ mod common;
 
 use common::TempDir;
 use netmon_query::feed::{
-    authenticate, read_line, read_token, run, Backoff, Connection, FeedError, GapReason,
-    MAX_LINE_BYTES,
+    authenticate, feed_proof, read_line, read_token, run, Backoff, Connection, FeedError,
+    GapReason, AGENT_LABEL, CLIENT_LABEL, MAX_LINE_BYTES,
 };
 use netmon_query::wire::FeedEvent;
+use ring::hmac;
 use std::collections::VecDeque;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
 use zeroize::Zeroizing;
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -17,8 +18,26 @@ fn feed_ack(start: u64) -> String {
     format!("{{\"type\":\"authenticated\",\"role\":\"feed\",\"agentStartMs\":{start}}}\n")
 }
 
-/// The agent's side of one connection: checks the auth line, then sends
-/// `lines` and closes.
+fn sign(token: &str, label: &[u8], client: &[u8], agent: &[u8]) -> String {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, &hex32(token));
+    hex(hmac::sign(&key, &[label, client, agent].concat()).as_ref())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hex32(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// The agent's side of one connection, done properly (KAN-448): reads the
+/// hello, proves `token`, checks the client's proof under `token`, then
+/// sends `lines` and closes. Panics (failing the test) if the client ever
+/// sends the token itself or a wrong proof.
 fn fake_agent(lines: Vec<String>) -> DuplexStream {
     fake_agent_for(TOKEN, lines)
 }
@@ -27,11 +46,34 @@ fn fake_agent_for(token: &'static str, lines: Vec<String>) -> DuplexStream {
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     tokio::spawn(async move {
         let mut theirs = BufReader::new(theirs);
-        let mut auth = String::new();
-        theirs.read_line(&mut auth).await.unwrap();
+        let mut hello = String::new();
+        theirs.read_line(&mut hello).await.unwrap();
+        assert!(!hello.contains(token), "the token crossed the socket");
+        let hello: serde_json::Value = serde_json::from_str(&hello).unwrap();
+        assert_eq!(hello["type"], "feed_hello");
+        assert_eq!(hello.as_object().unwrap().len(), 2);
+        let client = hex32(hello["nonce"].as_str().unwrap());
+        assert_eq!(client.len(), 32);
+        let agent = [7u8; 32];
+        let challenge = format!(
+            "{{\"type\":\"feed_challenge\",\"nonce\":\"{}\",\"proof\":\"{}\"}}\n",
+            hex(&agent),
+            sign(token, AGENT_LABEL, &client, &agent)
+        );
+        theirs
+            .get_mut()
+            .write_all(challenge.as_bytes())
+            .await
+            .unwrap();
+        let mut proof = String::new();
+        theirs.read_line(&mut proof).await.unwrap();
+        assert!(!proof.contains(token), "the token crossed the socket");
         assert_eq!(
-            auth,
-            format!("{{\"type\":\"authenticate\",\"token\":\"{token}\"}}\n")
+            proof,
+            format!(
+                "{{\"type\":\"feed_proof\",\"proof\":\"{}\"}}\n",
+                sign(token, CLIENT_LABEL, &client, &agent)
+            )
         );
         for line in lines {
             theirs.get_mut().write_all(line.as_bytes()).await.unwrap();
@@ -40,10 +82,143 @@ fn fake_agent_for(token: &'static str, lines: Vec<String>) -> DuplexStream {
     ours
 }
 
+/// KAN-448: something on the agent's port that doesn't hold the token. It
+/// answers the hello with a made-up proof, then, should the client go on,
+/// a feed ack and a tick it would like stored. Returns its stream and
+/// everything the client sent it.
+fn impostor() -> (DuplexStream, tokio::task::JoinHandle<String>) {
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let task = tokio::spawn(async move {
+        let mut theirs = BufReader::new(theirs);
+        let mut hello = String::new();
+        theirs.read_line(&mut hello).await.unwrap();
+        let lie = format!(
+            "{{\"type\":\"feed_challenge\",\"nonce\":\"{}\",\"proof\":\"{}\"}}\n{}{}",
+            hex(&[1u8; 32]),
+            hex(&[2u8; 32]),
+            feed_ack(99),
+            TICK_BEGIN
+        );
+        let _ = theirs.get_mut().write_all(lie.as_bytes()).await;
+        let mut rest = String::new();
+        let _ = theirs.read_to_string(&mut rest).await;
+        hello + &rest
+    });
+    (ours, task)
+}
+
+/// Computed independently (Python hmac/hashlib); the agent's tests pin the
+/// same values: HMAC-SHA256(token bytes, label || client nonce || agent nonce).
+#[test]
+fn feed_proofs_match_the_fixed_vector() {
+    let key: [u8; 32] = std::array::from_fn(|i| i as u8);
+    let client: [u8; 32] = std::array::from_fn(|i| 32 + i as u8);
+    let agent: [u8; 32] = std::array::from_fn(|i| 64 + i as u8);
+    assert_eq!(
+        hex(&feed_proof(&key, AGENT_LABEL, &client, &agent)),
+        "b6bb4347cdf1055cd7c3dbfdeaa496d589ce95ab8340aa9111c9cbfe17eafae8"
+    );
+    assert_eq!(
+        hex(&feed_proof(&key, CLIENT_LABEL, &client, &agent)),
+        "068a13e58d3a9a7ee7cc764d101e48a6c41346b9efb2ee8d782c527ca281d9e1"
+    );
+}
+
 #[tokio::test]
-async fn authenticate_sends_token_and_reads_agent_start() {
+async fn authenticate_proves_the_token_and_reads_agent_start() {
     let mut stream = BufReader::new(fake_agent(vec![feed_ack(42)]));
     assert_eq!(authenticate(&mut stream, TOKEN).await.unwrap(), 42);
+}
+
+#[tokio::test]
+async fn an_agent_that_cannot_prove_the_token_gets_no_proof_and_no_token() {
+    let (stream, sent) = impostor();
+    let mut stream = BufReader::new(stream);
+    assert!(matches!(
+        authenticate(&mut stream, TOKEN).await,
+        Err(FeedError::AgentUnproven)
+    ));
+    drop(stream);
+    let sent = sent.await.unwrap();
+    assert!(!sent.contains(TOKEN));
+    assert!(!sent.contains("feed_proof"), "{sent}");
+    assert_eq!(sent.lines().count(), 1, "only the hello: {sent}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_impostor_on_the_agent_port_feeds_nothing_and_is_reported() {
+    // KAN-448 acceptance: with something else on the port that holds no
+    // credential, nothing reaches the ingest (no Connected, no event), and
+    // the reason is reported once.
+    let mut seen = Vec::new();
+    let mut sent = Vec::new();
+    let mut dials = 0;
+    run(
+        || {
+            dials += 1;
+            let (stream, task) = impostor();
+            sent.push(task);
+            async move { Ok(stream) }
+        },
+        || Ok(Zeroizing::new(TOKEN.to_string())),
+        |item| {
+            seen.push(item);
+            // Stop at the first thing reported: it must be the refusal.
+            false
+        },
+    )
+    .await;
+    assert_eq!(
+        seen,
+        vec![Connection::Unavailable {
+            reason: "agent did not prove the feed token"
+        }]
+    );
+    assert_eq!(dials, 1);
+    for task in sent {
+        let sent = task.await.unwrap();
+        assert!(!sent.contains(TOKEN) && !sent.contains("feed_proof"));
+    }
+}
+
+#[tokio::test]
+async fn a_malformed_challenge_is_refused() {
+    for reply in [
+        "{\"type\":\"authenticated\"}\n".to_string(),
+        format!(
+            "{{\"type\":\"feed_challenge\",\"nonce\":\"{}\",\"proof\":\"{}\",\"x\":1}}\n",
+            hex(&[1; 32]),
+            hex(&[2; 32])
+        ),
+        format!(
+            "{{\"type\":\"feed_challenge\",\"nonce\":\"{}\",\"proof\":\"{}\"}}\n",
+            hex(&[1; 31]),
+            hex(&[2; 32])
+        ),
+        format!(
+            "{{\"type\":\"feed_challenge\",\"nonce\":\"{}\",\"proof\":\"{}\"}}\n",
+            hex(&[0xab; 32]).to_uppercase(),
+            hex(&[2; 32])
+        ),
+        // Closed with no answer at all, as an agent too old for the feed
+        // handshake (or with no feed credential) does.
+        String::new(),
+    ] {
+        let (ours, theirs) = tokio::io::duplex(4096);
+        let task = tokio::spawn(async move {
+            let mut theirs = BufReader::new(theirs);
+            let mut hello = String::new();
+            theirs.read_line(&mut hello).await.unwrap();
+            theirs.get_mut().write_all(reply.as_bytes()).await.unwrap();
+            // Then hang up.
+        });
+        let mut stream = BufReader::new(ours);
+        assert!(matches!(
+            authenticate(&mut stream, TOKEN).await,
+            Err(FeedError::BadAck)
+        ));
+        task.await.unwrap();
+    }
 }
 
 #[tokio::test]

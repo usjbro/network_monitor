@@ -139,6 +139,55 @@ fn connect(token_path: &Path) -> (BufReader<TcpStream>, String) {
     (reader, ack)
 }
 
+/// KAN-448: opens the feed with `token_path`'s token through the handshake
+/// (hello, the agent's challenge and proof, our proof); returns the reader
+/// and the ack line (empty if the agent closed instead). Panics if the
+/// agent's proof is wrong.
+fn connect_feed(token_path: &Path) -> (BufReader<TcpStream>, String) {
+    use ring::{hmac, rand::SecureRandom};
+    let token = agent_auth::read_token(token_path);
+    let key = hmac::Key::new(hmac::HMAC_SHA256, &hex::decode(token.trim()).unwrap());
+    let mut client = [0u8; 32];
+    ring::rand::SystemRandom::new().fill(&mut client).unwrap();
+    let mut stream = TcpStream::connect("127.0.0.1:9990").expect("agent listening");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    stream
+        .write_all(
+            format!(
+                "{{\"type\":\"feed_hello\",\"nonce\":\"{}\"}}\n",
+                hex::encode(client)
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    let _ = reader.by_ref().take(256).read_line(&mut line);
+    let challenge: Value = serde_json::from_str(&line).expect("feed challenge");
+    let agent = hex::decode(challenge["nonce"].as_str().unwrap()).unwrap();
+    let sign = |label: &[u8]| hex::encode(hmac::sign(&key, &[label, &client, &agent].concat()));
+    assert_eq!(
+        challenge["proof"].as_str().unwrap(),
+        sign(b"network-monitor-feed-agent-v1"),
+        "the agent proved the feed token"
+    );
+    reader
+        .get_mut()
+        .write_all(
+            format!(
+                "{{\"type\":\"feed_proof\",\"proof\":\"{}\"}}\n",
+                sign(b"network-monitor-feed-client-v1")
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let mut ack = String::new();
+    let _ = reader.by_ref().take(128).read_line(&mut ack);
+    (reader, ack)
+}
+
 /// Lines read for `window`, each capped at 4 MiB.
 fn read_types(reader: &mut BufReader<TcpStream>, window: Duration) -> Vec<Value> {
     reader
@@ -211,7 +260,7 @@ fn feed_receives_only_allowlist_through_real_binary() {
         &mut agent(&auth.token_path(), &replay.0, Some(&root)),
         Duration::from_secs(20),
     );
-    let (mut reader, ack) = connect(&root.token());
+    let (mut reader, ack) = connect_feed(&root.token());
     let ack: Value = serde_json::from_str(&ack).expect("feed ack");
     assert_eq!(ack["type"], "authenticated");
     assert_eq!(ack["role"], "feed");
@@ -244,7 +293,7 @@ fn feed_control_line_closes_and_changes_nothing() {
     );
     let (mut control, ack) = connect(&auth.token_path());
     assert_eq!(ack, "{\"type\":\"authenticated\"}\n");
-    let (mut feed, _) = connect(&root.token());
+    let (mut feed, _) = connect_feed(&root.token());
     feed.get_mut().write_all(b"{\"type\":\"pause\"}\n").unwrap();
     assert!(reaches_eof(&mut feed, Duration::from_secs(2)));
     let events = read_types(&mut control, Duration::from_secs(3));
@@ -257,6 +306,23 @@ fn feed_control_line_closes_and_changes_nothing() {
 }
 
 #[test]
+fn the_feed_token_is_refused_as_a_plain_authenticate_line() {
+    // KAN-448: the feed token never crosses the socket, so the agent closes
+    // a plain authenticate that carries it, with no acknowledgement.
+    let _serial = lock();
+    let auth = agent_auth::AuthFixture::new();
+    let root = FeedRoot::new(0o2750);
+    let replay = replay_file();
+    let _agent = run_until_replayed(
+        &mut agent(&auth.token_path(), &replay.0, Some(&root)),
+        Duration::from_secs(20),
+    );
+    let (mut reader, ack) = connect(&root.token());
+    assert_eq!(ack, "");
+    assert!(reaches_eof(&mut reader, Duration::from_secs(2)));
+}
+
+#[test]
 fn second_feed_connection_refused() {
     let _serial = lock();
     let auth = agent_auth::AuthFixture::new();
@@ -266,9 +332,9 @@ fn second_feed_connection_refused() {
         &mut agent(&auth.token_path(), &replay.0, Some(&root)),
         Duration::from_secs(20),
     );
-    let (_first, ack) = connect(&root.token());
+    let (_first, ack) = connect_feed(&root.token());
     assert!(ack.contains("\"role\":\"feed\""));
-    let (mut second, ack) = connect(&root.token());
+    let (mut second, ack) = connect_feed(&root.token());
     assert_eq!(ack, "");
     assert!(reaches_eof(&mut second, Duration::from_secs(2)));
 }

@@ -55,6 +55,64 @@ impl AgentToken {
         .is_ok()
     }
 }
+/// KAN-448: the feed handshake's two HMAC labels. Different labels per
+/// direction, so neither side's proof can be reflected back as the other's.
+pub const FEED_AGENT_LABEL: &[u8] = b"network-monitor-feed-agent-v1";
+pub const FEED_CLIENT_LABEL: &[u8] = b"network-monitor-feed-client-v1";
+pub const FEED_NONCE_BYTES: usize = 32;
+impl AgentToken {
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+    /// HMAC-SHA256 keyed with the token's 32 bytes over `label || client
+    /// nonce || agent nonce` (fixed lengths, so plain concatenation is
+    /// unambiguous).
+    pub fn feed_proof(
+        &self,
+        label: &[u8],
+        client: &[u8; FEED_NONCE_BYTES],
+        agent: &[u8; FEED_NONCE_BYTES],
+    ) -> [u8; 32] {
+        let tag = hmac::sign(
+            &hmac::Key::new(hmac::HMAC_SHA256, self.0.as_ref()),
+            &feed_message(label, client, agent),
+        );
+        let mut out = [0; 32];
+        out.copy_from_slice(tag.as_ref());
+        out
+    }
+    /// Constant-time check of a peer's proof.
+    fn verify_feed_proof(
+        &self,
+        label: &[u8],
+        client: &[u8; FEED_NONCE_BYTES],
+        agent: &[u8; FEED_NONCE_BYTES],
+        proof: &[u8],
+    ) -> bool {
+        hmac::verify(
+            &hmac::Key::new(hmac::HMAC_SHA256, self.0.as_ref()),
+            &feed_message(label, client, agent),
+            proof,
+        )
+        .is_ok()
+    }
+}
+fn feed_message(label: &[u8], client: &[u8], agent: &[u8]) -> Vec<u8> {
+    [label, client, agent].concat()
+}
+/// 64 lowercase hex characters to 32 bytes; anything else is None.
+fn lower_hex_32(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let mut out = [0; 32];
+    hex::decode_to_slice(text, &mut out).ok()?;
+    Some(out)
+}
 pub struct CredentialPath {
     parent: PathBuf,
     name: CString,
@@ -368,51 +426,111 @@ impl Admission {
         self.feed.clone().try_acquire_owned().map_err(|_| invalid())
     }
 }
-/// KAN-447: which credential a peer presented.
+/// What a peer's first line asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthRole {
+    /// It presented the control token.
     Control,
-    Feed,
+    /// KAN-448: it opened the feed handshake with this nonce; finish it
+    /// with `complete_feed` before treating the peer as the feed.
+    FeedHello([u8; FEED_NONCE_BYTES]),
+}
+/// Reads one line of at most `AUTH_LINE_LIMIT` bytes, LF included, leaving
+/// any bytes after it buffered.
+async fn read_auth_line<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+) -> io::Result<Zeroizing<Vec<u8>>> {
+    let mut line = Zeroizing::new(Vec::with_capacity(AUTH_LINE_LIMIT));
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Err(invalid());
+        }
+        let newline = available.iter().position(|b| *b == b'\n');
+        let take = newline.map_or(available.len(), |n| n + 1);
+        if line.len() + take > AUTH_LINE_LIMIT {
+            return Err(invalid());
+        }
+        line.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        if newline.is_some() {
+            return Ok(line);
+        }
+    }
+}
+fn timed_out(_: tokio::time::error::Elapsed) -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "agent authentication timed out")
 }
 /// Deadline and byte limit apply ONLY to the first line, preserving trailing buffered data.
-/// The candidate is compared with both tokens every time (no short-circuit).
+/// Only the control token is accepted here: the feed token never crosses the
+/// socket (KAN-448), so a feed client opens with `feed_hello` instead, and
+/// only when the agent has a feed credential.
 pub async fn verify_peer<R: AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     token: &AgentToken,
     feed: Option<&AgentToken>,
 ) -> io::Result<AuthRole> {
     tokio::time::timeout(AUTH_TIMEOUT, async {
-        let mut line = Zeroizing::new(Vec::with_capacity(AUTH_LINE_LIMIT));
-        loop {
-            let available = reader.fill_buf().await?;
-            if available.is_empty() {
-                return Err(invalid());
-            }
-            let newline = available.iter().position(|b| *b == b'\n');
-            let take = newline.map_or(available.len(), |n| n + 1);
-            if line.len() + take > AUTH_LINE_LIMIT {
-                return Err(invalid());
-            }
-            line.extend_from_slice(&available[..take]);
-            reader.consume(take);
-            if newline.is_some() {
-                break;
-            }
-        }
+        let line = read_auth_line(reader).await?;
         let message = serde_json::from_slice::<crate::wire::AuthenticateMessage>(&line)
             .map_err(|_| invalid())?;
-        let crate::wire::AuthenticateMessage::Authenticate { token: candidate } = message;
-        let candidate = Zeroizing::new(candidate);
-        let control_match = token.matches_hex(&candidate);
-        let feed_match = feed.is_some_and(|feed| feed.matches_hex(&candidate));
-        match (control_match, feed_match) {
-            (true, false) => Ok(AuthRole::Control),
-            (false, true) => Ok(AuthRole::Feed),
-            _ => Err(invalid()),
+        match message {
+            crate::wire::AuthenticateMessage::Authenticate { token: candidate } => {
+                let candidate = Zeroizing::new(candidate);
+                if token.matches_hex(&candidate) {
+                    Ok(AuthRole::Control)
+                } else {
+                    Err(invalid())
+                }
+            }
+            crate::wire::AuthenticateMessage::FeedHello { nonce } => {
+                if feed.is_none() {
+                    return Err(invalid());
+                }
+                lower_hex_32(&nonce)
+                    .map(AuthRole::FeedHello)
+                    .ok_or_else(invalid)
+            }
         }
     })
     .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "agent authentication timed out"))?
+    .map_err(timed_out)?
+}
+/// KAN-448: finishes the feed handshake. Sends a fresh agent nonce with the
+/// agent's proof, then reads the client's proof; both within a further
+/// `AUTH_TIMEOUT`. Ok means the peer holds the feed token.
+pub async fn complete_feed<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    reader: &mut BufReader<R>,
+    writer: &mut W,
+    feed: &AgentToken,
+    client_nonce: &[u8; FEED_NONCE_BYTES],
+) -> io::Result<()> {
+    let mut agent_nonce = [0; FEED_NONCE_BYTES];
+    SystemRandom::new()
+        .fill(&mut agent_nonce)
+        .map_err(|_| io::Error::other("nonce generation failed"))?;
+    let proof = feed.feed_proof(FEED_AGENT_LABEL, client_nonce, &agent_nonce);
+    let mut challenge = serde_json::to_vec(&crate::wire::FeedChallengeMessage::FeedChallenge {
+        nonce: hex::encode(agent_nonce),
+        proof: hex::encode(proof),
+    })
+    .map_err(io::Error::other)?;
+    challenge.push(b'\n');
+    tokio::time::timeout(AUTH_TIMEOUT, async {
+        writer.write_all(&challenge).await?;
+        writer.flush().await?;
+        let line = read_auth_line(reader).await?;
+        let crate::wire::FeedProofMessage::FeedProof { proof } =
+            serde_json::from_slice(&line).map_err(|_| invalid())?;
+        let proof = lower_hex_32(&proof).ok_or_else(invalid)?;
+        if feed.verify_feed_proof(FEED_CLIENT_LABEL, client_nonce, &agent_nonce, &proof) {
+            Ok(())
+        } else {
+            Err(invalid())
+        }
+    })
+    .await
+    .map_err(timed_out)?
 }
 pub async fn write_ack<W: AsyncWrite + Unpin>(writer: &mut W) -> io::Result<()> {
     tokio::time::timeout(AUTH_TIMEOUT, async {

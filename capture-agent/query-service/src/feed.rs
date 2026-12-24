@@ -1,7 +1,9 @@
-//! The feed client: authenticate with the read-only feed token, read
-//! bounded lines, and reconnect with backoff (KAN-447 stage 2).
+//! The feed client: prove the read-only feed token without sending it, read
+//! bounded lines, and reconnect with backoff (KAN-447 stage 2, KAN-448).
 
 use crate::wire::{parse_line, FeedEvent};
+use ring::hmac;
+use ring::rand::{SecureRandom, SystemRandom};
 use std::future::Future;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
@@ -19,6 +21,12 @@ pub const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 pub const AGENT_ADDR: &str = "127.0.0.1:9990";
 
 const TOKEN_HEX_LEN: usize = 64;
+
+/// KAN-448: the handshake's HMAC labels, the same bytes the agent uses
+/// (`capture-agent/src/control_auth.rs`). One per direction, so neither
+/// side's proof can be reflected back as the other's.
+pub const AGENT_LABEL: &[u8] = b"network-monitor-feed-agent-v1";
+pub const CLIENT_LABEL: &[u8] = b"network-monitor-feed-client-v1";
 
 /// Why a stretch of history is missing. Stored as `gap.reason`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +63,10 @@ pub enum FeedError {
     /// token, or the agent is too old to know the feed role.
     NotFeedRole,
     BadAck,
+    /// KAN-448: whatever answered on the agent's port couldn't prove it
+    /// holds the feed token, so it isn't the agent. Nothing was sent to it
+    /// beyond the hello, and nothing it sends is read.
+    AgentUnproven,
     LineTooLong,
     Truncated,
     Malformed,
@@ -121,17 +133,104 @@ pub fn read_token(path: &Path) -> io::Result<Zeroizing<String>> {
     ))
 }
 
-/// Sends the token and reads the ack. Returns the ack's `agentStartMs`.
+/// HMAC-SHA256 keyed with the token's 32 bytes over `label || client nonce
+/// || agent nonce`.
+pub fn feed_proof(key: &[u8; 32], label: &[u8], client: &[u8; 32], agent: &[u8; 32]) -> [u8; 32] {
+    let tag = hmac::sign(
+        &hmac::Key::new(hmac::HMAC_SHA256, key),
+        &[label, client, agent].concat(),
+    );
+    let mut out = [0; 32];
+    out.copy_from_slice(tag.as_ref());
+    out
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(DIGITS[usize::from(b >> 4)] as char);
+        out.push(DIGITS[usize::from(b & 0xf)] as char);
+    }
+    out
+}
+
+/// 32 secret-or-nonce bytes, zeroed when dropped.
+type Bytes32 = Zeroizing<[u8; 32]>;
+
+/// 64 lowercase hex characters to 32 bytes; anything else is None.
+fn from_hex_32(text: &str) -> Option<Bytes32> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let mut out = Zeroizing::new([0u8; 32]);
+    for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
+        out[i] = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    Some(out)
+}
+
+/// The agent's challenge: exactly `type`, `nonce` and `proof`, the last two
+/// 64 lowercase hex characters each. Anything else is `BadAck`.
+fn parse_challenge(line: &[u8]) -> Result<(Bytes32, Bytes32), FeedError> {
+    let value: serde_json::Value = serde_json::from_slice(line).map_err(|_| FeedError::BadAck)?;
+    let object = value.as_object().ok_or(FeedError::BadAck)?;
+    if object.len() != 3 || object.get("type").and_then(|t| t.as_str()) != Some("feed_challenge") {
+        return Err(FeedError::BadAck);
+    }
+    let field = |name: &str| {
+        object
+            .get(name)
+            .and_then(|v| v.as_str())
+            .and_then(from_hex_32)
+            .ok_or(FeedError::BadAck)
+    };
+    Ok((field("nonce")?, field("proof")?))
+}
+
+/// KAN-448: the feed handshake. Sends a fresh nonce; checks the agent's
+/// proof that it holds the token before proving it ourselves, so neither
+/// the token nor a usable proof ever reaches something that isn't the
+/// agent; then reads the ack. Returns the ack's `agentStartMs`.
 pub async fn authenticate<S>(stream: &mut BufReader<S>, token: &str) -> Result<u64, FeedError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    let key = from_hex_32(token).ok_or(FeedError::BadAck)?;
+    let mut client = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut client)
+        .map_err(|_| FeedError::Io(io::ErrorKind::Other))?;
     tokio::time::timeout(AUTH_TIMEOUT, async {
-        let mut line = Zeroizing::new(String::with_capacity(TOKEN_HEX_LEN + 40));
-        line.push_str("{\"type\":\"authenticate\",\"token\":\"");
-        line.push_str(token);
-        line.push_str("\"}\n");
-        stream.get_mut().write_all(line.as_bytes()).await?;
+        let hello = format!(
+            "{{\"type\":\"feed_hello\",\"nonce\":\"{}\"}}\n",
+            to_hex(&client)
+        );
+        stream.get_mut().write_all(hello.as_bytes()).await?;
+        stream.get_mut().flush().await?;
+        let mut line = Vec::new();
+        if !read_line(stream, &mut line).await? {
+            return Err(FeedError::BadAck);
+        }
+        let (agent, proof) = parse_challenge(&line)?;
+        hmac::verify(
+            &hmac::Key::new(hmac::HMAC_SHA256, key.as_ref()),
+            &[AGENT_LABEL, &client, agent.as_ref()].concat(),
+            proof.as_ref(),
+        )
+        .map_err(|_| FeedError::AgentUnproven)?;
+        let ours = feed_proof(&key, CLIENT_LABEL, &client, &agent);
+        let reply = format!(
+            "{{\"type\":\"feed_proof\",\"proof\":\"{}\"}}\n",
+            to_hex(&ours)
+        );
+        stream.get_mut().write_all(reply.as_bytes()).await?;
         stream.get_mut().flush().await?;
         let mut ack = Vec::new();
         if !read_line(stream, &mut ack).await? {
@@ -275,7 +374,10 @@ where
     let mut stream = BufReader::new(stream);
     let agent_start_ms = authenticate(&mut stream, &token)
         .await
-        .map_err(|_| "feed authentication refused")?;
+        .map_err(|e| match e {
+            FeedError::AgentUnproven => "agent did not prove the feed token",
+            _ => "feed authentication refused",
+        })?;
     Ok((stream, agent_start_ms))
 }
 
