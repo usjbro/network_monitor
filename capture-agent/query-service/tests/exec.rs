@@ -589,3 +589,43 @@ fn a_findings_page_cut_by_memory_carries_a_cursor_that_continues() {
         "the next page starts where the cut one stopped"
     );
 }
+
+#[test]
+fn snapshot_top_ranks_growth_within_each_agent_run() {
+    // A: 1000 -> 1001, then a restart and 0 -> 1 (grew 2).
+    // B: 0 -> 100 in each run (grew 200). max - min across runs says A.
+    let dir = TempDir::new("exec");
+    let hierarchy = [
+        ("A", 0, 1, 1000),
+        ("A", 1, 1, 1001),
+        ("A", 2, 2, 0),
+        ("A", 3, 2, 1),
+        ("B", 0, 1, 0),
+        ("B", 1, 1, 100),
+        ("B", 2, 2, 0),
+        ("B", 3, 2, 100),
+    ]
+    .iter()
+    .map(|&(path, m, run, bytes)| HierarchyRow {
+        minute_ms: T0 + m * MIN,
+        agent_start_ms: run,
+        path: path.into(),
+        bytes,
+        ..HierarchyRow::default()
+    })
+    .collect();
+    let s = store(
+        &dir,
+        Batch {
+            hierarchy,
+            ..Batch::default()
+        },
+    );
+    let a = run(
+        &s,
+        json!({"kind":"series","source":"protocol","top":1,"range":range(4),"bucketMs":60000}),
+        &Limits::default(),
+    );
+    assert!(!rows(&a).is_empty(), "{a}");
+    assert!(rows(&a).iter().all(|r| r["key"] == "B"), "{a}");
+}

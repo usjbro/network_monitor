@@ -34,7 +34,7 @@ Common values:
 
 Series rows (`bucketMs` is the bucket's start, aligned to the bucket size from the Unix epoch):
 - **Rollups:** `{bucketMs, key, rxBytes, txBytes, rxPackets, txPackets, partial, spansGap, inconsistent}`, the minute deltas summed. A flag is true if any minute in the bucket had it. With `top`, keys are ranked by rx + tx bytes over the range.
-- **Protocol:** `{bucketMs, key, bytes, packets, agentStartMs}`, the cumulative snapshot at the bucket's last minute, per agent run. Take differences on the client.
+- **Protocol:** `{bucketMs, key, bytes, packets, agentStartMs}`, the cumulative snapshot at the bucket's last minute, per agent run. Take differences on the client. With `top`, keys are ranked by growth within each agent run, summed over runs (each run's counters start again from zero). Service-time `top` ranks the same way, by `answered`.
 - **Service time:** `{bucketMs, key, answered, unanswered, untracked, medianUsLast1024, p95UsLast1024, minUsSinceStart, maxUsSinceStart, agentStartMs}`, the last snapshot in the bucket. Only the three counts are cumulative. The latency fields are labelled snapshots, never one bucket's latency.
 - **Capture health:** `{bucketMs, ticksSeen, ticksSkipped, streamDropped, received, dropped, ifDropped, agentStartMs}`. The tick counts are summed; the capture counters are from the last minute.
 
@@ -67,7 +67,7 @@ Limits:
 | `fromMs`, `toMs` | the requested range |
 | `minutes`, `minutesWithData` | whole minutes in the range, and those with a capture-health row |
 | `missing` | runs `{fromMs, toMs}` of minutes with no data |
-| `affected` | runs `{fromMs, toMs, ticksSkipped, streamDropped, captureDropped}` with skipped ticks, lost stream events, or a rise in the capture's drop counters |
+| `affected` | runs `{fromMs, toMs, ticksSkipped, streamDropped, captureDropped}` with skipped ticks, lost stream events, or a rise in the capture's drop counters (measured from the run's last earlier minute, or from zero in a run's first minute) |
 | `gaps` | `{fromMs, toMs, reason}` overlapping the range (`toMs` null while open): `disconnected`, `ingest_behind`, `tick_too_large`, `write_failed`, … |
 | `configEpochs` | `{agentStartMs, fromMs, filter, snaplen}` in force at some minute of the range |
 | `configUnknown` | runs of minutes whose capture configuration isn't known |
@@ -90,4 +90,5 @@ Then:
   - `invalid`: 400;
   - `busy`: 503 with `Retry-After: 1`;
   - `unavailable`: 503.
+- If the HTTP caller goes away mid-query, the relay closes the socket and the query process cancels the query.
 - With no socket: `503 query service not installed`. When the socket refuses, closes, or doesn't answer within 6 s: `503 not running`. An answer over 16 MiB: `503 response too large`.

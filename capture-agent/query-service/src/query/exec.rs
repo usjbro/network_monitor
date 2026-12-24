@@ -229,7 +229,8 @@ impl Run<'_> {
                 }
             }
             // Snapshots: the row at each bucket's last minute (SQLite takes
-            // the bare columns from the max() row), per agent run.
+            // the bare columns from the max() row), per agent run. `top`
+            // ranks by growth summed over runs: each run's counters restart.
             Source::Protocol => {
                 let sql = if key.is_some() {
                     "SELECT minute_ms / ?1 * ?1, path, bytes, packets, agent_start_ms, max(minute_ms)
@@ -238,9 +239,11 @@ impl Run<'_> {
                 } else {
                     "SELECT minute_ms / ?1 * ?1, path, bytes, packets, agent_start_ms, max(minute_ms)
                      FROM hierarchy WHERE minute_ms >= ?2 AND minute_ms < ?3
-                       AND path IN (SELECT path FROM hierarchy
-                           WHERE minute_ms >= ?2 AND minute_ms < ?3
-                           GROUP BY path ORDER BY max(bytes) - min(bytes) DESC, path LIMIT ?4)
+                       AND path IN (SELECT path FROM (
+                               SELECT path, max(bytes) - min(bytes) AS grew FROM hierarchy
+                               WHERE minute_ms >= ?2 AND minute_ms < ?3
+                               GROUP BY path, agent_start_ms)
+                           GROUP BY path ORDER BY sum(grew) DESC, path LIMIT ?4)
                      GROUP BY 1, path, agent_start_ms ORDER BY path, 1, agent_start_ms"
                 };
                 let map = |r: &Row| {
@@ -262,9 +265,11 @@ impl Run<'_> {
                     "SELECT minute_ms / ?1 * ?1, protocol, answered, unanswered, untracked,
                             median_us, p95_us, min_us, max_us, agent_start_ms, max(minute_ms)
                      FROM service_time WHERE minute_ms >= ?2 AND minute_ms < ?3
-                       AND protocol IN (SELECT protocol FROM service_time
-                           WHERE minute_ms >= ?2 AND minute_ms < ?3
-                           GROUP BY protocol ORDER BY max(answered) - min(answered) DESC, protocol LIMIT ?4)
+                       AND protocol IN (SELECT protocol FROM (
+                               SELECT protocol, max(answered) - min(answered) AS grew
+                               FROM service_time WHERE minute_ms >= ?2 AND minute_ms < ?3
+                               GROUP BY protocol, agent_start_ms)
+                           GROUP BY protocol ORDER BY sum(grew) DESC, protocol LIMIT ?4)
                      GROUP BY 1, protocol, agent_start_ms ORDER BY protocol, 1, agent_start_ms"
                 };
                 let map = |r: &Row| {

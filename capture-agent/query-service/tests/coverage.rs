@@ -238,3 +238,43 @@ fn lists_are_cut_at_1000_and_say_so() {
     assert_eq!(c["missing"].as_array().unwrap().len(), 1000);
     assert_eq!(c["truncated"], true);
 }
+
+#[test]
+fn drops_in_an_agent_run_s_first_minute_mark_it_affected() {
+    // The drop counters start at zero when the agent starts, so a run's
+    // first stored minute rose by its whole value.
+    let dir = TempDir::new("cov");
+    let mut batch = clean(0..4);
+    for h in &mut batch.health[2..] {
+        h.agent_start_ms = 2;
+        h.dropped = Some(4);
+    }
+    batch.config_epochs.push(ConfigEpochRow {
+        agent_start_ms: 2,
+        ..epoch(2, "")
+    });
+    let store = store_with(&dir, batch);
+    let c = json(&cover(&store, 0, 4));
+    let affected = c["affected"].as_array().unwrap();
+    assert_eq!(affected.len(), 1, "{affected:?}");
+    assert_eq!(affected[0]["fromMs"], T0 + 2 * MIN);
+    assert_eq!(affected[0]["toMs"], T0 + 3 * MIN);
+    assert_eq!(affected[0]["captureDropped"], 4);
+    assert_eq!(c["complete"], false);
+}
+
+#[test]
+fn a_run_s_drops_are_measured_from_its_last_earlier_minute_across_a_hole() {
+    // Rows at minutes 0-1 and 5-6 of one run; a range from minute 5 compares
+    // with minute 1, the run's last earlier row, not with zero.
+    let dir = TempDir::new("cov");
+    let mut batch = clean([0, 1, 5, 6].into_iter());
+    for h in &mut batch.health {
+        h.dropped = Some(3);
+    }
+    let store = store_with(&dir, batch);
+    assert_eq!(
+        json(&cover(&store, 5, 7))["affected"],
+        serde_json::json!([])
+    );
+}

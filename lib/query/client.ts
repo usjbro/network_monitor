@@ -7,7 +7,7 @@ import path from 'node:path';
 export const QUERY_TIMEOUT_MS = 6000;
 export const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
 
-export type QueryFailure = 'query service not installed' | 'not running' | 'response too large';
+export type QueryFailure = 'query service not installed' | 'not running' | 'response too large' | 'cancelled';
 export type QueryResult = { ok: true; body: string } | { ok: false; reason: QueryFailure };
 
 /** `<NETMON_QUERY_ROOT>/run/query.sock`, with the platform's default root. */
@@ -16,20 +16,36 @@ export function querySocketPath(env: Readonly<Record<string, string | undefined>
   return path.join(root, 'run', 'query.sock');
 }
 
-export function sendQuery(socketPath: string, line: string, timeoutMs = QUERY_TIMEOUT_MS): Promise<QueryResult> {
+/**
+ * `signal` is the HTTP caller's: when it aborts, the socket closes, and the
+ * query process cancels the query instead of running it for nobody.
+ */
+export function sendQuery(
+  socketPath: string,
+  line: string,
+  timeoutMs = QUERY_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<QueryResult> {
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve({ ok: false, reason: 'cancelled' });
+      return;
+    }
     const chunks: Buffer[] = [];
     let size = 0;
     let settled = false;
     const socket = net.createConnection({ path: socketPath });
+    const onAbort = () => finish({ ok: false, reason: 'cancelled' });
     const finish = (result: QueryResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       socket.destroy();
       resolve(result);
     };
     const timer = setTimeout(() => finish({ ok: false, reason: 'not running' }), timeoutMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
     socket.on('connect', () => socket.write(line));
     socket.on('data', (chunk: Buffer) => {
       const nl = chunk.indexOf(0x0a);

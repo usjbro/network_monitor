@@ -88,6 +88,20 @@ fn u(v: i64) -> u64 {
     v.max(0) as u64
 }
 
+/// The capture drop counter at the run's last minute before `minute_ms`,
+/// or 0 if the run has no earlier minute.
+fn run_drops_before(conn: &Connection, agent_start: u64, minute_ms: u64) -> Result<u64, Stop> {
+    let mut s = conn.prepare_cached(
+        "SELECT coalesce(dropped, 0) + coalesce(if_dropped, 0) FROM minute_health
+         WHERE agent_start_ms = ?1 AND minute_ms < ?2 ORDER BY minute_ms DESC LIMIT 1",
+    )?;
+    let mut rows = s.query(params![n(agent_start), n(minute_ms)])?;
+    Ok(match rows.next()? {
+        Some(row) => u(row.get(0)?),
+        None => 0,
+    })
+}
+
 pub fn coverage(conn: &Connection, range: Range, guard: &mut Guard) -> Result<Coverage, Stop> {
     let start = range.from_ms / MIN * MIN;
     let minutes = (range.to_ms - start).div_ceil(MIN);
@@ -109,10 +123,14 @@ pub fn coverage(conn: &Connection, range: Range, guard: &mut Guard) -> Result<Co
             let minute_ms = u(row.get(0)?);
             let agent_start = u(row.get(1)?);
             let drops = u(row.get(5)?);
-            let rose = match previous {
-                Some((a, before)) if a == agent_start => drops.saturating_sub(before),
-                _ => 0,
+            let before = match previous {
+                Some((a, before)) if a == agent_start => before,
+                // A run's first row in the scan: compare with its last
+                // earlier row, or with zero if it has none (the counters
+                // start at zero with the agent).
+                _ => run_drops_before(conn, agent_start, minute_ms)?,
             };
+            let rose = drops.saturating_sub(before);
             previous = Some((agent_start, drops));
             if minute_ms < start {
                 continue;

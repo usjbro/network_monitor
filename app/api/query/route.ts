@@ -89,7 +89,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   if (!valid.ok) return json(400, { status: 'invalid', errors: valid.errors });
 
   const line = JSON.stringify({ requestId: randomUUID(), caller: caller.via, query: valid.query }) + '\n';
-  const result = await sendQuery(querySocketPath(), line);
+  const result = await sendQuery(querySocketPath(), line, undefined, request.signal);
   if (!result.ok) return unavailable(result.reason);
   const { status, extra: headers } = httpStatus(result.body);
   return new Response(result.body, {

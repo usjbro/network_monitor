@@ -58,12 +58,18 @@ async fn read_answer(stream: &mut UnixStream) -> Vec<u8> {
     }
 }
 
+/// Everything until the server closes. Linux resets a connection closed
+/// with unread input (ECONNRESET); macOS gives EOF. Both mean "closed".
 async fn read_all(stream: &mut UnixStream) -> Vec<u8> {
     let mut out = Vec::new();
-    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut out))
+    match tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut out))
         .await
         .expect("closed in time")
-        .unwrap();
+    {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        Err(e) => panic!("read failed: {e}"),
+    }
     out
 }
 

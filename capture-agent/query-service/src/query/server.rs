@@ -141,10 +141,10 @@ pub async fn accept_loop_with(
         if uid.as_ref().ok() != Some(&expected_uid) {
             let count = shared.stats.refused_peers.fetch_add(1, Ordering::Relaxed) + 1;
             // Logged at 1, 2, 4, 8, … so a local loop can't flood stderr.
+            // The peer's identity isn't logged; the count is what matters.
             if count.is_power_of_two() {
                 eprintln!(
-                    "netmon-query: refused query socket peer uid {} ({count} refused)",
-                    uid.map_or_else(|_| "unknown".to_string(), |u| u.to_string())
+                    "netmon-query: refused a query socket peer that isn't relayUid ({count} refused)"
                 );
             }
             continue;

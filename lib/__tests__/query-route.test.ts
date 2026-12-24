@@ -19,10 +19,16 @@ let dir = '';
 let server: net.Server | null = null;
 let seen: string[] = [];
 let connections = 0;
+let closes = 0;
 
-function req(body: unknown, headers: Record<string, string> = { authorization: `Bearer ${SESSION}` }): NextRequest {
+function req(
+  body: unknown,
+  headers: Record<string, string> = { authorization: `Bearer ${SESSION}` },
+  signal?: AbortSignal,
+): NextRequest {
   return new NextRequest(URL, {
     method: 'POST',
+    signal,
     headers: { 'content-type': 'application/json', ...headers },
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
@@ -31,8 +37,13 @@ function req(body: unknown, headers: Record<string, string> = { authorization: `
 /** A fake query process: answers each request line with `answer(request)`. */
 async function fake(answer: (request: { requestId: string }) => string | null): Promise<void> {
   fs.mkdirSync(path.join(dir, 'run'), { recursive: true });
-  server = net.createServer((socket) => {
+  const mine = net.createServer((socket) => {
     connections += 1;
+    // Only this test's server counts: an earlier server's sockets can
+    // close after the counters are reset.
+    socket.on('close', () => {
+      if (server === mine) closes += 1;
+    });
     let buffer = '';
     socket.on('data', (chunk) => {
       buffer += chunk.toString('utf8');
@@ -45,6 +56,7 @@ async function fake(answer: (request: { requestId: string }) => string | null): 
     });
     socket.on('error', () => {});
   });
+  server = mine;
   await new Promise<void>((resolve) => server!.listen(path.join(dir, 'run', 'query.sock'), resolve));
 }
 
@@ -61,6 +73,7 @@ beforeEach(() => {
   resetRelayAuthForTests();
   seen = [];
   connections = 0;
+  closes = 0;
 });
 
 afterEach(async () => {
@@ -172,6 +185,22 @@ describe('POST /api/query', () => {
     const res = await POST(req({ query: QUERY }));
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ status: 'unavailable', reason: 'not running' });
+  });
+});
+
+describe('POST /api/query cancellation', () => {
+  it('closes the socket when the caller aborts, so the query process cancels the query', async () => {
+    signIn();
+    await fake(() => null); // never answers
+    const abort = new AbortController();
+    const pending = POST(req({ query: QUERY }, undefined, abort.signal));
+    await vi.waitFor(() => expect(seen.length).toBe(1));
+    expect(closes).toBe(0);
+    abort.abort();
+    // Well before the 6 s timeout.
+    await vi.waitFor(() => expect(closes).toBe(1), { timeout: 1000 });
+    const res = await pending;
+    expect(res.status).toBe(503);
   });
 });
 
