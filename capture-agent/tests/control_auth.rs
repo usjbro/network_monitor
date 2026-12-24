@@ -555,10 +555,9 @@ mod feed_handshake {
     /// A fresh client nonce, as netmon-query draws one: from the OS random
     /// source. Only the fixed-vector test uses known nonce bytes.
     fn client_nonce() -> [u8; 32] {
-        use ring::rand::SecureRandom;
-        let mut nonce = [0; 32];
-        ring::rand::SystemRandom::new().fill(&mut nonce).unwrap();
-        nonce
+        ring::rand::generate(&ring::rand::SystemRandom::new())
+            .unwrap()
+            .expose()
     }
 
     fn key_bytes() -> [u8; 32] {
