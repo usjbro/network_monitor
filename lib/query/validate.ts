@@ -33,7 +33,7 @@ export function validateQuery(query: unknown): Validation {
   const errors: string[] = [];
   if (!isObj(query)) return { ok: false, errors: ['query: not an object'] };
   const kind = query.kind;
-  if (typeof kind !== 'string' || !(kind in KEYS)) {
+  if (typeof kind !== 'string' || !Object.hasOwn(KEYS, kind)) {
     return { ok: false, errors: ['query.kind: one of series, top, findings, coverage'] };
   }
   for (const key of Object.keys(query)) {

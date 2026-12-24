@@ -18,7 +18,7 @@ use tokio::net::UnixStream;
 struct Echo;
 
 impl Handler for Echo {
-    fn handle(&self, line: &[u8], _: &Cancel) -> Vec<u8> {
+    fn handle(&self, line: &[u8], _: &Cancel, _: std::time::Instant) -> Vec<u8> {
         let mut out = b"echo:".to_vec();
         out.extend_from_slice(line);
         out.push(b'\n');
@@ -135,7 +135,7 @@ struct Gate {
 }
 
 impl Handler for Gate {
-    fn handle(&self, line: &[u8], cancel: &Cancel) -> Vec<u8> {
+    fn handle(&self, line: &[u8], cancel: &Cancel, _: std::time::Instant) -> Vec<u8> {
         self.running.fetch_add(1, Ordering::SeqCst);
         let mut open = self.open.lock().unwrap();
         while !*open && !cancel.is_cancelled() {
@@ -184,6 +184,15 @@ fn serve_gate(
     gate: Arc<Gate>,
     timeouts: Timeouts,
 ) -> (std::path::PathBuf, Arc<Stats>) {
+    serve_gate_with(dir, gate, timeouts, Limits::default())
+}
+
+fn serve_gate_with(
+    dir: &TempDir,
+    gate: Arc<Gate>,
+    timeouts: Timeouts,
+    limits: Limits,
+) -> (std::path::PathBuf, Arc<Stats>) {
     let path = dir.path().join("query.sock");
     let listener = bind(&path).unwrap();
     let stats = Arc::new(Stats::default());
@@ -192,7 +201,7 @@ fn serve_gate(
         effective_uid(),
         gate,
         stats.clone(),
-        Limits::default(),
+        limits,
         timeouts,
     ));
     (path, stats)
@@ -303,8 +312,12 @@ const COVERAGE: &str = r#"{"requestId":"r1","caller":"session","query":{"kind":"
 fn disabled_caller_is_refused() {
     let h = handler(Backend::Unavailable("unused".into()));
     let line = COVERAGE.replace("session", "disabled");
-    let answer: serde_json::Value =
-        serde_json::from_slice(&h.handle(line.as_bytes(), &Cancel::default())).unwrap();
+    let answer: serde_json::Value = serde_json::from_slice(&h.handle(
+        line.as_bytes(),
+        &Cancel::default(),
+        std::time::Instant::now(),
+    ))
+    .unwrap();
     assert_eq!(answer["status"], "unavailable");
     assert_eq!(answer["reason"], "sign-in required");
     assert_eq!(answer["requestId"], "r1");
@@ -315,8 +328,12 @@ fn newer_schema_backend_answers_unavailable_with_reason() {
     let h = handler(Backend::Unavailable(
         "summaries.db is schema v2; this build knows v1".into(),
     ));
-    let answer: serde_json::Value =
-        serde_json::from_slice(&h.handle(COVERAGE.as_bytes(), &Cancel::default())).unwrap();
+    let answer: serde_json::Value = serde_json::from_slice(&h.handle(
+        COVERAGE.as_bytes(),
+        &Cancel::default(),
+        std::time::Instant::now(),
+    ))
+    .unwrap();
     assert_eq!(answer["status"], "unavailable");
     assert!(answer["reason"].as_str().unwrap().contains("schema v2"));
 }
@@ -325,7 +342,8 @@ fn newer_schema_backend_answers_unavailable_with_reason() {
 fn invalid_request_is_answered_invalid() {
     let h = handler(Backend::Unavailable("unused".into()));
     let answer: serde_json::Value =
-        serde_json::from_slice(&h.handle(b"{nope", &Cancel::default())).unwrap();
+        serde_json::from_slice(&h.handle(b"{nope", &Cancel::default(), std::time::Instant::now()))
+            .unwrap();
     assert_eq!(answer["status"], "invalid");
 }
 
@@ -337,8 +355,12 @@ fn ready_backend_runs_the_query() {
     let path = dir.path().join("summaries.db");
     drop(Store::open(&path).unwrap());
     let h = handler(Backend::Ready(Pool::open(&path, 2).unwrap()));
-    let answer: serde_json::Value =
-        serde_json::from_slice(&h.handle(COVERAGE.as_bytes(), &Cancel::default())).unwrap();
+    let answer: serde_json::Value = serde_json::from_slice(&h.handle(
+        COVERAGE.as_bytes(),
+        &Cancel::default(),
+        std::time::Instant::now(),
+    ))
+    .unwrap();
     assert_eq!(answer["status"], "complete", "{answer}");
     assert_eq!(answer["coverage"]["minutes"], 1);
 }
@@ -364,4 +386,56 @@ async fn a_half_closed_client_counts_as_gone() {
     wait_for("running", || gate.running.load(Ordering::SeqCst) == 1).await;
     client.shutdown().await.unwrap();
     wait_for("cancelled", || gate.cancelled.load(Ordering::SeqCst) == 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_request_is_busy_once_it_has_waited_the_query_deadline() {
+    // Waiting longer than a query may run would outlast the relay's 6 s,
+    // which then reports "not running"; busy is the honest answer.
+    let dir = TempDir::short("qwait");
+    let gate = Arc::new(Gate::default());
+    let limits = Limits {
+        deadline: Duration::from_millis(300),
+        ..Limits::default()
+    };
+    let (path, stats) = serve_gate_with(&dir, gate.clone(), Timeouts::default(), limits);
+    let mut held = Vec::new();
+    for i in 0..4 {
+        held.push(send(&path, &format!(r#"{{"requestId":"h{i}"}}"#)).await);
+    }
+    wait_for("4 running", || gate.running.load(Ordering::SeqCst) == 4).await;
+    let started = tokio::time::Instant::now();
+    let mut queued = send(&path, r#"{"requestId":"w1"}"#).await;
+    let answer = tokio::time::timeout(Duration::from_secs(3), read_answer(&mut queued))
+        .await
+        .expect("the queued request was never answered");
+    let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(
+        answer,
+        serde_json::json!({"requestId": "w1", "status": "busy"})
+    );
+    assert!(started.elapsed() >= Duration::from_millis(250));
+    assert_eq!(stats.waiting.load(Ordering::SeqCst), 0);
+    gate.release();
+    drop(held);
+}
+
+#[test]
+fn the_deadline_counts_from_when_the_request_was_read() {
+    use netmon_query::query::pool::Pool;
+    use netmon_query::store::Store;
+    let dir = TempDir::new("pool");
+    let path = dir.path().join("summaries.db");
+    drop(Store::open(&path).unwrap());
+    let h = handler(Backend::Ready(Pool::open(&path, 2).unwrap()));
+    // Read 6 s ago and queued since: the 5 s deadline has already passed.
+    let received = std::time::Instant::now() - Duration::from_secs(6);
+    let answer: serde_json::Value =
+        serde_json::from_slice(&h.handle(COVERAGE.as_bytes(), &Cancel::default(), received))
+            .unwrap();
+    assert_eq!(
+        (answer["status"].clone(), answer["limit"].clone()),
+        (serde_json::json!("partial"), serde_json::json!("deadline")),
+        "{answer}"
+    );
 }

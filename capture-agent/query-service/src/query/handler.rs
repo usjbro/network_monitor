@@ -28,8 +28,10 @@ impl QueryHandler {
 }
 
 impl Handler for QueryHandler {
-    fn handle(&self, line: &[u8], cancel: &Cancel) -> Vec<u8> {
-        let started = Instant::now();
+    fn handle(&self, line: &[u8], cancel: &Cancel, received: Instant) -> Vec<u8> {
+        // Time in the queue counts: the deadline and the logged ms start at
+        // the read, so wait plus run stays inside the relay's 6 s.
+        let started = received;
         let request = match decode(line) {
             Ok(request) => request,
             Err(invalid) => {

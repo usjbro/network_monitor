@@ -49,7 +49,7 @@ A findings page cut short by a limit (rows, memory or deadline) carries `nextCur
 - `status` is about the query:
   - `complete`: the query ran to the end;
   - `partial`, with `limit`: a limit stopped it, and the rows are what was gathered until then;
-  - `busy`: 4 queries are running and 32 are waiting;
+  - `busy`: 4 queries are running and 32 are waiting, or this one waited 5 s for a running slot;
   - `unavailable`, with `reason`: for example a database from a newer build, or `database error`;
   - `invalid`, with `errors`: the request was refused.
 - `coverage` is about the data (below). A `complete` query over a range with gaps is still `complete`; check `coverage.complete`.
@@ -57,7 +57,7 @@ A findings page cut short by a limit (rows, memory or deadline) carries `nextCur
 Limits:
 - 10,000 rows per page (`limit: "rows"`);
 - 64 MiB of rows held per query (`"memory"`);
-- 5 s per query, and 2 s per database statement (`"deadline"`);
+- 5 s per query, counted from when the request line arrives (time in the queue included), and 2 s per database statement (`"deadline"`);
 - 4 running and 32 waiting, then `busy`.
 
 ## Coverage

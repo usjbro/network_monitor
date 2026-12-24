@@ -1825,5 +1825,88 @@
    }
   },
   "valid": true
+ },
+ {
+  "name": "kind is an inherited property name: toString",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "toString",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "kind is an inherited property name: constructor",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "constructor",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "kind is an inherited property name: __proto__",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "__proto__",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "kind is an inherited property name: hasOwnProperty",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "hasOwnProperty",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "a top source that is an inherited property name",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "top",
+    "source": "toString",
+    "metric": "bytes",
+    "range": {
+     "fromMs": 1766000000000,
+     "toMs": 1766003600000
+    },
+    "limit": 5
+   }
+  },
+  "valid": false
  }
 ]

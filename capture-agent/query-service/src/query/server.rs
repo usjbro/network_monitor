@@ -9,7 +9,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::OwnedReadHalf;
 use tokio::net::{UnixListener, UnixStream};
@@ -20,7 +20,9 @@ pub const MAX_CONNECTIONS: usize = 64;
 
 /// Answers one request line. Runs on Tokio's blocking pool.
 pub trait Handler: Send + Sync + 'static {
-    fn handle(&self, line: &[u8], cancel: &Cancel) -> Vec<u8>;
+    /// `received` is when the request line was read, before any wait in
+    /// the queue: the query deadline counts from it.
+    fn handle(&self, line: &[u8], cancel: &Cancel, received: Instant) -> Vec<u8>;
 }
 
 /// Set when the client goes away while its query runs.
@@ -122,6 +124,7 @@ pub async fn accept_loop_with(
         stats,
         running: Arc::new(Semaphore::new(limits.running)),
         queued: limits.queued,
+        queue_wait: limits.deadline,
         timeouts,
     });
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -166,7 +169,16 @@ struct Shared {
     stats: Arc<Stats>,
     running: Arc<Semaphore>,
     queued: usize,
+    /// The longest a request waits for a running slot before it is busy:
+    /// longer, and its deadline would pass before it starts.
+    queue_wait: Duration,
     timeouts: Timeouts,
+}
+
+enum Wait {
+    Slot(Option<tokio::sync::OwnedSemaphorePermit>),
+    Gone,
+    TooLong,
 }
 
 enum Line {
@@ -222,6 +234,7 @@ async fn connection(stream: UnixStream, shared: &Shared) {
             }
             Line::Closed => return,
         };
+        let received = Instant::now();
 
         // Admission: run now, wait in the queue, or busy.
         let permit = match shared.running.clone().try_acquire_owned() {
@@ -236,13 +249,22 @@ async fn connection(stream: UnixStream, shared: &Shared) {
                     continue;
                 }
                 let acquired = tokio::select! {
-                    permit = shared.running.clone().acquire_owned() => permit.ok(),
-                    () = closed(&mut read) => None,
+                    permit = shared.running.clone().acquire_owned() => Wait::Slot(permit.ok()),
+                    () = closed(&mut read) => Wait::Gone,
+                    () = tokio::time::sleep(shared.queue_wait) => Wait::TooLong,
                 };
                 shared.stats.waiting.fetch_sub(1, Ordering::SeqCst);
                 match acquired {
-                    Some(permit) => permit,
-                    None => return,
+                    Wait::Slot(Some(permit)) => permit,
+                    Wait::Slot(None) | Wait::Gone => return,
+                    Wait::TooLong => {
+                        let answer =
+                            encode(request_id(&request).as_deref(), &Status::Busy, None, None);
+                        if !write_answer(&mut write, &answer, shared).await {
+                            return;
+                        }
+                        continue;
+                    }
                 }
             }
         };
@@ -251,7 +273,7 @@ async fn connection(stream: UnixStream, shared: &Shared) {
         let handler = shared.handler.clone();
         let job_cancel = cancel.clone();
         let mut job = tokio::task::spawn_blocking(move || {
-            let answer = handler.handle(&request, &job_cancel);
+            let answer = handler.handle(&request, &job_cancel, received);
             drop(permit);
             answer
         });
