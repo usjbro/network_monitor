@@ -1,7 +1,7 @@
 //! `QUERY_ROOT` and the folders under it (baseline, "Query process").
 
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// The same defaults as `capture_agent::control_auth`, copied so this crate
@@ -55,6 +55,47 @@ impl QueryRoot {
         self.root.join("feed").join("agent-feed-token")
     }
 
+    pub fn run_dir(&self) -> PathBuf {
+        self.root.join("run")
+    }
+
+    pub fn socket_path(&self) -> PathBuf {
+        self.run_dir().join("query.sock")
+    }
+
+    /// Creates `run/` as 0750 if it's missing (the installer creates it in
+    /// production, group `netmon-clients`), or checks an existing one is a
+    /// real directory owned by this user with no access for others.
+    pub fn prepare_run(&self) -> io::Result<()> {
+        let dir = self.run_dir();
+        match std::fs::symlink_metadata(&dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                std::fs::DirBuilder::new().mode(0o750).create(&dir)?;
+                // The process umask (077) would leave it 0700.
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750))
+            }
+            Err(e) => Err(e),
+            Ok(meta) => {
+                let refuse = |why: &str| {
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("{} {why}", dir.display()),
+                    ))
+                };
+                if !meta.file_type().is_dir() {
+                    return refuse("is not a directory");
+                }
+                if meta.uid() != effective_uid() {
+                    return refuse("is not owned by this user");
+                }
+                if meta.mode() & 0o007 != 0 {
+                    return refuse("must give others no access");
+                }
+                Ok(())
+            }
+        }
+    }
+
     /// Creates `query/` as 0700, or checks an existing one is a real
     /// directory owned by this process's user with exactly mode 0700.
     pub fn prepare(&self) -> io::Result<()> {
@@ -88,7 +129,7 @@ impl QueryRoot {
 }
 
 #[allow(unsafe_code)]
-fn effective_uid() -> u32 {
+pub fn effective_uid() -> u32 {
     // SAFETY: geteuid takes no arguments, can't fail and touches no memory
     // (a credential check the spec allows as a scoped libc call).
     unsafe { libc::geteuid() }

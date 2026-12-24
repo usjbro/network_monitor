@@ -1,4 +1,5 @@
-//! `QUERY_ROOT/query/config.json`: the operator's tier and storage cap.
+//! `QUERY_ROOT/query/config.json`: the operator's tier, storage cap and
+//! the relay's UID.
 
 use serde::Deserialize;
 use std::fmt;
@@ -23,6 +24,9 @@ pub enum Tier {
 pub struct Config {
     pub tier: Tier,
     pub cap_bytes: u64,
+    /// The relay's UID, the only peer the query socket accepts. Written by
+    /// the installer (stage 4); without it no socket is served.
+    pub relay_uid: Option<u32>,
 }
 
 impl Default for Config {
@@ -30,6 +34,7 @@ impl Default for Config {
         Config {
             tier: Tier::Home,
             cap_bytes: DEFAULT_CAP_BYTES,
+            relay_uid: None,
         }
     }
 }

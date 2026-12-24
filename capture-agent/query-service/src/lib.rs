@@ -6,6 +6,7 @@ pub mod aggregate;
 pub mod config;
 pub mod feed;
 pub mod ingest;
+pub mod query;
 pub mod root;
 pub mod store;
 pub mod ticks;
