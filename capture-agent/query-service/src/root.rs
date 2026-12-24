@@ -67,62 +67,49 @@ impl QueryRoot {
     /// production, group `netmon-clients`), or checks an existing one is a
     /// real directory owned by this user with no access for others.
     pub fn prepare_run(&self) -> io::Result<()> {
-        let dir = self.run_dir();
-        match std::fs::symlink_metadata(&dir) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                std::fs::DirBuilder::new().mode(0o750).create(&dir)?;
-                // The process umask (077) would leave it 0700.
-                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750))
-            }
-            Err(e) => Err(e),
-            Ok(meta) => {
-                let refuse = |why: &str| {
-                    Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        format!("{} {why}", dir.display()),
-                    ))
-                };
-                if !meta.file_type().is_dir() {
-                    return refuse("is not a directory");
-                }
-                if meta.uid() != effective_uid() {
-                    return refuse("is not owned by this user");
-                }
-                if meta.mode() & 0o007 != 0 {
-                    return refuse("must give others no access");
-                }
-                Ok(())
-            }
-        }
+        private_dir(&self.run_dir(), 0o750, |mode| {
+            (mode & 0o007 != 0).then_some("must give others no access")
+        })
     }
 
     /// Creates `query/` as 0700, or checks an existing one is a real
     /// directory owned by this process's user with exactly mode 0700.
     pub fn prepare(&self) -> io::Result<()> {
-        let dir = self.query_dir();
-        match std::fs::symlink_metadata(&dir) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-                Ok(())
-            }
-            Err(e) => Err(e),
-            Ok(meta) => {
-                let refuse = |why: &str| {
-                    Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        format!("{} {why}", dir.display()),
-                    ))
-                };
-                if !meta.file_type().is_dir() {
-                    return refuse("is not a directory");
-                }
-                if meta.uid() != effective_uid() {
-                    return refuse("is not owned by this user");
-                }
-                if meta.mode() & 0o7777 != 0o700 {
-                    return refuse("must be mode 0700");
-                }
-                Ok(())
+        private_dir(&self.query_dir(), 0o700, |mode| {
+            (mode & 0o7777 != 0o700).then_some("must be mode 0700")
+        })
+    }
+}
+
+/// Creates `dir` with `create_mode` if it's missing, or checks an existing
+/// one: a real directory (not a symlink), owned by this user, and with a
+/// mode `bad_mode` doesn't object to (it returns the reason it does).
+fn private_dir(
+    dir: &Path,
+    create_mode: u32,
+    bad_mode: impl Fn(u32) -> Option<&'static str>,
+) -> io::Result<()> {
+    match std::fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            std::fs::DirBuilder::new().mode(create_mode).create(dir)?;
+            // The process umask (077) may have narrowed it.
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(create_mode))
+        }
+        Err(e) => Err(e),
+        Ok(meta) => {
+            let why = if !meta.file_type().is_dir() {
+                Some("is not a directory")
+            } else if meta.uid() != effective_uid() {
+                Some("is not owned by this user")
+            } else {
+                bad_mode(meta.mode())
+            };
+            match why {
+                None => Ok(()),
+                Some(why) => Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{} {why}", dir.display()),
+                )),
             }
         }
     }
