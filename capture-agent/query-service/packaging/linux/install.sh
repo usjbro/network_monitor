@@ -197,6 +197,7 @@ check_path() {
   while :; do
     if [ -L "$dir" ]; then
       [ "$2" = links ] || bad "$dir must be a plain directory, not a symlink"
+      [ -d "$dir" ] || bad "$dir is a symlink to nothing"
       read -r uid mode <<<"$(owner_and_mode "$dir")"
       [ "$uid" -eq 0 ] || bad "$dir is a symlink not owned by root"
     elif [ -e "$dir" ]; then
@@ -213,15 +214,22 @@ check_path() {
 # safe_root: the installer creates, chowns and writes under the root as
 # root, so only root may have been able to shape the path to it. The root
 # itself is never a symlink. Ancestors may be root-owned symlinks (/var on
-# macOS, /var/run on Linux); the path they resolve to is checked as well.
+# macOS, /var/run on Linux); the path they resolve to is checked as well,
+# and the root is then replaced by that resolved path, so no later mkdir,
+# chown or rm follows a link.
 safe_root() {
-  local near=$root
+  local near=$root suffix="" resolved
   if [ -L "$root" ]; then
     bad "$root must be a plain directory, not a symlink"
   fi
   check_path "$root" links
-  while [ ! -e "$near" ]; do near="$(dirname "$near")"; done
-  check_path "$(cd -P -- "$near" && pwd -P)" no-links
+  while [ ! -e "$near" ]; do
+    suffix="/$(basename "$near")$suffix"
+    near="$(dirname "$near")"
+  done
+  resolved="$(cd -P -- "$near" && pwd -P)" || bad "cannot resolve $near"
+  check_path "$resolved" no-links
+  root="${resolved%/}$suffix"
 }
 
 write_unit() {

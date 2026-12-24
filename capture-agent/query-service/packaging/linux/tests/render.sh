@@ -64,7 +64,7 @@ in_order() {
   local out=$1 prev=0 n line
   shift
   for line in "$@"; do
-    n="$(grep -nxF -- "$line" <<<"$out" | head -1 | cut -d: -f1)"
+    n="$(grep -nxF -- "$line" <<<"$out" | head -1 | cut -d: -f1 || true)"
     [ -n "$n" ] || fail "missing line: $line"
     [ "$n" -gt "$prev" ] || fail "out of order: $line"
     prev=$n
@@ -72,18 +72,21 @@ in_order() {
 }
 
 op="$(id -un)"
+# Install and uninstall act on the root with every symlink resolved (macOS:
+# /var is /private/var; Linux: unchanged), so nothing they do follows a link.
+r="$(cd -P /var && pwd -P)/lib/network-monitor"
 plan="$(bash "$installer" --dry-run --operator "$op" --binary /bin/sh)"
 in_order "$plan" \
   "create user netmon-query (system, nologin, no home)" \
   "create group netmon-clients" \
   "add $op to netmon-clients" \
-  "dir /var/lib/network-monitor/query netmon-query:netmon-query 0700" \
-  "dir /var/lib/network-monitor/run netmon-query:netmon-clients 2750" \
-  "dir /var/lib/network-monitor/feed $op:netmon-query 2750" \
-  "dir /var/lib/network-monitor/inbox netmon-query:netmon-clients 1770" \
+  "dir $r/query netmon-query:netmon-query 0700" \
+  "dir $r/run netmon-query:netmon-clients 2750" \
+  "dir $r/feed $op:netmon-query 2750" \
+  "dir $r/inbox netmon-query:netmon-clients 1770" \
   "install binary /usr/local/lib/network-monitor/netmon-query 0755" \
   "write unit /etc/systemd/system/netmon-query.service" \
-  "write config /var/lib/network-monitor/query/config.json netmon-query 0600" \
+  "write config $r/query/config.json netmon-query 0600" \
   "enable and restart netmon-query.service"
 
 gone="$(bash "$installer" --dry-run --uninstall)"
@@ -91,10 +94,10 @@ in_order "$gone" \
   "stop and disable netmon-query.service" \
   "remove /etc/systemd/system/netmon-query.service" \
   "remove /usr/local/lib/network-monitor/netmon-query" \
-  "remove dir /var/lib/network-monitor/query" \
-  "remove dir /var/lib/network-monitor/inbox" \
-  "remove dir /var/lib/network-monitor/run" \
-  "remove dir /var/lib/network-monitor/feed" \
+  "remove dir $r/query" \
+  "remove dir $r/inbox" \
+  "remove dir $r/run" \
+  "remove dir $r/feed" \
   "remove root dir if empty" \
   "delete user netmon-query" \
   "delete group netmon-query" \
