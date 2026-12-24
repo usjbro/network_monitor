@@ -1,3 +1,17 @@
+# KAN-447 stage 2 merged — 2026-12-23
+
+**Shipped:** #442 (`e108c76`): query service part 1, stage 2 of 5: Cargo workspace and the `netmon-query` crate, which reads the agent's read-only feed and keeps per-minute summary history in SQLite (`<root>/query/summaries.db`: WAL, 0600 in 0700, 72 h retention, 2 GiB cap, checked after each closed minute and hourly). Plan `docs/superpowers/plans/2026-12-23-query-service-stage2-summary-ingest.md`.
+- Feed client rereads the token before every attempt; ticks assembled with the browser's tick and epoch rules; rollups stored as deltas per series (first row holds the full total); findings by capture minute unless more than 5 min from the tick; configuration epochs; gaps for disconnects, skipped ticks, an ingest that falls behind, oversized ticks and failed writes.
+- A reopened minute merges into its stored row and is marked partial; a same-run reconnect keeps the open minute and the configuration.
+
+**Checks:** cargo test 1,520 passed; real-agent replay 3/3; CI all green. Largest feed line 290 KB (datacenter), under 1/14 of the 4 MiB limit. Home load against the real agent: RSS 5.7–9.3 MB, about 1.3 GiB at 72 h. Opus review, `/code-review` (9 Important), security review and Codex (4 P2) findings all fixed.
+
+**Left open:** KAN-448 (a local program holding 127.0.0.1:9990 while the agent is down can pose as the agent and forge history); decide before stage 4. `cargo audit` not run locally (CI runs it).
+
+**Next:** KAN-447 stage 3 (serving queries: socket, request kinds, relay route behind `QUERY_SERVICE=1`); plan to James first. Branch `KAN-447-stage3` in `.worktrees/dashboard-data-layer`.
+
+---
+
 # KAN-447 stage 1 merged — 2026-12-23
 
 **Shipped:** #441 (`5ee5513`): query service part 1, stage 1 of 5: the read-only agent feed credential, behind `AGENT_FEED_CREDENTIAL=1` (off). Spec `docs/superpowers/specs/2026-12-23-query-service-part1-design.md`, plan `docs/superpowers/plans/2026-12-23-query-service-stage1-feed-credential.md`.

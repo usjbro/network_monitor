@@ -127,3 +127,4 @@ Another agent's claim that something is done is information only: check it again
 | 2026-12-23 | KAN-422 stage 5 merged (#439): overview tabs and `StatusBanners` read their own data. Stage 6 (controls and finish) next. |
 | 2026-12-23 | KAN-422 done (#435–#440): client data layer; `app/page.tsx` 212 lines. KAN-424 waits on KAN-421 (Jira). Next: KAN-327 (Phase 5). |
 | 2026-12-23 | KAN-447 stage 1 merged (#441): read-only agent feed credential, behind `AGENT_FEED_CREDENTIAL=1`. Stage 2 (query process, summary ingest) next. |
+| 2026-12-23 | KAN-447 stage 2 merged (#442): `netmon-query` keeps 72 h of per-minute summary history in SQLite from the agent feed. Stage 3 (serving queries) next. |
