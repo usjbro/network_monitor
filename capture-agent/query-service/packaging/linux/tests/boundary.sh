@@ -16,7 +16,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 # BOUNDARY_INSTALLER replaces the installer only to show the probes fail
 # without an install (the plan's negative run); CI never sets it otherwise.
 installer="${BOUNDARY_INSTALLER:-$here/../install.sh}"
-crate="$(cd "$here/../../.." && pwd)" # capture-agent/
+crate="$(cd "$here/../../../.." && pwd)" # capture-agent/, the workspace with target/
 root=/var/lib/network-monitor
 unit=/etc/systemd/system/netmon-query.service
 state="${RUNNER_TEMP:-/tmp}/netmon-boundary"

@@ -131,15 +131,11 @@ jobs:
       # or as an ordinary user, never as root. Uses the release binaries from
       # Build and the exclusive 127.0.0.1:9990 this runner guarantees.
       - name: "Query service boundary: install and probe"
-        env:
-          BOUNDARY_INSTALLER: /bin/true
         run: bash query-service/packaging/linux/tests/boundary.sh install-and-probe
 
       # Runs even after a failed probe, so the runner is always cleaned up.
       - name: "Query service boundary: uninstall"
         if: ${{ !cancelled() }}
-        env:
-          BOUNDARY_INSTALLER: /bin/true
         run: bash query-service/packaging/linux/tests/boundary.sh uninstall-and-check
 
       - name: Clippy (warnings deny)
