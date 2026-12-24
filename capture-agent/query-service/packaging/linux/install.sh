@@ -186,18 +186,42 @@ owner_and_mode() {
   stat -c '%u %a' -- "$1" 2>/dev/null || stat -f '%u %Lp' -- "$1"
 }
 
-# safe_root: the root and its parent, where they exist, must be real
-# directories owned by root and not writable by group or others. The
-# installer creates, chowns and writes under the root as root.
-safe_root() {
-  local dir uid mode
-  for dir in "$root" "$(dirname "$root")"; do
-    [ -e "$dir" ] || [ -L "$dir" ] || continue
-    [ -d "$dir" ] && [ ! -L "$dir" ] || bad "$dir must be a plain directory"
-    read -r uid mode <<<"$(owner_and_mode "$dir")"
-    [ "$uid" -eq 0 ] || bad "$dir must be owned by root"
-    [ $((8#$mode & 8#022)) -eq 0 ] || bad "$dir must not be writable by group or others"
+# check_path DIR ALLOW_LINKS: every existing component of DIR, up to /, is
+# owned by root and not writable by group or others. A missing component is
+# skipped, but its nearest existing ancestor and all above it are checked.
+# With ALLOW_LINKS, a component may be a symlink owned by root (its parent,
+# also checked, means only root could have made it); otherwise it must be a
+# real directory.
+check_path() {
+  local dir=$1 uid mode
+  while :; do
+    if [ -L "$dir" ]; then
+      [ "$2" = links ] || bad "$dir must be a plain directory, not a symlink"
+      read -r uid mode <<<"$(owner_and_mode "$dir")"
+      [ "$uid" -eq 0 ] || bad "$dir is a symlink not owned by root"
+    elif [ -e "$dir" ]; then
+      [ -d "$dir" ] || bad "$dir must be a directory"
+      read -r uid mode <<<"$(owner_and_mode "$dir")"
+      [ "$uid" -eq 0 ] || bad "$dir must be owned by root"
+      [ $((8#$mode & 8#022)) -eq 0 ] || bad "$dir must not be writable by group or others"
+    fi
+    [ "$dir" = / ] && break
+    dir="$(dirname "$dir")"
   done
+}
+
+# safe_root: the installer creates, chowns and writes under the root as
+# root, so only root may have been able to shape the path to it. The root
+# itself is never a symlink. Ancestors may be root-owned symlinks (/var on
+# macOS, /var/run on Linux); the path they resolve to is checked as well.
+safe_root() {
+  local near=$root
+  if [ -L "$root" ]; then
+    bad "$root must be a plain directory, not a symlink"
+  fi
+  check_path "$root" links
+  while [ ! -e "$near" ]; do near="$(dirname "$near")"; done
+  check_path "$(cd -P -- "$near" && pwd -P)" no-links
 }
 
 write_unit() {
@@ -208,12 +232,16 @@ write_unit() {
   rm -f -- "$tmp"
 }
 
-# Written AS the account, into its own directory, then renamed over the old
-# file: rename replaces a symlink there instead of following it, and the
-# account can't be made to write anywhere it couldn't already.
+# Written AS the account, into its own directory, through a freshly created
+# temporary file, then renamed over the old one: rename replaces a symlink
+# there instead of following it, and the account can't be made to write
+# anywhere it couldn't already. setsid and the redirects detach the child
+# from root's terminal, so it can't push input into root's session.
 write_config() {
-  render_config "$1" | runuser -u "$ACCOUNT" -- sh -c \
-    'umask 077 && cat >"$1.new" && mv -f -- "$1.new" "$1"' sh "$root/query/config.json"
+  render_config "$1" | setsid --wait runuser -u "$ACCOUNT" -- sh -c \
+    'umask 077 && t="$(mktemp "$1.XXXXXX")" && cat >"$t" && mv -f -- "$t" "$1"' \
+    sh "$root/query/config.json" >/dev/null 2>&1 ||
+    { echo "install.sh: could not write $root/query/config.json" >&2; exit 1; }
 }
 
 install_binary() {

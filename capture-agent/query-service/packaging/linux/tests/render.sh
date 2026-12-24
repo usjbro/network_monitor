@@ -112,6 +112,9 @@ refused --dry-run --operator "$op" --binary /bin/sh --root /
 user_dir="$(mktemp -d)"
 refused --dry-run --operator "$op" --binary /bin/sh --root "$user_dir"
 refused --dry-run --uninstall --root "$user_dir"
+# Missing components don't pass on their own: the nearest existing ancestor
+# (here a user-owned temp dir) is checked, and every ancestor above it.
+refused --dry-run --operator "$op" --binary /bin/sh --root "$user_dir/not/yet"
 rmdir "$user_dir"
 
 echo "render: ok"
