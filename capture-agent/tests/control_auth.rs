@@ -448,7 +448,8 @@ fn feed_path_uses_netmon_query_root() {
     assert!(!empty.0.join("feed").exists());
 }
 
-// KAN-447: which token matched, the feed ack and the single feed slot.
+// KAN-447: which token matched, the feed ack and the single feed slot
+// (KAN-448: the feed token no longer authenticates a plain line).
 use capture_agent::control_auth::{write_feed_ack, AuthRole};
 async fn auth_with(
     line_token: &AgentToken,
@@ -484,17 +485,6 @@ async fn control_token_yields_control_role() {
     ));
 }
 #[tokio::test]
-async fn feed_token_yields_feed_role() {
-    let (control, feed) = (
-        AgentToken::generate().unwrap(),
-        AgentToken::generate().unwrap(),
-    );
-    assert!(matches!(
-        auth_with(&feed, &control, Some(&feed)).await,
-        Ok(AuthRole::Feed)
-    ));
-}
-#[tokio::test]
 async fn feed_token_rejected_when_feed_disabled() {
     let (control, feed) = (
         AgentToken::generate().unwrap(),
@@ -512,21 +502,18 @@ async fn wrong_token_fails_both_roles() {
     assert!(auth_with(&other, &control, Some(&feed)).await.is_err());
 }
 #[tokio::test]
-async fn role_is_control_when_both_match_is_impossible() {
-    // Independent tokens never both match one candidate, and the control
-    // token never yields Feed (a swapped comparison would).
+async fn the_feed_token_never_authenticates_a_plain_line() {
+    // KAN-448: the feed token only works through the feed handshake, so a
+    // plain authenticate with it gets no role at all, and the control token
+    // stays control with a feed credential present.
     for _ in 0..32 {
         let (control, feed) = (
             AgentToken::generate().unwrap(),
             AgentToken::generate().unwrap(),
         );
-        assert!(!(control.matches_hex(&feed.to_hex()) && feed.matches_hex(&feed.to_hex())));
-        assert!(!matches!(
+        assert!(auth_with(&feed, &control, Some(&feed)).await.is_err());
+        assert!(matches!(
             auth_with(&control, &control, Some(&feed)).await,
-            Ok(AuthRole::Feed)
-        ));
-        assert!(!matches!(
-            auth_with(&feed, &control, Some(&feed)).await,
             Ok(AuthRole::Control)
         ));
     }
@@ -552,4 +539,274 @@ fn second_feed_permit_refused() {
     assert!(admission.try_feed().is_err());
     drop(first);
     assert!(admission.try_feed().is_ok());
+}
+
+// KAN-448: the feed handshake. The client opens with a nonce, the agent
+// proves it holds the feed token first, then the client proves it; the token
+// itself never crosses the socket.
+mod feed_handshake {
+    use capture_agent::control_auth::{
+        complete_feed, verify_peer, AgentToken, AuthRole, FEED_AGENT_LABEL, FEED_CLIENT_LABEL,
+    };
+    use ring::hmac;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+
+    /// A fresh client nonce, as netmon-query draws one: from the OS random
+    /// source. Only the fixed-vector test uses known nonce bytes.
+    fn client_nonce() -> [u8; 32] {
+        ring::rand::generate(&ring::rand::SystemRandom::new())
+            .unwrap()
+            .expose()
+    }
+
+    fn key_bytes() -> [u8; 32] {
+        std::array::from_fn(|i| i as u8)
+    }
+
+    /// Computed independently (Python hmac/hashlib), so the agent and
+    /// netmon-query (whose tests pin the same values) agree on the layout:
+    /// HMAC-SHA256(token bytes, label || client nonce || agent nonce).
+    #[test]
+    fn feed_proofs_match_the_fixed_vector() {
+        let token = AgentToken::from_bytes(key_bytes());
+        let client: [u8; 32] = std::array::from_fn(|i| 32 + i as u8);
+        let agent: [u8; 32] = std::array::from_fn(|i| 64 + i as u8);
+        assert_eq!(
+            hex::encode(token.feed_proof(FEED_AGENT_LABEL, &client, &agent)),
+            "b6bb4347cdf1055cd7c3dbfdeaa496d589ce95ab8340aa9111c9cbfe17eafae8"
+        );
+        assert_eq!(
+            hex::encode(token.feed_proof(FEED_CLIENT_LABEL, &client, &agent)),
+            "068a13e58d3a9a7ee7cc764d101e48a6c41346b9efb2ee8d782c527ca281d9e1"
+        );
+    }
+
+    fn sign(label: &[u8], client: &[u8], agent: &[u8]) -> String {
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &key_bytes());
+        let mut ctx = hmac::Context::with_key(&key);
+        ctx.update(label);
+        ctx.update(client);
+        ctx.update(agent);
+        hex::encode(ctx.sign().as_ref())
+    }
+
+    fn hello(nonce: &[u8]) -> String {
+        format!(
+            "{{\"type\":\"feed_hello\",\"nonce\":\"{}\"}}\n",
+            hex::encode(nonce)
+        )
+    }
+
+    async fn agent_side(
+        server: DuplexStream,
+        control: &AgentToken,
+        feed: Option<&AgentToken>,
+    ) -> std::io::Result<()> {
+        let deadline = tokio::time::Instant::now() + capture_agent::control_auth::AUTH_TIMEOUT;
+        let (read, mut write) = tokio::io::split(server);
+        let mut reader = BufReader::new(read);
+        match verify_peer(&mut reader, control, feed).await? {
+            AuthRole::FeedHello(hello) => {
+                complete_feed(&mut reader, &mut write, feed.unwrap(), &hello, deadline).await
+            }
+            AuthRole::Control => Err(std::io::ErrorKind::InvalidData.into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_agent_proves_first_then_accepts_a_right_client_proof() {
+        let nonce = client_nonce();
+        let control = AgentToken::generate().unwrap();
+        let feed = AgentToken::from_bytes(key_bytes());
+        let (client, server) = tokio::io::duplex(4096);
+        let client_task = tokio::spawn(async move {
+            let mut client = BufReader::new(client);
+            client
+                .get_mut()
+                .write_all(hello(&nonce).as_bytes())
+                .await
+                .unwrap();
+            let mut line = String::new();
+            client.read_line(&mut line).await.unwrap();
+            let challenge: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(challenge["type"], "feed_challenge");
+            assert_eq!(challenge.as_object().unwrap().len(), 3, "{line}");
+            let agent = hex::decode(challenge["nonce"].as_str().unwrap()).unwrap();
+            assert_eq!(agent.len(), 32);
+            assert_eq!(challenge["proof"], sign(FEED_AGENT_LABEL, &nonce, &agent));
+            let proof = sign(FEED_CLIENT_LABEL, &nonce, &agent);
+            client
+                .get_mut()
+                .write_all(
+                    format!("{{\"type\":\"feed_proof\",\"proof\":\"{proof}\"}}\n").as_bytes(),
+                )
+                .await
+                .unwrap();
+            client
+        });
+        agent_side(server, &control, Some(&feed)).await.unwrap();
+        drop(client_task.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn each_challenge_carries_a_fresh_agent_nonce() {
+        let nonce = client_nonce();
+        let feed = AgentToken::from_bytes(key_bytes());
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..4 {
+            let control = AgentToken::generate().unwrap();
+            let (client, server) = tokio::io::duplex(4096);
+            let feed_ref = &feed;
+            let agent = async move { agent_side(server, &control, Some(feed_ref)).await };
+            let probe = async move {
+                let mut client = BufReader::new(client);
+                client
+                    .get_mut()
+                    .write_all(hello(&nonce).as_bytes())
+                    .await
+                    .unwrap();
+                let mut line = String::new();
+                client.read_line(&mut line).await.unwrap();
+                let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+                v["nonce"].as_str().unwrap().to_string()
+            };
+            let (result, nonce) = tokio::join!(agent, probe);
+            assert!(result.is_err(), "no proof was sent");
+            assert!(seen.insert(nonce));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wrong_client_proof_is_refused() {
+        let nonce = client_nonce();
+        let control = AgentToken::generate().unwrap();
+        let feed = AgentToken::from_bytes(key_bytes());
+        for proof in [
+            "0".repeat(64),
+            // The agent's own proof reflected back: the labels differ.
+            String::from("REFLECT"),
+        ] {
+            let (client, server) = tokio::io::duplex(4096);
+            let client_task = tokio::spawn(async move {
+                let mut client = BufReader::new(client);
+                client
+                    .get_mut()
+                    .write_all(hello(&nonce).as_bytes())
+                    .await
+                    .unwrap();
+                let mut line = String::new();
+                client.read_line(&mut line).await.unwrap();
+                let challenge: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let proof = if proof == "REFLECT" {
+                    challenge["proof"].as_str().unwrap().to_string()
+                } else {
+                    proof
+                };
+                let _ = client
+                    .get_mut()
+                    .write_all(
+                        format!("{{\"type\":\"feed_proof\",\"proof\":\"{proof}\"}}\n").as_bytes(),
+                    )
+                    .await;
+                client
+            });
+            assert!(agent_side(server, &control, Some(&feed)).await.is_err());
+            drop(client_task.await.unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_feed_token_is_refused_as_a_plain_authenticate() {
+        let control = AgentToken::generate().unwrap();
+        let feed = AgentToken::generate().unwrap();
+        let (mut client, server) = tokio::io::duplex(4096);
+        client
+            .write_all(
+                format!(
+                    "{{\"type\":\"authenticate\",\"token\":\"{}\"}}\n",
+                    feed.to_hex().as_str()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            verify_peer(&mut BufReader::new(server), &control, Some(&feed))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn feed_hello_is_refused_without_a_feed_credential_or_with_a_bad_nonce() {
+        let nonce = client_nonce();
+        let control = AgentToken::generate().unwrap();
+        let feed = AgentToken::generate().unwrap();
+        let (mut client, server) = tokio::io::duplex(4096);
+        client.write_all(hello(&nonce).as_bytes()).await.unwrap();
+        assert!(verify_peer(&mut BufReader::new(server), &control, None)
+            .await
+            .is_err());
+        for line in [
+            hello(&nonce[..31]),
+            format!(
+                "{{\"type\":\"feed_hello\",\"nonce\":\"{}\"}}\n",
+                hex::encode_upper(nonce)
+            ),
+            format!(
+                "{{\"type\":\"feed_hello\",\"nonce\":\"{}\",\"extra\":1}}\n",
+                hex::encode(nonce)
+            ),
+            "{\"type\":\"feed_hello\"}\n".to_string(),
+        ] {
+            let (mut client, server) = tokio::io::duplex(4096);
+            client.write_all(line.as_bytes()).await.unwrap();
+            client.shutdown().await.unwrap();
+            assert!(
+                verify_peer(&mut BufReader::new(server), &control, Some(&feed))
+                    .await
+                    .is_err(),
+                "{line}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_never_proves_is_dropped_after_the_timeout() {
+        let nonce = client_nonce();
+        let control = AgentToken::generate().unwrap();
+        let feed = AgentToken::from_bytes(key_bytes());
+        let (mut client, server) = tokio::io::duplex(4096);
+        client.write_all(hello(&nonce).as_bytes()).await.unwrap();
+        let start = tokio::time::Instant::now();
+        let err = agent_side(server, &control, Some(&feed)).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(start.elapsed() <= Duration::from_secs(6));
+        drop(client);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_deadline_covers_the_whole_feed_handshake() {
+        let nonce = client_nonce();
+        // A hello sent late in the first 5 s doesn't buy a further 5 s:
+        // the pending slot is held at most AUTH_TIMEOUT from connect.
+        let control = AgentToken::generate().unwrap();
+        let feed = AgentToken::from_bytes(key_bytes());
+        let (mut client, server) = tokio::io::duplex(4096);
+        let start = tokio::time::Instant::now();
+        let late = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            client.write_all(hello(&nonce).as_bytes()).await.unwrap();
+            client
+        });
+        let err = agent_side(server, &control, Some(&feed)).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            start.elapsed() <= Duration::from_millis(5_100),
+            "{:?}",
+            start.elapsed()
+        );
+        drop(late.await.unwrap());
+    }
 }

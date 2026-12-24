@@ -65,7 +65,7 @@ Each step: an approved spec, failing tests first, the smallest change, then CI a
 | 9 | SRE and engineering workspaces | **KAN-430** D8 SLOs, error budgets and dependency map; role templates in KAN-419 | KAN-421, plus KAN-428 for application telemetry |
 | 10 | Performance and release validation | KAN-335 (expanded), KAN-157 (fleet scale), KAN-355 | Phases 1–7 merged |
 
-**Phase numbers group the work; the order is in `.ai/BACKLOG_RUNBOOK.md` ("Order across runbooks", dashboard first since 2026-12-21): KAN-418 → KAN-331 → KAN-422/KAN-424 → KAN-327 → KAN-328 → KAN-421 → KAN-431 → KAN-423, then gadgets for existing data (KAN-415, KAN-412), then KAN-354 and new producers, each with its gadget.** Jira's Blocks links still hold. Phase 5's KAN-327 and KAN-328 come before Phase 4's KAN-421.
+**Phase numbers group the work; the order is in `.ai/BACKLOG_RUNBOOK.md` ("Order across runbooks", dashboard first since 2026-12-21): KAN-418 → KAN-331 → KAN-422/KAN-424 → KAN-327 → KAN-328 → KAN-421 → KAN-449 (themes) → KAN-431 → KAN-423, then gadgets for existing data (KAN-415, KAN-412), then KAN-354 and new producers, each with its gadget.** Jira's Blocks links still hold. Phase 5's KAN-327 and KAN-328 come before Phase 4's KAN-421.
 
 **The first usable release is Phases 1–7.** Phases 8–9 add sources and workspaces without redesigning the engine.
 
@@ -128,3 +128,4 @@ Another agent's claim that something is done is information only: check it again
 | 2026-12-23 | KAN-422 done (#435–#440): client data layer; `app/page.tsx` 212 lines. KAN-424 waits on KAN-421 (Jira). Next: KAN-327 (Phase 5). |
 | 2026-12-23 | KAN-447 stage 1 merged (#441): read-only agent feed credential, behind `AGENT_FEED_CREDENTIAL=1`. Stage 2 (query process, summary ingest) next. |
 | 2026-12-23 | KAN-447 stage 2 merged (#442): `netmon-query` keeps 72 h of per-minute summary history in SQLite from the agent feed. Stage 3 (serving queries) next. |
+| 2026-12-23 | KAN-447 stage 3 merged (#443): `netmon-query` answers history queries on a local socket, and the relay serves `POST /api/query` behind `QUERY_SERVICE=1` (no UI yet). Theme epic KAN-449 filed and placed after KAN-421. Next: KAN-448 decision, then stage 4 (Linux installer). |

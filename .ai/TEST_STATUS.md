@@ -1,3 +1,36 @@
+# KAN-448 feed handshake (the agent proves the feed token first) — 2026-12-23
+
+Branch `KAN-448-feed-handshake`, macOS 26.6.2 (Apple M3), local:
+
+- **Agent, `tests/control_auth.rs`:** 37 passed. This includes 7 new handshake tests:
+  - a fixed HMAC vector, computed independently in Python;
+  - the agent proves first, then accepts a right client proof;
+  - a fresh agent nonce on every challenge;
+  - a wrong proof, or its own proof reflected back, is refused;
+  - the feed token is refused as a plain `authenticate` line;
+  - `feed_hello` is refused without a feed credential, or with a bad nonce;
+  - a client that never proves is dropped after 5 s.
+
+  Two stage 1 tests now expect the feed token to be refused as a plain line.
+- **Agent, real binary (`tests/feed_replay.rs`):** 6 passed, now through the handshake, plus a new plain-line refusal test.
+- **`netmon-query`:** 146 passed. In `tests/feed.rs`:
+  - the fake agent now runs the real handshake and fails the test if the token ever crosses;
+  - new tests: the same fixed vector; an agent that can't prove the token gets no proof and no token; a malformed challenge is refused;
+  - acceptance test `an_impostor_on_the_agent_port_feeds_nothing_and_is_reported`: nothing reaches the ingest, and the one report is "agent did not prove the feed token".
+- **Mutation checks:**
+  - the client skipping the agent-proof check fails exactly the 2 impostor tests;
+  - the agent accepting any proof fails `a_wrong_client_proof_is_refused`.
+- **Real agent with `netmon-query`'s client:** `query_ingest_replay -- --ignored`, 3 passed.
+- **Whole workspace:** `cargo test --locked --workspace --no-fail-fast`, 1,590 passed, 0 failed, 28 ignored. fmt (with fuzz) and clippy `-D warnings` pass.
+- **Flake fixed, test only:** `binary_query` could connect between the socket file appearing at `bind()` and `listen()`. It was seen once, then passed 8 of 8 runs; `ask` now retries a refused connect for up to 2 s.
+- **Not changed or run:** web tests (no TypeScript changed), Playwright, fuzz.
+- **`/code-review` fixes:**
+  - one deadline now covers the agent's whole feed handshake, so a pending slot is held at most 5 s, as for a control handshake (`one_deadline_covers_the_whole_feed_handshake`);
+  - the client reads handshake lines with a 256-byte cap (`an_oversized_challenge_is_refused_at_256_bytes`).
+  - After the fixes: workspace 1,592 passed, 0 failed; `query_ingest_replay -- --ignored` 3 passed; clippy and fmt clean. `/security-review` found nothing.
+
+---
+
 # KAN-447 query service part 1, stage 3 (serving queries) — 2026-12-23
 
 Branch `KAN-447-stage3`, macOS 26.6.2 (Apple M3), local:
