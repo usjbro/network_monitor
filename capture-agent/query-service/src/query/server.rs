@@ -1,13 +1,22 @@
 //! `run/query.sock`: accepts only the relay's UID, then answers one
 //! request line with one response line, in order, per connection.
 
+use crate::query::limits::Limits;
+use crate::query::request::{request_id, MAX_REQUEST_BYTES};
+use crate::query::response::{encode, Status};
 use std::io;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::unix::OwnedReadHalf;
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Semaphore;
+
+/// Open connections beyond this are closed at once.
+pub const MAX_CONNECTIONS: usize = 64;
 
 /// Answers one request line. Runs on Tokio's blocking pool.
 pub trait Handler: Send + Sync + 'static {
@@ -26,12 +35,40 @@ impl Cancel {
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
+
+    /// The shared flag, for the statement watchdog.
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        self.0.clone()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Timeouts {
+    /// Writing one answer; past it the connection is closed.
+    pub write: Duration,
+    /// Waiting for the next request line.
+    pub idle: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Timeouts {
+        Timeouts {
+            write: Duration::from_secs(6),
+            idle: Duration::from_secs(30),
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Stats {
     /// Connections closed because the peer wasn't the relay's UID.
     pub refused_peers: AtomicU64,
+    /// Connections closed because MAX_CONNECTIONS were open.
+    pub refused_connections: AtomicU64,
+    /// Requests waiting for a running slot now.
+    pub waiting: AtomicUsize,
+    /// Connections closed because an answer couldn't be written in time.
+    pub write_timeouts: AtomicU64,
 }
 
 /// Binds the socket, replacing a stale one. Any other file at the path (a
@@ -61,18 +98,45 @@ pub async fn accept_loop(
     handler: Arc<dyn Handler>,
     stats: Arc<Stats>,
 ) {
+    accept_loop_with(
+        listener,
+        expected_uid,
+        handler,
+        stats,
+        Limits::default(),
+        Timeouts::default(),
+    )
+    .await
+}
+
+pub async fn accept_loop_with(
+    listener: UnixListener,
+    expected_uid: u32,
+    handler: Arc<dyn Handler>,
+    stats: Arc<Stats>,
+    limits: Limits,
+    timeouts: Timeouts,
+) {
+    let shared = Arc::new(Shared {
+        handler,
+        stats,
+        running: Arc::new(Semaphore::new(limits.running)),
+        queued: limits.queued,
+        timeouts,
+    });
+    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
             Err(e) => {
                 eprintln!("netmon-query: query socket accept failed: {:?}", e.kind());
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
         };
         let uid = stream.peer_cred().map(|c| c.uid());
         if uid.as_ref().ok() != Some(&expected_uid) {
-            let count = stats.refused_peers.fetch_add(1, Ordering::Relaxed) + 1;
+            let count = shared.stats.refused_peers.fetch_add(1, Ordering::Relaxed) + 1;
             // Logged at 1, 2, 4, 8, … so a local loop can't flood stderr.
             if count.is_power_of_two() {
                 eprintln!(
@@ -80,36 +144,145 @@ pub async fn accept_loop(
                     uid.map_or_else(|_| "unknown".to_string(), |u| u.to_string())
                 );
             }
-            drop(stream);
             continue;
         }
-        tokio::spawn(connection(stream, handler.clone()));
+        let Ok(slot) = connections.clone().try_acquire_owned() else {
+            shared
+                .stats
+                .refused_connections
+                .fetch_add(1, Ordering::Relaxed);
+            continue;
+        };
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            connection(stream, &shared).await;
+            drop(slot);
+        });
     }
 }
 
-async fn connection(stream: UnixStream, handler: Arc<dyn Handler>) {
+struct Shared {
+    handler: Arc<dyn Handler>,
+    stats: Arc<Stats>,
+    running: Arc<Semaphore>,
+    queued: usize,
+    timeouts: Timeouts,
+}
+
+enum Line {
+    Request(Vec<u8>),
+    TooLong,
+    Closed,
+}
+
+/// Reads one line of at most MAX_REQUEST_BYTES, refusing a longer one as
+/// soon as one byte too many has arrived.
+async fn read_line(read: &mut BufReader<OwnedReadHalf>, idle: Duration) -> Line {
+    let mut line = Vec::new();
+    let limit = (MAX_REQUEST_BYTES + 1) as u64;
+    let mut bounded = (&mut *read).take(limit);
+    let read_once = bounded.read_until(b'\n', &mut line);
+    match tokio::time::timeout(idle, read_once).await {
+        Err(_) | Ok(Err(_)) | Ok(Ok(0)) => Line::Closed,
+        Ok(Ok(_)) => {
+            if line.last() == Some(&b'\n') {
+                line.pop();
+                Line::Request(line)
+            } else if line.len() > MAX_REQUEST_BYTES {
+                Line::TooLong
+            } else {
+                // The last line, ended by EOF.
+                Line::Request(line)
+            }
+        }
+    }
+}
+
+/// Resolves when the client has closed its side (EOF or error). Never
+/// consumes a pipelined request: data waiting means the client is there.
+async fn closed(read: &mut BufReader<OwnedReadHalf>) {
+    match read.fill_buf().await {
+        Ok([]) | Err(_) => {}
+        Ok(_) => std::future::pending().await,
+    }
+}
+
+async fn connection(stream: UnixStream, shared: &Shared) {
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
-    let mut line = Vec::new();
+    let timeouts = &shared.timeouts;
     loop {
-        line.clear();
-        match read.read_until(b'\n', &mut line).await {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
-        }
-        if line.last() == Some(&b'\n') {
-            line.pop();
-        }
-        let request = std::mem::take(&mut line);
-        let handler = handler.clone();
+        let request = match read_line(&mut read, timeouts.idle).await {
+            Line::Request(request) => request,
+            Line::TooLong => {
+                let errors = vec!["request: over 64 KiB".to_string()];
+                let answer = encode(None, &Status::Invalid(errors), None, None);
+                let _ = tokio::time::timeout(timeouts.write, write.write_all(&answer)).await;
+                return;
+            }
+            Line::Closed => return,
+        };
+
+        // Admission: run now, wait in the queue, or busy.
+        let permit = match shared.running.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                if shared.stats.waiting.fetch_add(1, Ordering::SeqCst) >= shared.queued {
+                    shared.stats.waiting.fetch_sub(1, Ordering::SeqCst);
+                    let answer = encode(request_id(&request).as_deref(), &Status::Busy, None, None);
+                    if !write_answer(&mut write, &answer, shared).await {
+                        return;
+                    }
+                    continue;
+                }
+                let acquired = tokio::select! {
+                    permit = shared.running.clone().acquire_owned() => permit.ok(),
+                    () = closed(&mut read) => None,
+                };
+                shared.stats.waiting.fetch_sub(1, Ordering::SeqCst);
+                match acquired {
+                    Some(permit) => permit,
+                    None => return,
+                }
+            }
+        };
+
         let cancel = Cancel::default();
-        let Ok(answer) =
-            tokio::task::spawn_blocking(move || handler.handle(&request, &cancel)).await
-        else {
+        let handler = shared.handler.clone();
+        let job_cancel = cancel.clone();
+        let mut job = tokio::task::spawn_blocking(move || {
+            let answer = handler.handle(&request, &job_cancel);
+            drop(permit);
+            answer
+        });
+        let answer = tokio::select! {
+            answer = &mut job => answer,
+            () = closed(&mut read) => {
+                cancel.cancel();
+                let _ = job.await;
+                return;
+            }
+        };
+        let Ok(answer) = answer else {
             return;
         };
-        if write.write_all(&answer).await.is_err() {
+        if !write_answer(&mut write, &answer, shared).await {
             return;
+        }
+    }
+}
+
+async fn write_answer(
+    write: &mut tokio::net::unix::OwnedWriteHalf,
+    answer: &[u8],
+    shared: &Shared,
+) -> bool {
+    match tokio::time::timeout(shared.timeouts.write, write.write_all(answer)).await {
+        Ok(Ok(())) => true,
+        Ok(Err(_)) => false,
+        Err(_) => {
+            shared.stats.write_timeouts.fetch_add(1, Ordering::Relaxed);
+            false
         }
     }
 }

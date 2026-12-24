@@ -1,11 +1,16 @@
 mod common;
 
 use common::TempDir;
-use netmon_query::query::server::{accept_loop, bind, Cancel, Handler, Stats};
+use netmon_query::query::handler::{Backend, QueryHandler};
+use netmon_query::query::limits::Limits;
+use netmon_query::query::request::MAX_REQUEST_BYTES;
+use netmon_query::query::server::{
+    accept_loop, accept_loop_with, bind, Cancel, Handler, Stats, Timeouts,
+};
 use netmon_query::root::effective_uid;
 use std::os::unix::fs::{symlink, FileTypeExt, PermissionsExt};
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -32,6 +37,25 @@ fn serve(dir: &TempDir, expected_uid: u32) -> (std::path::PathBuf, Arc<Stats>) {
         stats.clone(),
     ));
     (path, stats)
+}
+
+/// One answer line, read without closing our side (EOF means "cancel").
+async fn read_answer(stream: &mut UnixStream) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut byte))
+            .await
+            .expect("answered in time")
+            .unwrap();
+        if n == 0 {
+            return out;
+        }
+        out.push(byte[0]);
+        if byte[0] == b'\n' {
+            return out;
+        }
+    }
 }
 
 async fn read_all(stream: &mut UnixStream) -> Vec<u8> {
@@ -69,8 +93,7 @@ async fn right_uid_peer_gets_the_handler_answer() {
     let (path, stats) = serve(&dir, effective_uid());
     let mut client = UnixStream::connect(&path).await.unwrap();
     client.write_all(b"ping\n").await.unwrap();
-    client.shutdown().await.unwrap();
-    assert_eq!(read_all(&mut client).await, b"echo:ping\n");
+    assert_eq!(read_answer(&mut client).await, b"echo:ping\n");
     assert_eq!(stats.refused_peers.load(Ordering::Relaxed), 0);
 }
 
@@ -98,4 +121,247 @@ async fn stale_socket_is_replaced_and_other_files_are_refused() {
         .unwrap()
         .file_type()
         .is_symlink());
+}
+
+/// Blocks every request until released; counts running handlers and
+/// cancellations.
+#[derive(Default)]
+struct Gate {
+    open: Mutex<bool>,
+    wake: Condvar,
+    running: AtomicUsize,
+    cancelled: AtomicUsize,
+    answer_bytes: usize,
+}
+
+impl Handler for Gate {
+    fn handle(&self, line: &[u8], cancel: &Cancel) -> Vec<u8> {
+        self.running.fetch_add(1, Ordering::SeqCst);
+        let mut open = self.open.lock().unwrap();
+        while !*open && !cancel.is_cancelled() {
+            open = self
+                .wake
+                .wait_timeout(open, Duration::from_millis(20))
+                .unwrap()
+                .0;
+        }
+        drop(open);
+        if cancel.is_cancelled() {
+            self.cancelled.fetch_add(1, Ordering::SeqCst);
+        }
+        self.running.fetch_sub(1, Ordering::SeqCst);
+        if self.answer_bytes > 0 {
+            let mut big = vec![b'x'; self.answer_bytes];
+            big.push(b'\n');
+            return big;
+        }
+        let mut out = line.to_vec();
+        out.push(b'\n');
+        out
+    }
+}
+
+impl Gate {
+    fn release(&self) {
+        *self.open.lock().unwrap() = true;
+        self.wake.notify_all();
+    }
+}
+
+async fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !ok() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn serve_gate(
+    dir: &TempDir,
+    gate: Arc<Gate>,
+    timeouts: Timeouts,
+) -> (std::path::PathBuf, Arc<Stats>) {
+    let path = dir.path().join("query.sock");
+    let listener = bind(&path).unwrap();
+    let stats = Arc::new(Stats::default());
+    tokio::spawn(accept_loop_with(
+        listener,
+        effective_uid(),
+        gate,
+        stats.clone(),
+        Limits::default(),
+        timeouts,
+    ));
+    (path, stats)
+}
+
+async fn send(path: &std::path::Path, line: &str) -> UnixStream {
+    let mut client = UnixStream::connect(path).await.unwrap();
+    client.write_all(line.as_bytes()).await.unwrap();
+    client.write_all(b"\n").await.unwrap();
+    client
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn four_run_thirty_two_wait_the_next_is_busy() {
+    let dir = TempDir::short("adm");
+    let gate = Arc::new(Gate::default());
+    let (path, stats) = serve_gate(&dir, gate.clone(), Timeouts::default());
+    let mut clients = Vec::new();
+    for i in 0..36 {
+        clients.push(send(&path, &format!(r#"{{"requestId":"q{i}"}}"#)).await);
+    }
+    wait_for("4 running, 32 waiting", || {
+        gate.running.load(Ordering::SeqCst) == 4 && stats.waiting.load(Ordering::SeqCst) == 32
+    })
+    .await;
+    let mut extra = send(&path, r#"{"requestId":"q36","caller":"session"}"#).await;
+    let busy: serde_json::Value = serde_json::from_slice(&read_answer(&mut extra).await).unwrap();
+    assert_eq!(
+        busy,
+        serde_json::json!({"requestId": "q36", "status": "busy"})
+    );
+    gate.release();
+    for (i, mut client) in clients.into_iter().enumerate() {
+        let answer = read_answer(&mut client).await;
+        assert_eq!(answer, format!("{{\"requestId\":\"q{i}\"}}\n").into_bytes());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn client_disconnect_cancels_its_query() {
+    let dir = TempDir::short("adm");
+    let gate = Arc::new(Gate::default());
+    let (path, _) = serve_gate(&dir, gate.clone(), Timeouts::default());
+    let client = send(&path, "{}").await;
+    wait_for("running", || gate.running.load(Ordering::SeqCst) == 1).await;
+    drop(client);
+    wait_for("cancelled", || gate.cancelled.load(Ordering::SeqCst) == 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unterminated_line_over_64k_is_refused_early() {
+    let dir = TempDir::short("adm");
+    let gate = Arc::new(Gate::default());
+    gate.release();
+    let (path, _) = serve_gate(&dir, gate.clone(), Timeouts::default());
+    let mut client = UnixStream::connect(&path).await.unwrap();
+    client
+        .write_all(&vec![b'a'; MAX_REQUEST_BYTES + 1])
+        .await
+        .unwrap();
+    // Our side stays open: the refusal can't wait for EOF.
+    let answer = read_answer(&mut client).await;
+    let value: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(value["status"], "invalid");
+    assert_eq!(gate.running.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_never_reads_is_closed_after_the_write_timeout() {
+    let dir = TempDir::short("adm");
+    let gate = Arc::new(Gate {
+        answer_bytes: 32 * 1024 * 1024,
+        ..Gate::default()
+    });
+    gate.release();
+    let timeouts = Timeouts {
+        write: Duration::from_millis(300),
+        ..Timeouts::default()
+    };
+    let (path, stats) = serve_gate(&dir, gate, timeouts);
+    let _client = send(&path, "{}").await;
+    wait_for("write timeout", || {
+        stats.write_timeouts.load(Ordering::SeqCst) == 1
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_connection_is_closed() {
+    let dir = TempDir::short("adm");
+    let gate = Arc::new(Gate::default());
+    let timeouts = Timeouts {
+        idle: Duration::from_millis(200),
+        ..Timeouts::default()
+    };
+    let (path, _) = serve_gate(&dir, gate, timeouts);
+    let mut client = UnixStream::connect(&path).await.unwrap();
+    assert!(read_all(&mut client).await.is_empty());
+}
+
+fn handler(backend: Backend) -> QueryHandler {
+    QueryHandler::new(backend, Limits::default())
+}
+
+const COVERAGE: &str = r#"{"requestId":"r1","caller":"session","query":{"kind":"coverage","range":{"fromMs":0,"toMs":60000}}}"#;
+
+#[test]
+fn disabled_caller_is_refused() {
+    let h = handler(Backend::Unavailable("unused".into()));
+    let line = COVERAGE.replace("session", "disabled");
+    let answer: serde_json::Value =
+        serde_json::from_slice(&h.handle(line.as_bytes(), &Cancel::default())).unwrap();
+    assert_eq!(answer["status"], "unavailable");
+    assert_eq!(answer["reason"], "sign-in required");
+    assert_eq!(answer["requestId"], "r1");
+}
+
+#[test]
+fn newer_schema_backend_answers_unavailable_with_reason() {
+    let h = handler(Backend::Unavailable(
+        "summaries.db is schema v2; this build knows v1".into(),
+    ));
+    let answer: serde_json::Value =
+        serde_json::from_slice(&h.handle(COVERAGE.as_bytes(), &Cancel::default())).unwrap();
+    assert_eq!(answer["status"], "unavailable");
+    assert!(answer["reason"].as_str().unwrap().contains("schema v2"));
+}
+
+#[test]
+fn invalid_request_is_answered_invalid() {
+    let h = handler(Backend::Unavailable("unused".into()));
+    let answer: serde_json::Value =
+        serde_json::from_slice(&h.handle(b"{nope", &Cancel::default())).unwrap();
+    assert_eq!(answer["status"], "invalid");
+}
+
+#[test]
+fn ready_backend_runs_the_query() {
+    use netmon_query::query::pool::Pool;
+    use netmon_query::store::Store;
+    let dir = TempDir::new("pool");
+    let path = dir.path().join("summaries.db");
+    drop(Store::open(&path).unwrap());
+    let h = handler(Backend::Ready(Pool::open(&path, 2).unwrap()));
+    let answer: serde_json::Value =
+        serde_json::from_slice(&h.handle(COVERAGE.as_bytes(), &Cancel::default())).unwrap();
+    assert_eq!(answer["status"], "complete", "{answer}");
+    assert_eq!(answer["coverage"]["minutes"], 1);
+}
+
+#[test]
+fn pool_connections_are_read_only() {
+    use netmon_query::query::pool::Pool;
+    use netmon_query::store::Store;
+    let dir = TempDir::new("pool");
+    let path = dir.path().join("summaries.db");
+    drop(Store::open(&path).unwrap());
+    let pool = Pool::open(&path, 1).unwrap();
+    let conn = pool.get();
+    assert!(conn.execute("DELETE FROM note", []).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_client_counts_as_gone() {
+    let dir = TempDir::short("adm");
+    let gate = Arc::new(Gate::default());
+    let (path, _) = serve_gate(&dir, gate.clone(), Timeouts::default());
+    let mut client = send(&path, "{}").await;
+    wait_for("running", || gate.running.load(Ordering::SeqCst) == 1).await;
+    client.shutdown().await.unwrap();
+    wait_for("cancelled", || gate.cancelled.load(Ordering::SeqCst) == 1).await;
 }

@@ -399,3 +399,14 @@ impl Validator {
         }
     }
 }
+
+/// The request's id, if the line is a JSON object with a valid one; for
+/// answers given without decoding the whole request (`busy`).
+pub fn request_id(line: &[u8]) -> Option<String> {
+    if line.len() > MAX_REQUEST_BYTES {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(line).ok()?;
+    let mut v = Validator::default();
+    v.request_id(value.get("requestId"))
+}

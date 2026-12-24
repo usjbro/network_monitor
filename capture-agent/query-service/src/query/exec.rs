@@ -119,20 +119,33 @@ impl Run<'_> {
         f: impl FnOnce(&Connection, &mut Guard) -> Result<T, Stop>,
     ) -> Result<T, Stop> {
         let deadline = self.guard.statement_deadline();
+        let cancelled =
+            |c: &Option<Arc<AtomicBool>>| c.as_ref().is_some_and(|c| c.load(Ordering::SeqCst));
+        if Instant::now() >= deadline || cancelled(&self.cancel) {
+            return Err(Stop::Limit(Limit::Deadline));
+        }
         let handle = self.conn.get_interrupt_handle();
         let cancel = self.cancel.clone();
         let (done, wait) = mpsc::channel::<()>();
         std::thread::scope(|scope| {
-            scope.spawn(move || loop {
-                let now = Instant::now();
-                if now >= deadline || cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst)) {
-                    handle.interrupt();
-                    return;
-                }
-                let step = (deadline - now).min(Duration::from_millis(50));
-                match wait.recv_timeout(step) {
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    _ => return,
+            scope.spawn(move || {
+                // An interrupt reaches only a statement already running, so
+                // past the deadline keep interrupting until the work ends.
+                loop {
+                    let now = Instant::now();
+                    let late = now >= deadline || cancelled(&cancel);
+                    if late {
+                        handle.interrupt();
+                    }
+                    let step = if late {
+                        Duration::from_millis(10)
+                    } else {
+                        (deadline - now).min(Duration::from_millis(50))
+                    };
+                    match wait.recv_timeout(step) {
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        _ => return,
+                    }
                 }
             });
             let result = f(self.conn, self.guard);
