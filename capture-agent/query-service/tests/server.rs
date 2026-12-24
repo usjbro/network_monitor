@@ -84,14 +84,14 @@ async fn stale_socket_is_replaced_and_other_files_are_refused() {
 
     let file = dir.path().join("file.sock");
     std::fs::write(&file, b"keep").unwrap();
-    let err = bind(&file).err().expect("refused");
+    let err = bind(&file).expect_err("refused");
     assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read(&file).unwrap(), b"keep");
 
     let link = dir.path().join("link.sock");
     symlink(&path, &link).unwrap();
     assert_eq!(
-        bind(&link).err().expect("refused").kind(),
+        bind(&link).expect_err("refused").kind(),
         std::io::ErrorKind::AlreadyExists
     );
     assert!(std::fs::symlink_metadata(&link)
