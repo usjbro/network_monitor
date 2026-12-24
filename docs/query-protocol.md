@@ -38,7 +38,7 @@ Series rows (`bucketMs` is the bucket's start, aligned to the bucket size from t
 - **Service time:** `{bucketMs, key, answered, unanswered, untracked, medianUsLast1024, p95UsLast1024, minUsSinceStart, maxUsSinceStart, agentStartMs}`, the last snapshot in the bucket. Only the three counts are cumulative. The latency fields are labelled snapshots, never one bucket's latency.
 - **Capture health:** `{bucketMs, ticksSeen, ticksSkipped, streamDropped, received, dropped, ifDropped, agentStartMs}`. The tick counts are summed; the capture counters are from the last minute.
 
-A findings page that hits the row limit carries `nextCursor`; send it back as `cursor` for the next page.
+A findings page cut short by a limit (rows, memory or deadline) carries `nextCursor`, the last row kept; send it back as `cursor` for the next page.
 
 ## Answers
 

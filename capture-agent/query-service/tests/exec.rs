@@ -551,3 +551,41 @@ fn snapshot_series_by_top_and_service_time_by_key() {
     );
     assert_eq!(rows(&st).len(), 1, "{st}");
 }
+
+#[test]
+fn a_findings_page_cut_by_memory_carries_a_cursor_that_continues() {
+    let dir = TempDir::new("exec");
+    let s = store(
+        &dir,
+        Batch {
+            findings: (0..20)
+                .map(|n| finding(n, "retransmission", "warning"))
+                .collect(),
+            ..Batch::default()
+        },
+    );
+    let all = rows(&page(&s, json!({}), &Limits::default())).clone();
+    assert_eq!(all.len(), 20);
+    // The smallest budget that cuts the page by memory after some rows.
+    let (cut, limits) = (1..4096)
+        .map(|i| Limits {
+            max_bytes: i * 64,
+            ..Limits::default()
+        })
+        .map(|l| (page(&s, json!({}), &l), l))
+        .find(|(a, _)| a["limit"] == "memory" && !rows(a).is_empty())
+        .expect("some budget cuts the page by memory");
+    let got = rows(&cut).len();
+    assert!(got < 20);
+    let cursor = cut["nextCursor"].clone();
+    assert!(
+        cursor.is_object(),
+        "no nextCursor on a memory-cut page: {cut}"
+    );
+    let next = page(&s, json!({"cursor": cursor}), &limits);
+    assert_eq!(
+        rows(&next)[0],
+        all[got],
+        "the next page starts where the cut one stopped"
+    );
+}

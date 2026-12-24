@@ -128,6 +128,9 @@ impl Run<'_> {
         let cancel = self.cancel.clone();
         let (done, wait) = mpsc::channel::<()>();
         std::thread::scope(|scope| {
+            // Owned by this closure, so a panic in `f` drops it on unwind and
+            // the watchdog stops; otherwise the scope would wait for it forever.
+            let done = done;
             scope.spawn(move || {
                 // An interrupt reaches only a statement already running, so
                 // past the deadline keep interrupting until the work ends.
@@ -394,7 +397,9 @@ impl Run<'_> {
                 "agentStartMs": u(r.get(7)?), "interfaceEpoch": u(r.get(8)?),
             }))
         });
-        if let Err(Stop::Limit(Limit::Rows)) = &result {
+        // Any limit that cut the page (rows, memory or deadline) leaves a
+        // cursor at the last row kept, so the client can continue.
+        if let Err(Stop::Limit(_)) = &result {
             body.next_cursor = body.rows.last().map(|last| Cursor {
                 ts_ms: last["tsMs"].as_u64().unwrap_or(0),
                 agent_start_ms: last["agentStartMs"].as_u64().unwrap_or(0),
@@ -409,5 +414,34 @@ fn rollup_kind(source: Source) -> &'static str {
     match source {
         Source::Conversation => "conversation",
         _ => "endpoint",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query::limits::Limits;
+
+    #[test]
+    fn a_panicking_statement_does_not_hang_its_watchdog() {
+        let conn = Connection::open_in_memory().unwrap();
+        let mut guard = Guard::new(&Limits::default(), Instant::now());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut run = Run {
+                conn: &conn,
+                guard: &mut guard,
+                cancel: None,
+            };
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run.watched(|_, _| -> Result<(), Stop> { panic!("statement panicked") })
+            }));
+            let _ = tx.send(outcome.is_err());
+        });
+        // The 2 s statement deadline passes; the watchdog must still stop.
+        let panicked = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("watched() never returned after a panic");
+        assert!(panicked);
     }
 }

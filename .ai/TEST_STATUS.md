@@ -5,7 +5,7 @@ Branch `KAN-447-stage3`, macOS 26.6.2 (Apple M3), local:
 - New `netmon-query` tests:
   - request decoding 5, over a 98-case fixture shared with the relay;
   - coverage 10;
-  - execution 16;
+  - execution 18 (17 integration, 1 unit);
   - socket server 15;
   - binary 3: serves with `relayUid`, no socket without it, unavailable on a newer schema;
   - tier targets 3: ignored, so CI runs them in their own release step.
@@ -13,7 +13,7 @@ Branch `KAN-447-stage3`, macOS 26.6.2 (Apple M3), local:
   - `query-validate.test.ts` 80, the same fixture's query cases plus 2 more;
   - `query-route.test.ts` 12.
 - New fuzz targets `query_request` and `query_feed_event`: 20 s each locally, about 860,000 and 900,000 runs, no crash.
-- Rust: `cargo test --locked --workspace` 1,572 passed, 0 failed, 28 ignored. `cargo fmt --all --check` (and fuzz) and `cargo clippy --workspace --all-targets --locked -- -D warnings`: pass.
+- Rust: `cargo test --locked --workspace` 1,574 passed, 0 failed, 28 ignored. `cargo fmt --all --check` (and fuzz) and `cargo clippy --workspace --all-targets --locked -- -D warnings`: pass.
 - Tier targets on 72 h of synthetic history (release):
 
   | Tier | p95 | Target | Peak RSS | Target | Database |
