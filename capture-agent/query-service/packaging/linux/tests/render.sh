@@ -107,4 +107,11 @@ refused --dry-run --binary /bin/sh
 refused --dry-run --operator "$op" --binary /nonexistent/netmon-query
 refused --dry-run --operator "$op" --binary /bin/sh --root /
 
+# A root that exists but isn't root-owned, or is writable by others, is
+# refused before any action: the installer chowns and writes under it.
+user_dir="$(mktemp -d)"
+refused --dry-run --operator "$op" --binary /bin/sh --root "$user_dir"
+refused --dry-run --uninstall --root "$user_dir"
+rmdir "$user_dir"
+
 echo "render: ok"

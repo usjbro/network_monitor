@@ -13,7 +13,9 @@ jobs:
   rust:
     name: Rust (capture-agent)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 20: an uncached run took about 11 minutes before KAN-447 stage 4 added
+    # the query service install-and-probe steps.
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: capture-agent
@@ -58,6 +60,11 @@ jobs:
 
       - name: Build
         run: cargo build --release --locked --workspace
+
+      # KAN-447 stage 4: the query service installer's unit, config and dry
+      # run against the spec's values. No root needed.
+      - name: Query service installer rendering
+        run: bash query-service/packaging/linux/tests/render.sh
 
       - name: Test
         run: cargo test --locked --workspace
@@ -116,6 +123,24 @@ jobs:
       # build compiles the bundled SQLite without optimization.
       - name: Query tier targets
         run: cargo test --release --locked -p netmon-query --test tier_targets -- --ignored --test-threads=1 --nocapture
+
+      # KAN-447 stage 4: install netmon-query for real (sudo, as an operator
+      # would), then prove the account boundary. sudo only installs, reads
+      # root-owned state for checks and STARTS probes: every probe runs as the
+      # netmon-query account inside the installed unit's sandbox properties,
+      # or as an ordinary user, never as root. Uses the release binaries from
+      # Build and the exclusive 127.0.0.1:9990 this runner guarantees.
+      - name: "Query service boundary: install and probe"
+        env:
+          BOUNDARY_INSTALLER: /bin/true
+        run: bash query-service/packaging/linux/tests/boundary.sh install-and-probe
+
+      # Runs even after a failed probe, so the runner is always cleaned up.
+      - name: "Query service boundary: uninstall"
+        if: ${{ !cancelled() }}
+        env:
+          BOUNDARY_INSTALLER: /bin/true
+        run: bash query-service/packaging/linux/tests/boundary.sh uninstall-and-check
 
       - name: Clippy (warnings deny)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings

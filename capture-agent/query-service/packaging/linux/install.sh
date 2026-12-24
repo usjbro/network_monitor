@@ -167,11 +167,37 @@ act() {
 has_user() { getent passwd "$1" >/dev/null 2>&1; }
 has_group() { getent group "$1" >/dev/null 2>&1; }
 
-# ensure_dir PATH OWNER GROUP MODE: creates it, or restores its owner and mode.
+# ensure_dir PATH OWNER GROUP MODE: creates it, or restores its owner and
+# mode. A symlink or a non-directory in its place is refused, never followed.
+# Its parent is the root-owned, non-writable root (checked by safe_root), so
+# no other user can swap the entry between this check and the chown.
 ensure_dir() {
+  if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then
+    echo "install.sh: $1 is not a plain directory; refusing" >&2
+    exit 1
+  fi
   mkdir -p -- "$1"
-  chown "$2:$3" -- "$1"
+  chown -h "$2:$3" -- "$1"
   chmod "$4" -- "$1"
+}
+
+# owner_and_mode PATH: "<uid> <octal mode>", on Linux or macOS.
+owner_and_mode() {
+  stat -c '%u %a' -- "$1" 2>/dev/null || stat -f '%u %Lp' -- "$1"
+}
+
+# safe_root: the root and its parent, where they exist, must be real
+# directories owned by root and not writable by group or others. The
+# installer creates, chowns and writes under the root as root.
+safe_root() {
+  local dir uid mode
+  for dir in "$root" "$(dirname "$root")"; do
+    [ -e "$dir" ] || [ -L "$dir" ] || continue
+    [ -d "$dir" ] && [ ! -L "$dir" ] || bad "$dir must be a plain directory"
+    read -r uid mode <<<"$(owner_and_mode "$dir")"
+    [ "$uid" -eq 0 ] || bad "$dir must be owned by root"
+    [ $((8#$mode & 8#022)) -eq 0 ] || bad "$dir must not be writable by group or others"
+  done
 }
 
 write_unit() {
@@ -182,12 +208,12 @@ write_unit() {
   rm -f -- "$tmp"
 }
 
+# Written AS the account, into its own directory, then renamed over the old
+# file: rename replaces a symlink there instead of following it, and the
+# account can't be made to write anywhere it couldn't already.
 write_config() {
-  local tmp
-  tmp="$(mktemp)"
-  render_config "$1" >"$tmp"
-  install -m 0600 -o "$ACCOUNT" -g "$ACCOUNT" "$tmp" "$root/query/config.json"
-  rm -f -- "$tmp"
+  render_config "$1" | runuser -u "$ACCOUNT" -- sh -c \
+    'umask 077 && cat >"$1.new" && mv -f -- "$1.new" "$1"' sh "$root/query/config.json"
 }
 
 install_binary() {
@@ -229,6 +255,7 @@ do_install() {
   [ "$op_uid" -ne 0 ] || bad "--operator must not be root: the agent and the relay run as an ordinary user"
   [ -n "$binary" ] || binary="$(cd "$(dirname "$0")/../../.." && pwd)/target/release/netmon-query"
   [ -f "$binary" ] && [ -x "$binary" ] || bad "no netmon-query binary at $binary (build it, or pass --binary)"
+  safe_root
   require_root
 
   if has_user "$ACCOUNT"; then
@@ -284,6 +311,7 @@ delete_user() { if has_user "$ACCOUNT"; then userdel "$ACCOUNT"; fi; }
 delete_group() { if has_group "$1"; then groupdel "$1"; fi; }
 
 do_uninstall() {
+  safe_root
   require_root
   act "stop and disable $UNIT_NAME" stop_service
   act "remove $UNIT_PATH" remove_unit
