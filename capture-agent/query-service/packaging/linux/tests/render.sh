@@ -59,4 +59,52 @@ refused --print-config
 refused --print-config --relay-uid abc
 refused --print-config --relay-uid 1001 --cap-bytes 12x
 
+# in_order OUTPUT LINE...: each LINE is a whole line of OUTPUT, in this order.
+in_order() {
+  local out=$1 prev=0 n line
+  shift
+  for line in "$@"; do
+    n="$(grep -nxF -- "$line" <<<"$out" | head -1 | cut -d: -f1)"
+    [ -n "$n" ] || fail "missing line: $line"
+    [ "$n" -gt "$prev" ] || fail "out of order: $line"
+    prev=$n
+  done
+}
+
+op="$(id -un)"
+plan="$(bash "$installer" --dry-run --operator "$op" --binary /bin/sh)"
+in_order "$plan" \
+  "create user netmon-query (system, nologin, no home)" \
+  "create group netmon-clients" \
+  "add $op to netmon-clients" \
+  "dir /var/lib/network-monitor/query netmon-query:netmon-query 0700" \
+  "dir /var/lib/network-monitor/run netmon-query:netmon-clients 2750" \
+  "dir /var/lib/network-monitor/feed $op:netmon-query 2750" \
+  "dir /var/lib/network-monitor/inbox netmon-query:netmon-clients 1770" \
+  "install binary /usr/local/lib/network-monitor/netmon-query 0755" \
+  "write unit /etc/systemd/system/netmon-query.service" \
+  "write config /var/lib/network-monitor/query/config.json netmon-query 0600" \
+  "enable and restart netmon-query.service"
+
+gone="$(bash "$installer" --dry-run --uninstall)"
+in_order "$gone" \
+  "stop and disable netmon-query.service" \
+  "remove /etc/systemd/system/netmon-query.service" \
+  "remove /usr/local/lib/network-monitor/netmon-query" \
+  "remove dir /var/lib/network-monitor/query" \
+  "remove dir /var/lib/network-monitor/inbox" \
+  "remove dir /var/lib/network-monitor/run" \
+  "remove dir /var/lib/network-monitor/feed" \
+  "remove root dir if empty" \
+  "delete user netmon-query" \
+  "delete group netmon-query" \
+  "delete group netmon-clients"
+lacks "$gone" ".network-monitor"
+
+refused --dry-run --operator root --binary /bin/sh
+refused --dry-run --operator netmon-no-such-user-kan447 --binary /bin/sh
+refused --dry-run --binary /bin/sh
+refused --dry-run --operator "$op" --binary /nonexistent/netmon-query
+refused --dry-run --operator "$op" --binary /bin/sh --root /
+
 echo "render: ok"

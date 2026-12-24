@@ -153,4 +153,153 @@ case "$mode" in
     ;;
 esac
 
-bad "install and uninstall come in the next step"
+# --- install, uninstall and dry run -----------------------------------------
+
+# act LINE COMMAND...: prints LINE, then runs COMMAND unless this is a dry run.
+act() {
+  echo "$1"
+  shift
+  if [ "$dry_run" -eq 0 ]; then
+    "$@"
+  fi
+}
+
+has_user() { getent passwd "$1" >/dev/null 2>&1; }
+has_group() { getent group "$1" >/dev/null 2>&1; }
+
+# ensure_dir PATH OWNER GROUP MODE: creates it, or restores its owner and mode.
+ensure_dir() {
+  mkdir -p -- "$1"
+  chown "$2:$3" -- "$1"
+  chmod "$4" -- "$1"
+}
+
+write_unit() {
+  local tmp
+  tmp="$(mktemp)"
+  render_unit >"$tmp"
+  install -m 0644 -o root -g root "$tmp" "$UNIT_PATH"
+  rm -f -- "$tmp"
+}
+
+write_config() {
+  local tmp
+  tmp="$(mktemp)"
+  render_config "$1" >"$tmp"
+  install -m 0600 -o "$ACCOUNT" -g "$ACCOUNT" "$tmp" "$root/query/config.json"
+  rm -f -- "$tmp"
+}
+
+install_binary() {
+  install -d -m 0755 -o root -g root "$BIN_DIR"
+  install -m 0755 -o root -g root "$binary" "$BIN_PATH"
+}
+
+restart_service() {
+  systemctl daemon-reload
+  systemctl enable "$UNIT_NAME" >/dev/null
+  systemctl restart "$UNIT_NAME"
+}
+
+# Warns, never fails, when the root isn't on a LUKS (dm-crypt) volume.
+check_encryption() {
+  local target=$root source
+  [ -d "$target" ] || target="$(dirname "$target")"
+  if ! command -v findmnt >/dev/null 2>&1 || ! command -v lsblk >/dev/null 2>&1; then
+    echo "warning: could not check disk encryption (findmnt or lsblk missing)"
+    return 0
+  fi
+  source="$(findmnt -no SOURCE --target "$target" 2>/dev/null || true)"
+  if [ -z "$source" ] || ! lsblk -s -no TYPE "$source" 2>/dev/null | grep -qx crypt; then
+    echo "warning: $root is not on an encrypted (LUKS) volume; stored history is readable by anyone with the disk"
+  fi
+}
+
+require_root() {
+  if [ "$dry_run" -eq 0 ] && [ "$(id -u)" -ne 0 ]; then
+    echo "install.sh: run with sudo" >&2
+    exit 1
+  fi
+}
+
+do_install() {
+  [ -n "$operator" ] || bad "--operator USER is required: the user the agent and the relay run as"
+  local op_uid
+  op_uid="$(id -u "$operator" 2>/dev/null)" || bad "no such user: $operator"
+  [ "$op_uid" -ne 0 ] || bad "--operator must not be root: the agent and the relay run as an ordinary user"
+  [ -n "$binary" ] || binary="$(cd "$(dirname "$0")/../../.." && pwd)/target/release/netmon-query"
+  [ -f "$binary" ] && [ -x "$binary" ] || bad "no netmon-query binary at $binary (build it, or pass --binary)"
+  require_root
+
+  if has_user "$ACCOUNT"; then
+    echo "ok user $ACCOUNT"
+  else
+    act "create user $ACCOUNT (system, nologin, no home)" \
+      useradd --system --user-group --no-create-home --home-dir /nonexistent \
+      --shell /usr/sbin/nologin "$ACCOUNT"
+  fi
+  if has_group "$CLIENTS"; then
+    echo "ok group $CLIENTS"
+  else
+    act "create group $CLIENTS" groupadd --system "$CLIENTS"
+  fi
+  if id -nG "$operator" 2>/dev/null | tr ' ' '\n' | grep -qx "$CLIENTS"; then
+    echo "ok $operator in $CLIENTS"
+  else
+    act "add $operator to $CLIENTS" usermod -aG "$CLIENTS" "$operator"
+  fi
+
+  act "dir $root root:root 0755" ensure_dir "$root" root root 0755
+  act "dir $root/query $ACCOUNT:$ACCOUNT 0700" ensure_dir "$root/query" "$ACCOUNT" "$ACCOUNT" 0700
+  act "dir $root/run $ACCOUNT:$CLIENTS 2750" ensure_dir "$root/run" "$ACCOUNT" "$CLIENTS" 2750
+  act "dir $root/feed $operator:$ACCOUNT 2750" ensure_dir "$root/feed" "$operator" "$ACCOUNT" 2750
+  act "dir $root/inbox $ACCOUNT:$CLIENTS 1770" ensure_dir "$root/inbox" "$ACCOUNT" "$CLIENTS" 1770
+
+  act "install binary $BIN_PATH 0755" install_binary
+  act "write unit $UNIT_PATH" write_unit
+  act "write config $root/query/config.json $ACCOUNT 0600" write_config "$op_uid"
+  echo "note: config.json is rewritten from these options on every install; hand edits are replaced"
+  check_encryption
+  act "enable and restart $UNIT_NAME" restart_service
+  if [ "$dry_run" -eq 0 ]; then
+    echo "installed. Restart the agent (AGENT_FEED_CREDENTIAL=1) so it publishes the feed token, and log in again as $operator so the relay can reach $root/run/query.sock."
+  fi
+}
+
+stop_service() {
+  if [ -e "$UNIT_PATH" ]; then
+    systemctl disable --now "$UNIT_NAME" >/dev/null 2>&1 || true
+  fi
+}
+remove_unit() {
+  rm -f -- "$UNIT_PATH"
+  systemctl daemon-reload
+}
+remove_binary() {
+  rm -f -- "$BIN_PATH"
+  rmdir -- "$BIN_DIR" 2>/dev/null || true
+}
+remove_root_if_empty() { rmdir -- "$root" 2>/dev/null || true; }
+delete_user() { if has_user "$ACCOUNT"; then userdel "$ACCOUNT"; fi; }
+delete_group() { if has_group "$1"; then groupdel "$1"; fi; }
+
+do_uninstall() {
+  require_root
+  act "stop and disable $UNIT_NAME" stop_service
+  act "remove $UNIT_PATH" remove_unit
+  act "remove $BIN_PATH" remove_binary
+  # Only these four, by name: never the operator's own files.
+  local sub
+  for sub in query inbox run feed; do
+    act "remove dir $root/$sub" rm -rf -- "${root:?}/$sub"
+  done
+  act "remove root dir if empty" remove_root_if_empty
+  act "delete user $ACCOUNT" delete_user
+  act "delete group $ACCOUNT" delete_group "$ACCOUNT"
+  act "delete group $CLIENTS" delete_group "$CLIENTS"
+}
+
+case "$mode" in
+  install) do_install ;;
+  uninstall) do_uninstall ;;
+esac
