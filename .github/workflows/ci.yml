@@ -182,7 +182,7 @@ jobs:
           changed="$(git diff --name-only "$merge_base" ${{ github.sha }})"
           echo "Changed files vs merge-base:"
           echo "$changed"
-          if echo "$changed" | grep -qE '^capture-agent/(src/parse\.rs|src/http2\.rs|src/pcapng\.rs|src/reassembly\.rs|src/l7\.rs|src/transaction\.rs|src/dns_names\.rs|src/display_filter\.rs|src/follow\.rs|src/redact\.rs|src/follow_response\.rs|src/scan_policy/|fuzz/)'; then
+          if echo "$changed" | grep -qE '^capture-agent/(src/parse\.rs|src/http2\.rs|src/pcapng\.rs|src/reassembly\.rs|src/l7\.rs|src/transaction\.rs|src/dns_names\.rs|src/display_filter\.rs|src/follow\.rs|src/redact\.rs|src/follow_response\.rs|src/scan_policy/|fuzz/|query-service/src/query/request\.rs|query-service/src/wire\.rs)'; then
             echo "run_fuzz=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_fuzz=false" >> "$GITHUB_OUTPUT"
@@ -273,6 +273,17 @@ jobs:
       - name: Fuzz scan_targets
         if: steps.filter.outputs.run_fuzz == 'true'
         run: cargo +nightly fuzz run scan_targets -- -max_total_time=30
+
+      # KAN-447 stage 3. The query process's request decoder (asserts a
+      # decoded request stays within the closed set's bounds) and its feed
+      # event decoder (no panic, deep hierarchies refused).
+      - name: Fuzz query_request
+        if: steps.filter.outputs.run_fuzz == 'true'
+        run: cargo +nightly fuzz run query_request -- -max_total_time=30
+
+      - name: Fuzz query_feed_event
+        if: steps.filter.outputs.run_fuzz == 'true'
+        run: cargo +nightly fuzz run query_feed_event -- -max_total_time=30
 
       - name: Upload crash artifacts
         if: failure() && steps.filter.outputs.run_fuzz == 'true'
