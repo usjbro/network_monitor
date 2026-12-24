@@ -21,7 +21,9 @@ readonly DEFAULT_ROOT=/var/lib/network-monitor
 readonly BIN_DIR=/usr/local/lib/network-monitor
 readonly BIN_PATH=$BIN_DIR/netmon-query
 readonly UNIT_NAME=netmon-query.service
-readonly UNIT_PATH=/etc/systemd/system/$UNIT_NAME
+# NETMON_QUERY_UNIT_PATH exists for render.sh's uninstall dry run only;
+# sudo resets the environment, so a real install always uses the default.
+readonly UNIT_PATH=${NETMON_QUERY_UNIT_PATH:-/etc/systemd/system/$UNIT_NAME}
 
 usage() {
   sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' >&2
@@ -38,6 +40,7 @@ operator=""
 tier=home
 cap_bytes=""
 root=$DEFAULT_ROOT
+root_given=0
 binary=""
 relay_uid=""
 
@@ -50,7 +53,7 @@ while [ $# -gt 0 ]; do
     --operator) [ $# -ge 2 ] || usage; operator=$2; shift ;;
     --tier) [ $# -ge 2 ] || usage; tier=$2; shift ;;
     --cap-bytes) [ $# -ge 2 ] || usage; cap_bytes=$2; shift ;;
-    --root) [ $# -ge 2 ] || usage; root=$2; shift ;;
+    --root) [ $# -ge 2 ] || usage; root=$2; root_given=1; shift ;;
     --binary) [ $# -ge 2 ] || usage; binary=$2; shift ;;
     --relay-uid) [ $# -ge 2 ] || usage; relay_uid=$2; shift ;;
     -h | --help) usage ;;
@@ -59,9 +62,11 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# The root must be a dedicated absolute directory: uninstall removes
-# directories under it.
+# The root must be a dedicated absolute directory, named network-monitor:
+# uninstall removes query/, inbox/, run/ and feed/ under it, which under
+# /var, /usr/local or /home would be system or user directories.
 validate_root() {
+  [ "$(basename "$1")" = network-monitor ] || return 1
   case "$1" in
     /) return 1 ;;
     /*) ;;
@@ -90,7 +95,18 @@ memory_max() {
 }
 
 memory_max "$tier" >/dev/null || bad "--tier must be home, office or datacenter"
-validate_root "$root" || bad "--root must be an absolute directory other than /, with no trailing slash, '..' or spaces"
+# Uninstall without --root removes what the installed unit points at; with
+# --root, the two must agree, so stored history is never left behind.
+if [ "$mode" = uninstall ] && [ -f "$UNIT_PATH" ]; then
+  unit_root="$(sed -n 's/^Environment=NETMON_QUERY_ROOT=//p' "$UNIT_PATH" | head -1)"
+  [ -n "$unit_root" ] || unit_root=$DEFAULT_ROOT
+  if [ "$root_given" -eq 0 ]; then
+    root=$unit_root
+  elif [ "$root" != "$unit_root" ]; then
+    bad "the installed service uses $unit_root, not $root; run --uninstall without --root"
+  fi
+fi
+validate_root "$root" || bad "--root must be an absolute directory named network-monitor, with no trailing slash, '..' or spaces"
 if [ -n "$cap_bytes" ]; then
   is_decimal "$cap_bytes" || bad "--cap-bytes must be a whole number of bytes"
 fi

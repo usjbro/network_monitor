@@ -41,15 +41,22 @@ lacks "$unit" "NETMON_QUERY_ROOT"
 has_line "$(bash "$installer" --print-unit --tier office)" "MemoryMax=512M"
 has_line "$(bash "$installer" --print-unit --tier datacenter)" "MemoryMax=1G"
 
-custom="$(bash "$installer" --print-unit --root /srv/nm)"
-has_line "$custom" "ReadWritePaths=/srv/nm/query /srv/nm/run"
-has_line "$custom" "Environment=NETMON_QUERY_ROOT=/srv/nm"
+custom="$(bash "$installer" --print-unit --root /srv/network-monitor)"
+has_line "$custom" "ReadWritePaths=/srv/network-monitor/query /srv/network-monitor/run"
+has_line "$custom" "Environment=NETMON_QUERY_ROOT=/srv/network-monitor"
 
 refused --print-unit --tier huge
 refused --print-unit --root relative
 refused --print-unit --root /
-refused --print-unit --root /srv/nm/
-refused --print-unit --root /srv/../etc
+refused --print-unit --root /srv/network-monitor/
+refused --print-unit --root /srv/../etc/network-monitor
+# Uninstall removes query/, inbox/, run/ and feed/ under the root, so the
+# root must be a directory named for this software: never /var (whose run/
+# is the /run link), /usr/local or /home.
+refused --print-unit --root /srv/nm
+refused --dry-run --uninstall --root /var
+refused --dry-run --uninstall --root /usr/local
+refused --dry-run --uninstall --root /home
 refused --print-config
 
 [ "$(bash "$installer" --print-config --relay-uid 1001)" = '{"tier":"home","relayUid":1001}' ] \
@@ -113,11 +120,20 @@ refused --dry-run --operator "$op" --binary /bin/sh --root /
 # A root that exists but isn't root-owned, or is writable by others, is
 # refused before any action: the installer chowns and writes under it.
 user_dir="$(mktemp -d)"
-refused --dry-run --operator "$op" --binary /bin/sh --root "$user_dir"
-refused --dry-run --uninstall --root "$user_dir"
+refused --dry-run --operator "$op" --binary /bin/sh --root "$user_dir/network-monitor"
+refused --dry-run --uninstall --root "$user_dir/network-monitor"
 # Missing components don't pass on their own: the nearest existing ancestor
 # (here a user-owned temp dir) is checked, and every ancestor above it.
-refused --dry-run --operator "$op" --binary /bin/sh --root "$user_dir/not/yet"
+refused --dry-run --operator "$op" --binary /bin/sh --root "$user_dir/not/network-monitor"
 rmdir "$user_dir"
+
+# Uninstall finds a custom root in the installed unit, and refuses a --root
+# that contradicts it, so stored history is never silently left behind.
+fake_unit="$(mktemp)"
+printf '[Service]\nEnvironment=NETMON_QUERY_ROOT=/srv/network-monitor\n' >"$fake_unit"
+gone_custom="$(NETMON_QUERY_UNIT_PATH="$fake_unit" bash "$installer" --dry-run --uninstall)"
+has_line "$gone_custom" "remove dir /srv/network-monitor/query"
+NETMON_QUERY_UNIT_PATH="$fake_unit" refused --dry-run --uninstall --root /var/lib/network-monitor
+rm -f "$fake_unit"
 
 echo "render: ok"

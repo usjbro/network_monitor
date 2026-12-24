@@ -20,7 +20,7 @@ Options:
 | `--tier home\|office\|datacenter` | `home` | Sets the service's memory limit (256M, 512M or 1G) and `tier` in its config |
 | `--cap-bytes N` | 2 GiB | Storage cap for the summary history |
 | `--binary PATH` | `capture-agent/target/release/netmon-query` | The build to install |
-| `--root DIR` | `/var/lib/network-monitor` | Where the service keeps its data. The agent and the relay use the same default; with another root, set `NETMON_QUERY_ROOT` for them too |
+| `--root DIR` | `/var/lib/network-monitor` | Where the service keeps its data. Its last component must be `network-monitor` (for example `/srv/network-monitor`). The agent and the relay use the same default; with another root, set `NETMON_QUERY_ROOT` for them too |
 
 Run `install.sh --dry-run --operator "$USER"` first to see every action without taking any, and `install.sh --print-unit` to see the systemd unit.
 
@@ -56,13 +56,16 @@ The unit runs as `netmon-query` with no capabilities, no new privileges, a read-
 sudo query-service/packaging/linux/install.sh --uninstall
 ```
 
-This stops and removes the service, the unit, the binary, the `netmon-query` account and both groups, and the `query/`, `inbox/`, `run/` and `feed/` directories (with the stored history). It removes the root only if it is then empty. It never touches `~/.network-monitor/` or any recording you keep yourself.
+Uninstall finds the root from the installed service, so `--root` isn't needed; if you pass one that differs, it refuses. It stops and removes the service, the unit, the binary, the `netmon-query` account and both groups, and the `query/`, `inbox/`, `run/` and `feed/` directories (with the stored history). It removes the root only if it is then empty. It never touches `~/.network-monitor/` or any recording you keep yourself.
 
 ## Safety checks
 
 The installer refuses to run when:
-- `--root` (or its parent) exists but isn't a plain directory owned by root and closed to group and other writes;
+- `--root` isn't named `network-monitor`, so it never removes directories under `/var`, `/usr/local` or `/home`;
+- `--root` is itself a symlink, or any existing folder on its path isn't owned by root or is writable by group or others. A symlinked folder higher up, such as `/var` on macOS, is allowed only if root owns it; the path it leads to is checked the same way, and a symlink that leads nowhere is refused;
 - one of its directories has been replaced by a symlink or a file;
 - `--operator` is root or doesn't exist.
+
+It then works on the path with every symlink resolved.
 
 It writes `config.json` as the `netmon-query` account, so a compromised account can't redirect the root installer's write.
