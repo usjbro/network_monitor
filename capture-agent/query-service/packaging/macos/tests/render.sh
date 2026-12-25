@@ -88,6 +88,18 @@ done
 refused --print-config --relay-uid 501 --cap-bytes 1
 refused --print-config
 
+# The shared helpers run for real, as this user, on a scratch folder: a dry
+# run never reaches chown or chmod, whose argument order differs between
+# BSD and GNU.
+(
+  # shellcheck source=../../common.sh
+  . "$here/../../common.sh"
+  ensure_dir "$work/helper" "$(id -un)" "$(id -gn)" 2750
+) || fail "ensure_dir failed on this system"
+mode="$(stat -f '%p' "$work/helper" 2>/dev/null)" && mode="$(printf '%o' "$((0$mode & 07777))")" ||
+  mode="$(stat -c '%a' "$work/helper")"
+[[ "$mode" = 2750 ]] || fail "ensure_dir left mode $mode, not 2750"
+
 # in_order OUTPUT LINE...: each LINE is a whole line of OUTPUT, in this order.
 in_order() {
   local out=$1 prev=0 n line

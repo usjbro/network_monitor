@@ -268,8 +268,8 @@ prepare_log() {
     exit 1
   fi
   touch -- "$LOG_PATH"
-  chown root:"$GROUP" -- "$LOG_PATH"
-  chmod 0620 -- "$LOG_PATH"
+  chown -- root:"$GROUP" "$LOG_PATH"
+  chmod -- 0620 "$LOG_PATH"
 }
 
 # Written by root into a temporary file in the root-owned root folder, then
@@ -280,8 +280,8 @@ write_config() {
   local tmp
   tmp="$(mktemp "$root/.config.json.XXXXXX")"
   render_config "$1" >"$tmp"
-  chown "$ACCOUNT:$GROUP" -- "$tmp"
-  chmod 0600 -- "$tmp"
+  chown -- "$ACCOUNT:$GROUP" "$tmp"
+  chmod -- 0600 "$tmp"
   perl -e 'rename($ARGV[0], $ARGV[1]) or die "$!\n"' "$tmp" "$root/query/config.json" ||
     { rm -f -- "$tmp"; echo "install.sh: could not write $root/query/config.json" >&2; exit 1; }
 }

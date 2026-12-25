@@ -52,8 +52,8 @@ ensure_dir() {
     exit 1
   fi
   mkdir -p -- "$1"
-  chown -h "$2:$3" -- "$1"
-  chmod "$4" -- "$1"
+  chown -h -- "$2:$3" "$1"
+  chmod -- "$4" "$1"
 }
 
 # owner_and_mode PATH: "<uid> <octal mode>", on Linux or macOS.
