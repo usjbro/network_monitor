@@ -195,15 +195,11 @@ jobs:
         run: bash query-service/packaging/macos/tests/render.sh
 
       - name: "Query service boundary (macOS): install and probe"
-        env:
-          BOUNDARY_INSTALLER: /usr/bin/true
         run: bash query-service/packaging/macos/tests/boundary.sh install-and-probe
 
       # Runs even after a failed probe, so the runner is always cleaned up.
       - name: "Query service boundary (macOS): uninstall"
         if: ${{ !cancelled() }}
-        env:
-          BOUNDARY_INSTALLER: /usr/bin/true
         run: bash query-service/packaging/macos/tests/boundary.sh uninstall-and-check
 
   fuzz:
