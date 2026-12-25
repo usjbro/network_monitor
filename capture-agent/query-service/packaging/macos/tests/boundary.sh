@@ -157,8 +157,9 @@ inbox _netmon-query:netmon-clients:1770"
   done <<<"$layout"
   if [[ "$ok" -eq 1 ]]; then pass layout; else fail layout "$entry"; fi
 
-  local pid
+  local pid pid_start
   pid="$(service_pid)"
+  pid_start=$pid
   # sandbox_check on another user's process needs root: this inspects the
   # service, it isn't a boundary probe.
   local account_uid
