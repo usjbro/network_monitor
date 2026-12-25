@@ -1,3 +1,27 @@
+# KAN-447 stage 4 merged — 2026-12-24
+
+**Shipped:** #446 (`6560aa2`), the Linux installer and the account boundary, stage 4 of 5. Plan: `docs/superpowers/plans/2026-12-23-query-service-stage4-linux-installer.md`. Operator guide: `capture-agent/query-service/packaging/linux/README.md`.
+- `install.sh` (run with sudo) creates the `netmon-query` account and the `netmon-clients` group, lays out `<root>/{query,run,feed,inbox}`, installs the binary and a sandboxed systemd unit, writes `config.json` as the account, and checks the service stayed up. Re-running it converges.
+- Options: `--operator` (required), `--tier`, `--cap-bytes` (16 MiB or more), `--root` (must end in `network-monitor`), `--binary`, `--dry-run`, `--uninstall`.
+- Hardening: every ancestor of the root is checked (root-owned, not group/other-writable; only root-owned symlinks); all actions use the resolved path. A re-install or uninstall takes the root from the installed unit.
+- CI: every PR does a real install and runs 15 boundary probes (no control token, home, TLS key or capture device; the feed handshake; the relay UID answered and others refused; and more), then uninstalls and checks nothing is left.
+
+**Checks:**
+- Workspace 1,593 passed; CI all green on `23f3ddf`, all 15 probes passed.
+- A negative run with the installer replaced failed every probe.
+- Reviews, all findings fixed: three security-guidance rounds; the final review (a non-dedicated `--root` could make uninstall delete `/var/run`); `/code-review` 5 Important; SonarCloud 73 S7688 (`[[ ]]`), now 0. `/security-review`: no findings. Codex: no findings.
+- shellcheck not run (not installed).
+
+**Deferred minors:** uninstall can stop halfway if a process survives the stop (re-run finishes); a leftover `netmon-query` group without the user fails a re-install; a changed `--operator` leaves the old one in `netmon-clients`; `service-holds-feed` can flake on timing (never passes wrongly); the read-denied probes count "not found" as denied; agent-before-installer isn't probed.
+
+**Watch:** the office-tier p95 test measured 1,009 ms once against 1,000 ms (passed on rerun). main's `live_loopback` failure on `f377ce6` passed on rerun, so it's intermittent.
+
+**Waiting on James:** KAN-458 (relay control handshake, wire-protocol change); KAN-449 open questions (theme flag; pure black on terminal themes).
+
+**Next:** KAN-447 stage 5, the macOS installer (launchd). The plan goes to James first.
+
+---
+
 # KAN-448 merged — 2026-12-23
 
 **Shipped:** #445 (`f377ce6`), the feed handshake. James chose mutual challenge-response.
