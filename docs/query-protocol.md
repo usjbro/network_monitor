@@ -4,7 +4,7 @@ How the relay asks `netmon-query` for summary history. Spec: `docs/superpowers/s
 
 ## The socket
 
-- `<NETMON_QUERY_ROOT>/run/query.sock`, mode 0660, in `run/` (0750, group `netmon-clients` once installed). The root defaults to `/var/lib/network-monitor` (Linux) or `/Library/Application Support/NetworkMonitor` (macOS).
+- `<NETMON_QUERY_ROOT>/run/query.sock`, mode 0660, in `run/` (installed as 2750, group `netmon-clients`, so the socket takes that group and the relay's user, a member, can connect). On Linux the installer sets this up: `capture-agent/query-service/packaging/linux/README.md`. The root defaults to `/var/lib/network-monitor` (Linux) or `/Library/Application Support/NetworkMonitor` (macOS).
 - Served only when `query/config.json` has `relayUid`. A connection from any other UID is closed without a response and counted; the log line for it is written at the 1st, 2nd, 4th, 8th… refusal.
 - At most 64 open connections. A connection idle for 30 s between requests is closed; an answer not written within 6 s closes the connection.
 - **Never half-close the socket.** End of input from the client means it has gone: a running query is cancelled and no answer is written. Keep the connection open until the answer line arrives.

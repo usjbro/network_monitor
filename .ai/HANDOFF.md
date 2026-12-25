@@ -1,3 +1,29 @@
+# KAN-448 merged — 2026-12-23
+
+**Shipped:** #445 (`f377ce6`), the feed handshake. James chose mutual challenge-response.
+- **The exchange:**
+  - `netmon-query` sends `feed_hello` with a random nonce.
+  - The agent answers `feed_challenge` with its own nonce and an HMAC-SHA256 proof under the feed token.
+  - `netmon-query` checks that proof before it sends `feed_proof`.
+- **What it means:** the feed token never crosses the socket. A program of another user on port 9990 while the agent is down gets neither the token nor a proof, and nothing it sends is stored. `netmon-query` reports "agent did not prove the feed token".
+- **Rules:** one 5 s deadline for the whole handshake; 256-byte handshake lines. A plain `authenticate` line with the feed token is refused.
+- **Dependency:** `netmon-query` gained `ring`, already in the lockfile.
+- **Docs:** `docs/wire-protocol.md` ("Feed credential"), `docs/security.md`, `THREAT_MODEL.md`.
+
+**Checks:**
+- Workspace 1,592 passed; real agent with `netmon-query` 3/3; CI all green.
+- Mutation checks confirmed that the impostor tests catch a missing proof check.
+- `/security-review`: no findings. `/code-review`: 2 minors, both fixed.
+- CodeQL flagged two hard-coded test nonces; the tests now use `ring::rand::generate`.
+
+**Filed:** KAN-458, the same handshake for the relay's control connection. It's a wire-protocol change, so James decides before work starts.
+
+**Left over:** a program running as the agent's own user can read the token files, and a program holding the port can deny service. Both are documented.
+
+**Next:** KAN-447 stage 4, the Linux installer and the account boundary. The plan goes to James first.
+
+---
+
 # KAN-447 stage 3 merged — 2026-12-23
 
 **Shipped:** #443 (`5538da8`): query service part 1, stage 3 of 5. Plan: `docs/superpowers/plans/2026-12-23-query-service-stage3-serving-queries.md`. Protocol: `docs/query-protocol.md`.

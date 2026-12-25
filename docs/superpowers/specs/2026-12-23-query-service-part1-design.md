@@ -208,6 +208,8 @@ Every value is validated against an allowlist before a statement is built, and e
 - the account can't open a capture device;
 - the uninstaller leaves nothing behind.
 
+**Stage 4 as built (2026-12-24):** `capture-agent/query-service/packaging/linux/install.sh` creates the layout above, with the operator chosen by `--operator` (an existing non-root user). It writes `config.json` from its own options on every install, as the `netmon-query` account, through a temporary file that it renames into place. It refuses a root that isn't on a root-owned path closed to others, a symlinked root, and a dangling symlinked ancestor, and it acts on the root with every symlink resolved. The unit's sandbox is in the README. On GitHub's ubuntu-latest runner (CI run 51520326777), all fifteen boundary probes passed against the installed service: `config-symlink-not-followed`, `rerun-converges`, `layout`, `no-control-token`, `no-home`, `no-tls-key`, `no-read-by-permissions` (control token and TLS key, without the sandbox), `no-capture-device`, `feed-control-line-closes`, `service-holds-feed`, `relay-uid-answered` and `wrong-uid-refused`. Uninstalling passed `nothing-left` and `operator-files-kept`. A run with the installer replaced by `/bin/true` failed every probe. shellcheck wasn't run. The stage 4 plan's decisions 1–7 were approved with the plan (`docs/superpowers/plans/2026-12-23-query-service-stage4-linux-installer.md`).
+
 ## Stage 5: macOS
 
 - The account `_netmon-query` (hidden, UID below 500, created with `dscl`), the same groups, and the folders under `/Library/Application Support/NetworkMonitor/`.
