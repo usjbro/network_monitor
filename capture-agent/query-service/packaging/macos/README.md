@@ -45,7 +45,7 @@ Check the service with `sudo launchctl print system/com.network-monitor.netmon-q
 Also:
 - the binary and the sandbox profile, `/usr/local/lib/network-monitor/netmon-query` and `netmon-query.sb`;
 - the daemon, `/Library/LaunchDaemons/com.network-monitor.netmon-query.plist`;
-- the log folder, `/Library/Logs/NetworkMonitor/` (root's; the log file is `root:netmon-query` 0620);
+- the log folder, `/Library/Logs/NetworkMonitor/` (root's; the log file is `root:netmon-query` 0660, because launchd opens it for reading and writing as the account);
 - the account `_netmon-query` and the groups `netmon-query` and `netmon-clients`, with the lowest free IDs between 400 and 499.
 
 ## The sandbox

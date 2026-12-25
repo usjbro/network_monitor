@@ -131,7 +131,7 @@ if command -v dscl >/dev/null 2>&1 && ! dscl . -read /Users/_netmon-query >/dev/
     "dir $r/feed $op:netmon-query 2750" \
     "dir $r/inbox _netmon-query:netmon-clients 1770" \
     "install binary $b/netmon-query 0755, profile $b/netmon-query.sb 0644" \
-    "log /Library/Logs/NetworkMonitor/netmon-query.log root:netmon-query 0620" \
+    "log /Library/Logs/NetworkMonitor/netmon-query.log root:netmon-query 0660" \
     "write config $r/query/config.json _netmon-query 0600" \
     "write plist $plist" \
     "restart com.network-monitor.netmon-query"

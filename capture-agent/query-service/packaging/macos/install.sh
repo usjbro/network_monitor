@@ -260,7 +260,9 @@ install_binary() {
 }
 
 # The log folder is root's, so the account can write its log but can't
-# replace the file with a link.
+# replace the file with a link. launchd opens the file as the account for
+# reading and writing (a write-only file fails the job with EX_CONFIG), so
+# its group, which holds only the account, gets both.
 prepare_log() {
   ensure_dir "$LOG_DIR" root wheel 0755
   if [[ -L "$LOG_PATH" ]] || { [[ -e "$LOG_PATH" ]] && [[ ! -f "$LOG_PATH" ]]; }; then
@@ -269,7 +271,7 @@ prepare_log() {
   fi
   touch -- "$LOG_PATH"
   chown -- root:"$GROUP" "$LOG_PATH"
-  chmod -- 0620 "$LOG_PATH"
+  chmod -- 0660 "$LOG_PATH"
 }
 
 # Written by root into a temporary file in the root-owned root folder, then
@@ -355,7 +357,7 @@ do_install() {
   act "dir $root/inbox $ACCOUNT:$CLIENTS 1770" ensure_dir "$root/inbox" "$ACCOUNT" "$CLIENTS" 1770
 
   act "install binary $BIN_PATH 0755, profile $PROFILE_PATH 0644" install_binary
-  act "log $LOG_PATH root:$GROUP 0620" prepare_log
+  act "log $LOG_PATH root:$GROUP 0660" prepare_log
   act "write config $root/query/config.json $ACCOUNT 0600" write_config "$op_uid"
   echo "note: config.json is rewritten from these options on every install; hand edits are replaced"
   act "write plist $PLIST_PATH" write_plist
