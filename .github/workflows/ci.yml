@@ -65,6 +65,8 @@ jobs:
       # run against the spec's values. No root needed.
       - name: Query service installer rendering
         run: bash query-service/packaging/linux/tests/render.sh
+      - name: macOS installer renders (plist checks skip without plutil)
+        run: bash query-service/packaging/macos/tests/render.sh
 
       - name: Test
         run: cargo test --locked --workspace

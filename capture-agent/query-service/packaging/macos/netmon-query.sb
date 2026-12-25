@@ -1,0 +1,25 @@
+;; KAN-447 stage 5: netmon-query's sandbox. Installed to
+;; /usr/local/lib/network-monitor/netmon-query.sb by install.sh, and run by
+;; launchd as: sandbox-exec -f <this> -D ROOT=<root> -D BINARY=<binary> <binary>
+;;
+;; Deny by default. Allowed: what any process needs to start (Apple's
+;; system.sb: dyld, system libraries and frameworks, never user files), the
+;; binary, read/write of ROOT/query and ROOT/run, read of the feed token,
+;; the query socket, and one outbound connection: the agent on 127.0.0.1:9990.
+(version 1)
+(deny default)
+(import "system.sb")
+
+(define (under-root path) (string-append (param "ROOT") path))
+
+(allow process-exec (literal (param "BINARY")))
+(allow file-read* (literal (param "BINARY")))
+
+(allow file-read* file-write*
+  (subpath (under-root "/query"))
+  (subpath (under-root "/run")))
+(allow file-read-data (literal (under-root "/feed/agent-feed-token")))
+
+(allow network-bind network-inbound
+  (local unix-socket (path-literal (under-root "/run/query.sock"))))
+(allow network-outbound (remote ip "localhost:9990"))
