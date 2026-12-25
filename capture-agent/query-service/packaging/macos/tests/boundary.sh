@@ -45,6 +45,12 @@ finish() {
     log show --last 10m --style compact --predicate 'sender == "Sandbox"' 2>/dev/null | grep -E "netmon-query|cat\(|ls\(|nc\(" | tail -40
     echo "--- $log ---"
     sudo tail -20 "$log" 2>/dev/null
+    echo "--- launchctl print system/$label ---"
+    sudo launchctl print "system/$label" 2>&1 | grep -E "state|pid|last exit|spawn|program|arguments|path|reason" | head -20
+    echo "--- the daemon's command, run by hand as the account for 5 s ---"
+    (cd / && sudo -u _netmon-query /usr/bin/sandbox-exec -f "$profile" -D ROOT="$root" \
+      -D BINARY=/usr/local/lib/network-monitor/netmon-query /usr/local/lib/network-monitor/netmon-query 2>&1 &
+      sleep 5; sudo pkill -u _netmon-query netmon-query) | head -20
     exit 1
   fi
   echo "boundary: ok"
@@ -201,8 +207,8 @@ inbox _netmon-query:netmon-clients:1770"
       sandbox_denies "$name" /bin/cat "$target"
     fi
   done
-  sandbox_denies no-network /usr/bin/nc -z -G 3 1.1.1.1 443
-  sandbox_denies no-loopback-other-port /usr/bin/nc -z -G 3 127.0.0.1 22
+  sandbox_denies no-network /usr/bin/nc -v -z -G 3 1.1.1.1 443
+  sandbox_denies no-loopback-other-port /usr/bin/nc -v -z -G 3 127.0.0.1 22
   for target in "$control_token" "$fixtures/server.key"; do
     if (cd / && sudo -u _netmon-query python3 - read-denied "$target" <"$probes") >/dev/null; then
       pass "no-read-by-permissions $target"

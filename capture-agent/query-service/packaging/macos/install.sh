@@ -364,7 +364,8 @@ do_install() {
   if [[ "$dry_run" -eq 0 ]]; then
     sleep 2
     if ! launchctl print "system/$LABEL" 2>/dev/null | grep -q "state = running"; then
-      echo "install.sh: $LABEL did not stay up; see $LOG_PATH" >&2
+      echo "install.sh: $LABEL did not stay up; see $LOG_PATH and launchd's view:" >&2
+      launchctl print "system/$LABEL" 2>&1 | grep -E "state =|last exit|reason" >&2 || true
       exit 1
     fi
     echo "installed. Restart the agent (AGENT_FEED_CREDENTIAL=1) so it publishes the feed token, and log in again as $operator so the relay can reach $root/run/query.sock."
