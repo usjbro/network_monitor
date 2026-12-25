@@ -62,6 +62,8 @@ has "$profile" "(version 1)"
 has "$profile" "(deny default)"
 has "$profile" '(param "ROOT")'
 has "$profile" '(param "BINARY")'
+has "$profile" '(allow file-read-metadata (literal "/Library/Application Support/NetworkMonitor") (literal "/Library/Application Support") (literal "/Library") (literal "/"))'
+has "$(bash "$installer" --print-profile --root /srv/NetworkMonitor)" '(allow file-read-metadata (literal "/srv/NetworkMonitor") (literal "/srv") (literal "/"))'
 lacks "$profile" "(allow default)"
 lacks "$profile" '(subpath "/Users")'
 lacks "$profile" '(subpath "/")'
@@ -75,6 +77,8 @@ refused --print-plist --root /srv/nm
 refused --print-plist --root /srv/network-monitor
 refused --print-plist --root "$(printf '/srv/a\tb/NetworkMonitor')"
 refused --dry-run --uninstall --root /Library
+refused --print-profile --root '/srv/a\b/NetworkMonitor'
+refused --print-profile --root '/srv/a|b/NetworkMonitor'
 
 for args in "--relay-uid 501" "--relay-uid 501 --tier office --cap-bytes 4294967296" "--relay-uid 0 --tier datacenter"; do
   # shellcheck disable=SC2086
@@ -145,6 +149,13 @@ if command -v dscl >/dev/null 2>&1 && ! dscl . -read /Users/_netmon-query >/dev/
   refused --dry-run --operator "$op" --binary /bin/sh --root "$user_dir/NetworkMonitor"
   refused --dry-run --uninstall --root "$user_dir/NetworkMonitor"
   refused --dry-run --operator "$op" --binary /bin/sh --root "$user_dir/not/NetworkMonitor"
+  # The binary, profile and log folders must be root's all the way up (on
+  # Intel Macs Homebrew may own /usr/local): otherwise their owner could
+  # swap the binary or the sandbox profile.
+  mkdir "$user_dir/lib"
+  NETMON_QUERY_BIN_DIR="$user_dir/lib" refused --dry-run --operator "$op" --binary /bin/sh
+  NETMON_QUERY_BIN_DIR="$user_dir/lib" refused --dry-run --uninstall
+  rmdir "$user_dir/lib"
   rmdir "$user_dir"
 
   # Install and uninstall keep to the installed daemon's root.

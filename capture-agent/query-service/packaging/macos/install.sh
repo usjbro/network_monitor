@@ -26,7 +26,9 @@ readonly ACCOUNT=_netmon-query
 readonly GROUP=netmon-query
 readonly CLIENTS=netmon-clients
 readonly DEFAULT_ROOT="/Library/Application Support/NetworkMonitor"
-readonly BIN_DIR=/usr/local/lib/network-monitor
+# NETMON_QUERY_BIN_DIR exists for render.sh's dry runs only, like
+# NETMON_QUERY_PLIST_PATH below.
+readonly BIN_DIR=${NETMON_QUERY_BIN_DIR:-/usr/local/lib/network-monitor}
 readonly BIN_PATH=$BIN_DIR/netmon-query
 readonly PROFILE_PATH=$BIN_DIR/netmon-query.sb
 readonly LABEL=com.network-monitor.netmon-query
@@ -73,7 +75,7 @@ done
 # The root must be a dedicated absolute directory named NetworkMonitor:
 # uninstall removes query/, inbox/, run/ and feed/ under it. Spaces are
 # allowed ("Application Support"); characters that would need escaping in
-# the plist's XML are not.
+# the plist's XML, the profile's strings or its sed rendering are not.
 validate_root_macos() {
   [[ "$(basename "$1")" = NetworkMonitor ]] || return 1
   case "$1" in
@@ -83,7 +85,7 @@ validate_root_macos() {
   esac
   case "$1" in
     */ | *//* | *..* | *"	"* | *"
-"* | *[\<\>\&\"\']*) return 1 ;;
+"* | *[\<\>\&\"\'\\\|]*) return 1 ;;
   esac
   return 0
 }
@@ -173,13 +175,25 @@ ${env}	<key>UserName</key>
 PLIST
 }
 
+# render_profile: the sandbox profile, with read-metadata for the root and
+# each of its parents (the root has no quotes or backslashes).
+render_profile() {
+  local d=$root lits=""
+  while :; do
+    lits="$lits (literal \"$d\")"
+    [[ "$d" = / ]] && break
+    d="$(dirname "$d")"
+  done
+  sed "s|^@@ANCESTORS@@\$|(allow file-read-metadata$lits)|" "$here/netmon-query.sb"
+}
+
 case "$mode" in
   print-plist)
     render_plist
     exit 0
     ;;
   print-profile)
-    cat "$here/netmon-query.sb"
+    render_profile
     exit 0
     ;;
   print-config)
@@ -238,7 +252,11 @@ in_clients() { dsmemberutil checkmembership -U "$1" -G "$CLIENTS" 2>/dev/null | 
 install_binary() {
   install -d -m 0755 -o root -g wheel "$BIN_DIR"
   install -m 0755 -o root -g wheel "$binary" "$BIN_PATH"
-  install -m 0644 -o root -g wheel "$here/netmon-query.sb" "$PROFILE_PATH"
+  local tmp
+  tmp="$(mktemp)"
+  render_profile >"$tmp"
+  install -m 0644 -o root -g wheel "$tmp" "$PROFILE_PATH"
+  rm -f -- "$tmp"
 }
 
 # The log folder is root's, so the account can write its log but can't
@@ -288,6 +306,18 @@ check_encryption() {
   fi
 }
 
+# safe_system_paths: the binary, profile and log folders, and the launchd
+# folder, are root's all the way up, with no links (Homebrew may own
+# /usr/local on Intel Macs). Otherwise their owner could swap the binary or
+# the sandbox profile the daemon runs.
+safe_system_paths() {
+  check_path "$BIN_DIR" no-links
+  check_path "$LOG_DIR" no-links
+  if [[ -z "${NETMON_QUERY_PLIST_PATH:-}" ]]; then
+    check_path "$(dirname "$PLIST_PATH")" no-links
+  fi
+}
+
 do_install() {
   [[ -n "$operator" ]] || bad "--operator USER is required: the user the agent and the relay run as"
   local op_uid
@@ -296,6 +326,7 @@ do_install() {
   [[ -n "$binary" ]] || binary="$(cd "$here/../../.." && pwd)/target/release/netmon-query"
   [[ -f "$binary" ]] && [[ -x "$binary" ]] || bad "no netmon-query binary at $binary (build it, or pass --binary)"
   safe_root
+  safe_system_paths
   require_root
 
   local g
@@ -351,6 +382,7 @@ delete_group() { if has_group "$1"; then dscl . -delete "/Groups/$1"; fi; }
 
 do_uninstall() {
   safe_root
+  safe_system_paths
   require_root
   act "stop $LABEL" stop_service
   # The data goes before the plist: the plist is the only record of a

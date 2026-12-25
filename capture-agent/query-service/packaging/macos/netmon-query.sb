@@ -1,6 +1,7 @@
-;; KAN-447 stage 5: netmon-query's sandbox. Installed to
-;; /usr/local/lib/network-monitor/netmon-query.sb by install.sh, and run by
-;; launchd as: sandbox-exec -f <this> -D ROOT=<root> -D BINARY=<binary> <binary>
+;; KAN-447 stage 5: netmon-query's sandbox. Rendered by install.sh (the
+;; @@ANCESTORS@@ line becomes the root's own path and its parents) into
+;; /usr/local/lib/network-monitor/netmon-query.sb, and run by launchd as:
+;;   sandbox-exec -f <profile> -D ROOT=<root> -D BINARY=<binary> <binary>
 ;;
 ;; Deny by default. Allowed: what any process needs to start (Apple's
 ;; system.sb: dyld, system libraries and frameworks, never user files), the
@@ -14,6 +15,10 @@
 
 (allow process-exec (literal (param "BINARY")))
 (allow file-read* (literal (param "BINARY")))
+
+;; SQLite checks each component of the database's path: metadata only
+;; (owner, mode, type) of the root and its parents, never their contents.
+@@ANCESTORS@@
 
 (allow file-read* file-write*
   (subpath (under-root "/query"))

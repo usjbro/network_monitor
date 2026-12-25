@@ -158,6 +158,54 @@ jobs:
       - name: Audit dependencies (RustSec advisory-db)
         run: cargo audit --db ~/.cargo/advisory-db
 
+  macos:
+    name: macOS query service boundary
+    runs-on: macos-latest
+    # KAN-447 stage 5: a real install on a macOS runner (passwordless sudo,
+    # single-job ephemeral VM), then the account and sandbox probes, then
+    # uninstall. sudo only installs, makes fixtures, reads root-owned state
+    # and starts probes as another user; no probe runs as root.
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: capture-agent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-10-09); toolchain selected below
+        with:
+          toolchain: stable
+
+      - name: Cache cargo registry and build output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            capture-agent/target
+          key: ${{ runner.os }}-cargo-macos-${{ hashFiles('capture-agent/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-macos-
+
+      - name: Build release binaries
+        run: cargo build --release --locked -p capture-agent -p netmon-query
+
+      - name: macOS installer rendering and dry run
+        run: bash query-service/packaging/macos/tests/render.sh
+
+      - name: "Query service boundary (macOS): install and probe"
+        env:
+          BOUNDARY_INSTALLER: /usr/bin/true
+        run: bash query-service/packaging/macos/tests/boundary.sh install-and-probe
+
+      # Runs even after a failed probe, so the runner is always cleaned up.
+      - name: "Query service boundary (macOS): uninstall"
+        if: ${{ !cancelled() }}
+        env:
+          BOUNDARY_INSTALLER: /usr/bin/true
+        run: bash query-service/packaging/macos/tests/boundary.sh uninstall-and-check
+
   fuzz:
     name: Fuzz targets (capture-agent)
     runs-on: ubuntu-latest
