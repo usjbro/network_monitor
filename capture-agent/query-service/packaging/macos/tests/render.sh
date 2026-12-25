@@ -84,4 +84,79 @@ done
 refused --print-config --relay-uid 501 --cap-bytes 1
 refused --print-config
 
+# in_order OUTPUT LINE...: each LINE is a whole line of OUTPUT, in this order.
+in_order() {
+  local out=$1 prev=0 n line
+  shift
+  for line in "$@"; do
+    n="$(grep -nxF -- "$line" <<<"$out" | head -1 | cut -d: -f1 || true)"
+    [[ -n "$n" ]] || fail "missing line: $line"
+    [[ "$n" -gt "$prev" ]] || fail "out of order: $line"
+    prev=$n
+  done
+}
+
+# Run where the account doesn't exist yet (this Mac, a CI runner): the plan
+# creates it. The default root has no symlinks, so it is used as given.
+if command -v dscl >/dev/null 2>&1 && ! dscl . -read /Users/_netmon-query >/dev/null 2>&1; then
+  op="$(id -un)"
+  r="/Library/Application Support/NetworkMonitor"
+  b=/usr/local/lib/network-monitor
+  plist=/Library/LaunchDaemons/com.network-monitor.netmon-query.plist
+  plan="$(bash "$installer" --dry-run --operator "$op" --binary /bin/sh)"
+  in_order "$plan" \
+    "create group netmon-query" \
+    "create group netmon-clients" \
+    "create user _netmon-query (hidden, no login, no home)" \
+    "add $op to netmon-clients" \
+    "dir $r root:wheel 0755" \
+    "dir $r/query _netmon-query:netmon-query 0700" \
+    "dir $r/run _netmon-query:netmon-clients 2750" \
+    "dir $r/feed $op:netmon-query 2750" \
+    "dir $r/inbox _netmon-query:netmon-clients 1770" \
+    "install binary $b/netmon-query 0755, profile $b/netmon-query.sb 0644" \
+    "log /Library/Logs/NetworkMonitor/netmon-query.log root:netmon-query 0620" \
+    "write config $r/query/config.json _netmon-query 0600" \
+    "write plist $plist" \
+    "restart com.network-monitor.netmon-query"
+
+  gone="$(bash "$installer" --dry-run --uninstall)"
+  in_order "$gone" \
+    "stop com.network-monitor.netmon-query" \
+    "remove dir $r/query" \
+    "remove dir $r/inbox" \
+    "remove dir $r/run" \
+    "remove dir $r/feed" \
+    "remove root dir if empty" \
+    "remove $plist" \
+    "remove $b/netmon-query and $b/netmon-query.sb" \
+    "remove /Library/Logs/NetworkMonitor" \
+    "delete user _netmon-query" \
+    "delete group netmon-query" \
+    "delete group netmon-clients"
+  lacks "$gone" "/.network-monitor"
+
+  refused --dry-run --operator root --binary /bin/sh
+  refused --dry-run --operator netmon-no-such-user-kan447 --binary /bin/sh
+  refused --dry-run --binary /bin/sh
+  refused --dry-run --operator "$op" --binary /nonexistent/netmon-query
+
+  user_dir="$(mktemp -d)"
+  refused --dry-run --operator "$op" --binary /bin/sh --root "$user_dir/NetworkMonitor"
+  refused --dry-run --uninstall --root "$user_dir/NetworkMonitor"
+  refused --dry-run --operator "$op" --binary /bin/sh --root "$user_dir/not/NetworkMonitor"
+  rmdir "$user_dir"
+
+  # Install and uninstall keep to the installed daemon's root.
+  bash "$installer" --print-plist --root /srv/NetworkMonitor >"$work/fake.plist"
+  gone_custom="$(NETMON_QUERY_PLIST_PATH="$work/fake.plist" bash "$installer" --dry-run --uninstall)"
+  has "$gone_custom" "remove dir /srv/NetworkMonitor/query"
+  NETMON_QUERY_PLIST_PATH="$work/fake.plist" refused --dry-run --uninstall --root "$r"
+  again="$(NETMON_QUERY_PLIST_PATH="$work/fake.plist" bash "$installer" --dry-run --operator "$op" --binary /bin/sh)"
+  has "$again" "dir /srv/NetworkMonitor/query _netmon-query:netmon-query 0700"
+  NETMON_QUERY_PLIST_PATH="$work/fake.plist" refused --dry-run --operator "$op" --binary /bin/sh --root "$r"
+else
+  echo "SKIP dry-run checks (no dscl, or _netmon-query already exists)"
+fi
+
 echo "render(macos): ok"
