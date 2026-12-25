@@ -3,7 +3,7 @@
 Branch `KAN-447-stage5-plan`, PR #447.
 
 - **Local (macOS 26.6.2, Apple M3):**
-  - Rust workspace: 1,598 passed, 0 failed, including `memory` (3 unit tests) and `tests/memory_budget.rs` (over the budget exits 3; the tier budget keeps running).
+  - Rust workspace: 1,598 passed, 0 failed, 1,599 after the final review (Linux reads `VmRSS` without `unsafe`), including `memory` (4 unit tests) and `tests/memory_budget.rs` (over the budget exits 3; the tier budget keeps running).
   - `packaging/macos/tests/render.sh` and `packaging/linux/tests/render.sh` passed. The macOS script checks the plist with `plutil`, the profile, the config, the dry-run order, the refusals, and `ensure_dir` run for real.
   - `tests/installer_config.rs`: 1 passed (both installers).
   - The profile under `sandbox-exec`, run as the operator:
@@ -12,6 +12,7 @@ Branch `KAN-447-stage5-plan`, PR #447.
     - connections to `1.1.1.1:443` and `127.0.0.1:22` were denied;
     - `127.0.0.1:9990` connected.
   - launchd, tested with a throwaway user-domain job: a write-only `StandardErrorPath` fails the job with exit code 78 (`EX_CONFIG`).
+- **CI, macos-latest (run 51739491418, the final head, after the final review's fixes):** all 21 checks passed, including the new `watchdog-under-profile` (the real binary under the installed profile, with a 1 MiB budget, exits 3) and `service-survived`, which now checks the same PID from the first probe to the planned stop. Both uninstall checks passed.
 - **CI, macos-latest (run 51733629158 on `a5d4349`):** a real sudo install, then `boundary.sh install-and-probe`. All 20 checks passed: `config-symlink-not-followed`, `rerun-converges`, `layout`, `service-is-sandboxed`, `profile-allows-feed-token`, `no-control-token`, `no-home`, `no-tls-key`, `no-outside-root`, `no-network`, `no-loopback-other-port`, `no-read-by-permissions` ×2, `no-capture-device`, `feed-control-line-closes`, `service-holds-feed`, `relay-uid-answered`, `wrong-uid-refused` and `service-survived`. `uninstall-and-check` passed `nothing-left` and `operator-files-kept`.
 - **CI, ubuntu-latest (same run):** Linux's 15 probes and both uninstall checks passed on the shared `probes.py` and `common.sh`. The Rust job failed only at Clippy, on lints Rust 1.101.0 added to existing code (`reassembly.rs`, `measurement/stats.rs`; main fails the same way). That is fixed separately in PR #448.
 - **Negative run (run 51725950084, installer replaced by `/usr/bin/true`):** every macOS probe failed, as required.

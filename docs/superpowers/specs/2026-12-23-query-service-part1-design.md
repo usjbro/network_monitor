@@ -224,7 +224,7 @@ Every value is validated against an allowlist before a statement is built, and e
 - **The log:** `/Library/Logs/NetworkMonitor/netmon-query.log` is `root:netmon-query` 0660, because launchd opens it read-write as the account.
 - **Writing `config.json`:** root writes it to a temporary file and renames it into `query/`, because macOS has no `setsid` to detach an account process from root's terminal.
 - **Path checks:** the installer refuses unless the binary, log and LaunchDaemons folders are root's all the way up.
-- **CI:** on GitHub's macos-latest runner (CI run 51733629158), all twenty boundary probes passed against the installed service, and uninstalling passed `nothing-left` and `operator-files-kept`. A run with the installer replaced by `/usr/bin/true` failed every probe.
+- **CI:** on GitHub's macos-latest runner (CI run 51739491418), all twenty-one boundary probes passed, including the watchdog under the installed profile, against the installed service, and uninstalling passed `nothing-left` and `operator-files-kept`. A run with the installer replaced by `/usr/bin/true` failed every probe.
 - **Not yet done:** James's acceptance on his Mac.
 
 The stage 5 plan's decisions 1–7 were approved with the plan (`docs/superpowers/plans/2026-12-24-query-service-stage5-macos-installer.md`); its rulings are in the PR.
