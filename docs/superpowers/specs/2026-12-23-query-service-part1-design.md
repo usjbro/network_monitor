@@ -218,6 +218,17 @@ Every value is validated against an allowlist before a statement is built, and e
 - A FileVault-off warning.
 - **Acceptance on James's Mac:** James runs the installer from a written checklist that starts with the uninstall command. The same rejection tests run, and their results go in `.ai/TEST_STATUS.md` along with the tier targets measured on that Mac.
 
+**Stage 5 as built (2026-12-25):** `capture-agent/query-service/packaging/macos/install.sh` creates the hidden account `_netmon-query`, the groups `netmon-query` and `netmon-clients` (IDs 400–499), the Linux layout under `/Library/Application Support/NetworkMonitor`, and a launchd daemon that runs `netmon-query` through `sandbox-exec`.
+- **The sandbox profile:** it builds on Apple's `system.sb`, with deny by default. It also allows the file metadata (only) of the root and its parents, which SQLite checks. The installer renders that list per root.
+- **Memory:** launchd's memory limit is declared but not enforced by macOS, so `netmon-query` enforces the tier budget itself: it checks every 5 s and exits 3 when over.
+- **The log:** `/Library/Logs/NetworkMonitor/netmon-query.log` is `root:netmon-query` 0660, because launchd opens it read-write as the account.
+- **Writing `config.json`:** root writes it to a temporary file and renames it into `query/`, because macOS has no `setsid` to detach an account process from root's terminal.
+- **Path checks:** the installer refuses unless the binary, log and LaunchDaemons folders are root's all the way up.
+- **CI:** on GitHub's macos-latest runner (CI run 51733629158), all twenty boundary probes passed against the installed service, and uninstalling passed `nothing-left` and `operator-files-kept`. A run with the installer replaced by `/usr/bin/true` failed every probe.
+- **Not yet done:** James's acceptance on his Mac.
+
+The stage 5 plan's decisions 1–7 were approved with the plan (`docs/superpowers/plans/2026-12-24-query-service-stage5-macos-installer.md`); its rulings are in the PR.
+
 ## Rollout and rollback
 
 - Each stage is its own PR, merged by James, with its own plan.
