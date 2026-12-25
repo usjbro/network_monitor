@@ -235,7 +235,10 @@ inbox _netmon-query:netmon-clients:1770"
 
   # The service takes the one feed slot.
   local log_lines held=0
-  log_lines="$(sudo wc -l <"$log" | tr -d ' ')"
+  # Counted as root (the log is root:netmon-query 0660): only lines after
+  # the restart count.
+  log_lines="$(sudo wc -l "$log" | awk '{print $1}')"
+  [[ -n "$log_lines" ]] || fail service-holds-feed "could not count $log"
   sudo launchctl bootstrap system "$plist"
   for i in $(seq 1 15); do
     sleep 1
