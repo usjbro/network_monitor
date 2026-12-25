@@ -46,13 +46,15 @@ pub fn resident_bytes() -> Option<u64> {
 
 /// This process's resident memory in bytes, or `None` where it can't be read.
 #[cfg(target_os = "linux")]
-#[allow(unsafe_code)]
 pub fn resident_bytes() -> Option<u64> {
-    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
-    let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
-    // SAFETY: sysconf has no preconditions.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    u64::try_from(page).ok().map(|page| pages * page)
+    parse_vmrss(&std::fs::read_to_string("/proc/self/status").ok()?)
+}
+
+/// The `VmRSS:` line of `/proc/<pid>/status`, which is in kB, in bytes.
+pub fn parse_vmrss(status: &str) -> Option<u64> {
+    let line = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
+    let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    kib.checked_mul(1024)
 }
 
 /// This process's resident memory in bytes, or `None` where it can't be read.
@@ -108,6 +110,14 @@ mod tests {
     fn at_the_budget_is_not_over() {
         assert!(!over_budget(10, 10));
         assert!(over_budget(11, 10));
+    }
+
+    #[test]
+    fn vmrss_is_read_from_proc_status() {
+        let status = "Name:\tnetmon-query\nVmPeak:\t  20000 kB\nVmRSS:\t   12345 kB\nThreads:\t4\n";
+        assert_eq!(parse_vmrss(status), Some(12_345 * 1024));
+        assert_eq!(parse_vmrss("Name:\tx\n"), None);
+        assert_eq!(parse_vmrss("VmRSS:\t  lots kB\n"), None);
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]

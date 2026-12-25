@@ -225,12 +225,28 @@ inbox _netmon-query:netmon-clients:1770"
     fail no-capture-device "the account or the profile opened /dev/bpf0"
   fi
 
+  # The service ran unrestarted through every probe above.
+  local pid_before_stop
+  pid_before_stop="$(service_pid)"
   # A control line on the feed closes it (service stopped: the feed slot is free).
   sudo launchctl bootout "system/$label" >/dev/null 2>&1
   if python3 - feed "$root/feed/agent-feed-token" control-line-closes <"$probes"; then
     pass feed-control-line-closes
   else
     fail feed-control-line-closes "see the probe output above"
+  fi
+
+  # The memory watchdog works under the installed profile: the real binary,
+  # as the account, with a 1 MiB budget, exits 3 (the service is stopped,
+  # so nothing else holds the socket).
+  local wd_out wd_status=0
+  wd_out="$(cd / && sudo -u _netmon-query env NETMON_QUERY_MEMORY_BUDGET_BYTES=1048576 \
+    /usr/bin/sandbox-exec -f "$profile" -D ROOT="$root" -D BINARY=/usr/local/lib/network-monitor/netmon-query \
+    /usr/local/lib/network-monitor/netmon-query 2>&1)" || wd_status=$?
+  if [[ "$wd_status" -eq 3 ]] && grep -q "is over the" <<<"$wd_out"; then
+    pass watchdog-under-profile
+  else
+    fail watchdog-under-profile "exit $wd_status: $wd_out"
   fi
 
   # The service takes the one feed slot.
@@ -273,10 +289,15 @@ inbox _netmon-query:netmon-clients:1770"
     fail wrong-uid-refused "got: $status"
   fi
 
-  if [[ -n "$pid" ]] && [[ "$(service_pid)" = "$pid" ]]; then
+  # Survived: the same process from the first check to the planned stop,
+  # and from the restart to now, and the watchdog never fired or gave up.
+  local watchdog_lines
+  watchdog_lines="$(sudo grep -E "is over the|resident memory unreadable" "$log")"
+  if [[ -n "$pid_start" ]] && [[ "$pid_before_stop" = "$pid_start" ]] &&
+    [[ -n "$pid" ]] && [[ "$(service_pid)" = "$pid" ]] && [[ -z "$watchdog_lines" ]]; then
     pass service-survived
   else
-    fail service-survived "pid was $pid, now $(service_pid)"
+    fail service-survived "pids $pid_start->$pid_before_stop, $pid->$(service_pid); watchdog: $watchdog_lines"
   fi
 
   stop_agent

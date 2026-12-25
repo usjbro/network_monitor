@@ -62,7 +62,7 @@ Each would make this a failure even if it worked:
 - **Standing Rule 3:** nothing new listens on TCP. The query process serves only a Unix socket. The agent's listener stays `127.0.0.1:9990`.
 - **Dependencies:** `rusqlite` (approved). Everything else comes from crates already in `capture-agent/Cargo.lock` (`tokio`, `serde`, `serde_json`, `libc`, `ring`, `zeroize`, `hex`). Anything else is asked for first.
 - **Wire changes:** Rust, TypeScript and `docs/wire-protocol.md` change together in one PR.
-- **No new `unsafe`** in the query crate, apart from narrowly scoped `libc` calls for credential and peer checks, each commented.
+- **No new `unsafe`** in the query crate, apart from narrowly scoped `libc` calls for credential and peer checks, each commented. Stage 5 adds one more: macOS's `proc_pidinfo`, for the memory self-accounting (Linux reads `/proc/self/status` with no `unsafe`).
 - **Secrets:** the feed token follows the control token's rules: generated per launch, zeroized, never logged, compared in constant time.
 - **Time:** coverage and minute assignment use the agent's `agentTimeMs` from `tick_begin`. Deadlines use monotonic time.
 
