@@ -28,5 +28,7 @@ ring = "0.17.14"
 tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]
-# The only unsafe is the umask call in root.rs, allowed and commented there.
+# The only unsafe: the umask and geteuid calls in root.rs, and the macOS
+# proc_pidinfo call in memory.rs (KAN-447 stage 5), each allowed and
+# commented where it is.
 unsafe_code = "deny"

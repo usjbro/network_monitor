@@ -171,3 +171,4 @@ Out of scope for this queue: feature epics whose issues still need specs (KAN-5,
 - 2026-12-23: KAN-447 stage 2 (netmon-query, summary ingest) merged (#442, `e108c76`). Port-squatting risk tracked in KAN-448 (before stage 4). Next: KAN-447 stage 3; plan to James first.
 - 2026-12-23: KAN-447 stage 3 (serving queries) merged (#443, `5538da8`); etherparse RUSTSEC bump merged (#444). Filed theme epic KAN-449 (KAN-450 to KAN-457), placed after KAN-421. Next: KAN-448 decision (port-9990 impostor), then KAN-447 stage 4; plan to James first.
 - 2026-12-23: KAN-448 (feed handshake, challenge-response) merged (#445, `f377ce6`) and Done. Filed KAN-458 (same handshake for the relay control connection; James decides). Next: KAN-447 stage 4 plan to James.
+- 2026-12-24: KAN-447 stage 4 (Linux installer, account boundary, CI boundary probes) merged (#446, `6560aa2`). Next: KAN-447 stage 5 (macOS installer); plan to James first.

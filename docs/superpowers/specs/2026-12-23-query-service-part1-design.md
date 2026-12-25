@@ -62,7 +62,7 @@ Each would make this a failure even if it worked:
 - **Standing Rule 3:** nothing new listens on TCP. The query process serves only a Unix socket. The agent's listener stays `127.0.0.1:9990`.
 - **Dependencies:** `rusqlite` (approved). Everything else comes from crates already in `capture-agent/Cargo.lock` (`tokio`, `serde`, `serde_json`, `libc`, `ring`, `zeroize`, `hex`). Anything else is asked for first.
 - **Wire changes:** Rust, TypeScript and `docs/wire-protocol.md` change together in one PR.
-- **No new `unsafe`** in the query crate, apart from narrowly scoped `libc` calls for credential and peer checks, each commented.
+- **No new `unsafe`** in the query crate, apart from narrowly scoped `libc` calls for credential and peer checks, each commented. Stage 5 adds one more: macOS's `proc_pidinfo`, for the memory self-accounting (Linux reads `/proc/self/status` with no `unsafe`).
 - **Secrets:** the feed token follows the control token's rules: generated per launch, zeroized, never logged, compared in constant time.
 - **Time:** coverage and minute assignment use the agent's `agentTimeMs` from `tick_begin`. Deadlines use monotonic time.
 
@@ -217,6 +217,17 @@ Every value is validated against an allowlist before a statement is built, and e
 - **Sandbox** *(Claude's call)*: a `sandbox-exec` profile that denies by default and allows only reads of the binary, read/write of `query/` and `run/`, read of `feed/agent-feed-token`, and a loopback connection to port 9990. `sandbox-exec` is deprecated but still enforced. A signed App Sandbox helper would need signing and entitlements this repo doesn't have. If `sandbox-exec` can't be made to enforce these denials on James's macOS version, stage 5 stops and comes back to James. There is no unsandboxed fallback.
 - A FileVault-off warning.
 - **Acceptance on James's Mac:** James runs the installer from a written checklist that starts with the uninstall command. The same rejection tests run, and their results go in `.ai/TEST_STATUS.md` along with the tier targets measured on that Mac.
+
+**Stage 5 as built (2026-12-25):** `capture-agent/query-service/packaging/macos/install.sh` creates the hidden account `_netmon-query`, the groups `netmon-query` and `netmon-clients` (IDs 400–499), the Linux layout under `/Library/Application Support/NetworkMonitor`, and a launchd daemon that runs `netmon-query` through `sandbox-exec`.
+- **The sandbox profile:** it builds on Apple's `system.sb`, with deny by default. It also allows the file metadata (only) of the root and its parents, which SQLite checks. The installer renders that list per root.
+- **Memory:** launchd's memory limit is declared but not enforced by macOS, so `netmon-query` enforces the tier budget itself: it checks every 5 s and exits 3 when over.
+- **The log:** `/Library/Logs/NetworkMonitor/netmon-query.log` is `root:netmon-query` 0660, because launchd opens it read-write as the account.
+- **Writing `config.json`:** root writes it to a temporary file and renames it into `query/`, because macOS has no `setsid` to detach an account process from root's terminal.
+- **Path checks:** the installer refuses unless the binary, log and LaunchDaemons folders are root's all the way up.
+- **CI:** on GitHub's macos-latest runner (CI run 51739491418), all twenty-one boundary probes passed, including the watchdog under the installed profile, against the installed service, and uninstalling passed `nothing-left` and `operator-files-kept`. A run with the installer replaced by `/usr/bin/true` failed every probe.
+- **Not yet done:** James's acceptance on his Mac.
+
+The stage 5 plan's decisions 1–7 were approved with the plan (`docs/superpowers/plans/2026-12-24-query-service-stage5-macos-installer.md`); its rulings are in the PR.
 
 ## Rollout and rollback
 
