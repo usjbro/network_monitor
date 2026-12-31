@@ -49,7 +49,7 @@ pub fn summarize_latency(rtts_us: &[Option<u64>]) -> LatencySummary {
         answered: answered.len() as u32,
         unanswered: unanswered as u32,
         loss_ratio: (rtts_us.len() >= MIN_SAMPLES)
-            .then(|| unanswered as f64 / rtts_us.len() as f64),
+            .then_some(unanswered as f64 / rtts_us.len() as f64),
         min_us: answered.first().copied(),
         median_us: if enough_answered {
             nearest_rank(&answered, 50)

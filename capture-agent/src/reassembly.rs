@@ -1651,8 +1651,8 @@ impl StreamReassembler {
             // Back through the ordinary parser, so a reassembled datagram's
             // ports and payload come from the same path as any other packet's.
             let reassembled_packet = parse_packet(&datagram.bytes, LinkType::Raw);
-            let tcp_outcome = reassembled_packet.as_ref().map_or_else(
-                || SniffOutcome {
+            let tcp_outcome = reassembled_packet.as_ref().map_or(
+                SniffOutcome {
                     info: L7Info::None,
                     status: None,
                     need_more_bytes: None,
