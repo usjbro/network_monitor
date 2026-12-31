@@ -16,7 +16,12 @@ Branch `KAN-447-stage5-plan`, PR #447.
 - **CI, macos-latest (run 51733629158 on `a5d4349`):** a real sudo install, then `boundary.sh install-and-probe`. All 20 checks passed: `config-symlink-not-followed`, `rerun-converges`, `layout`, `service-is-sandboxed`, `profile-allows-feed-token`, `no-control-token`, `no-home`, `no-tls-key`, `no-outside-root`, `no-network`, `no-loopback-other-port`, `no-read-by-permissions` ×2, `no-capture-device`, `feed-control-line-closes`, `service-holds-feed`, `relay-uid-answered`, `wrong-uid-refused` and `service-survived`. `uninstall-and-check` passed `nothing-left` and `operator-files-kept`.
 - **CI, ubuntu-latest (same run):** Linux's 15 probes and both uninstall checks passed on the shared `probes.py` and `common.sh`. The Rust job failed only at Clippy, on lints Rust 1.101.0 added to existing code (`reassembly.rs`, `measurement/stats.rs`; main fails the same way). That is fixed separately in PR #448.
 - **Negative run (run 51725950084, installer replaced by `/usr/bin/true`):** every macOS probe failed, as required.
-- **Not run yet:** James's acceptance on his Mac (`packaging/macos/ACCEPTANCE.md`), including the tier targets; shellcheck (not installed).
+- **James's acceptance on his Mac (2026-12-31, macOS 26.6.2, Apple M3, MacBook Air), `packaging/macos/ACCEPTANCE.md`:**
+  - Steps 1–3 (uninstall, dry run, install): the install ended with `installed.`; every folder's owner and mode matched.
+  - Step 4 (boundary probes): all 21 passed, with `boundary: ok`. The sandbox enforced every denial on this Mac.
+  - Step 6 (`uninstall-and-check`): `nothing-left` and `operator-files-kept` passed.
+  - Step 5 (tier targets): **not met yet.** Home passed: p95 143 ms (target < 500 ms), peak RSS 23 MiB (≤ 256 MiB), database 285 MiB. Office and datacenter each failed the same way: one `series top 10, 72 h, 1 h` query hit the 5 s query deadline. The office tier failed again on a rerun. The stage 3 commit (`5538da8`), run the same day on the same Mac, failed the same way, so this isn't a stage 5 change. The query code, the test and the lock file are unchanged since stage 3, which passed here on 2026-12-23. At the time, Spotlight (`mdworker`) and `suggestd` were busy, with a load average of 3.5–5.7 and 26 days of uptime; that cause isn't proven. Next: a rerun on an idle Mac.
+- **Not run:** shellcheck (not installed).
 
 # KAN-447 stage 4 (Linux installer and account boundary) — 2026-12-24
 
