@@ -175,7 +175,8 @@ impl Assembler {
             FeedEvent::Finding { .. }
             | FeedEvent::DeliveryStatus { .. }
             | FeedEvent::InterfaceChanged { .. }
-            | FeedEvent::CaptureConfig { .. } => {
+            | FeedEvent::CaptureConfig { .. }
+            | FeedEvent::CaptureFileFinalized(_) => {
                 if let FeedEvent::InterfaceChanged {
                     interface_epoch, ..
                 } = &event

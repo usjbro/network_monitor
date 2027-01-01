@@ -346,3 +346,37 @@ fn agent_encoder_output_parses_into_query_types() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_finalized_capture_file_parses_without_its_path() {
+    // KAN-327: stage 2's importer matches inbox copies against this event;
+    // the feed strips the operator's path before it leaves the agent.
+    let event = AgentEvent::CaptureFileFinalized {
+        file: capture_agent::wire::CaptureFileFinalizedJson {
+            path: "/Users/op/private/run-0004.pcapng".into(),
+            run_id: "0b0c8a52-6f4e-4d2a-9c11-3f2a6b7e8d90".into(),
+            segment: 4,
+            bytes: 104_857_600,
+            sha256: "ef".repeat(32),
+            packets: 812_345,
+            first_ts_ns: Some("1800000000123456789".into()),
+            last_ts_ns: Some("1800000060123456789".into()),
+            backpressure_drops: 3,
+            reason: "rotated".into(),
+        },
+    };
+    match through_feed(&event) {
+        FeedEvent::CaptureFileFinalized(file) => {
+            assert_eq!(file.run_id, "0b0c8a52-6f4e-4d2a-9c11-3f2a6b7e8d90");
+            assert_eq!(file.segment, 4);
+            assert_eq!(file.bytes, 104_857_600);
+            assert_eq!(file.sha256, "ef".repeat(32));
+            assert_eq!(file.packets, 812_345);
+            assert_eq!(file.first_ts_ns, Some(1_800_000_000_123_456_789));
+            assert_eq!(file.last_ts_ns, Some(1_800_000_060_123_456_789));
+            assert_eq!(file.backpressure_drops, 3);
+            assert_eq!(file.reason, "rotated");
+        }
+        other => panic!("{other:?}"),
+    }
+}

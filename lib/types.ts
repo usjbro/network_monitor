@@ -544,6 +544,27 @@ export interface CaptureFileStatus {
   backpressureDrops: number;
 }
 
+// KAN-327: from the agent's `capture_file_finalized` stream event
+// (docs/wire-protocol.md). Sent once for each capture file, or ring segment,
+// the agent closed cleanly. `bytes` and `sha256` cover the whole file on
+// disk. Timestamps are nanoseconds since the Unix epoch, kept exact as
+// bigint; absent when the file holds no packets.
+export type CaptureFileFinalizedReason = 'stopped' | 'rotated' | 'autostop' | 'lowDisk';
+
+export interface CaptureFileFinalized {
+  path: string;
+  runId: string;
+  /** 0 for a plain recording; the ring file number (from 1) otherwise. */
+  segment: number;
+  bytes: number;
+  sha256: string;
+  packets: number;
+  firstTsNs?: bigint;
+  lastTsNs?: bigint;
+  backpressureDrops: number;
+  reason: CaptureFileFinalizedReason;
+}
+
 export type TerminalTheme = 'sophisticated' | 'macos_pro' | 'macos_homebrew' | 'iterm_snazzy' | 'matrix' | 'dracula' | 'amber' | 'cyberpunk' | 'catppuccin' | 'nord';
 
 export interface ThemeConfig {

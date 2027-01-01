@@ -3,7 +3,7 @@
 //! including any type added later, is withheld until it is added here.
 
 /// The event types a feed connection receives, and no others.
-pub const FEED_EVENT_TYPES: [&str; 12] = [
+pub const FEED_EVENT_TYPES: [&str; 13] = [
     "tick_begin",
     "tick_end",
     "agent_status",
@@ -16,6 +16,7 @@ pub const FEED_EVENT_TYPES: [&str; 12] = [
     "service_time_update",
     "finding",
     "capture_config",
+    "capture_file_finalized",
 ];
 
 /// The `type` of an encoded agent line, read from its leading
@@ -51,15 +52,20 @@ fn feed_finding_summary(code: &str) -> Option<&'static str> {
 }
 
 /// The line to write to a feed connection, or `None` to withhold it. Every
-/// allowlisted line passes unchanged except `finding`, whose summary is
+/// allowlisted line passes unchanged except two. `finding`'s summary is
 /// replaced by its code's fixed text; a finding with an unknown code, or one
-/// that doesn't parse, is withheld.
+/// that doesn't parse, is withheld. `capture_file_finalized` loses its
+/// `path` (KAN-327): the query service matches copies by run and segment and
+/// checks size and hash, so it never needs the operator's folder or file
+/// names.
 pub fn feed_line(line: &str) -> Option<std::borrow::Cow<'_, str>> {
     if !is_feed_line(line) {
         return None;
     }
-    if event_type(line) != Some("finding") {
-        return Some(std::borrow::Cow::Borrowed(line));
+    match event_type(line) {
+        Some("finding") => {}
+        Some("capture_file_finalized") => return finalized_without_path(line),
+        _ => return Some(std::borrow::Cow::Borrowed(line)),
     }
     let mut value: serde_json::Value = serde_json::from_str(line).ok()?;
     let finding = value.get_mut("finding")?.as_object_mut()?;
@@ -71,6 +77,25 @@ pub fn feed_line(line: &str) -> Option<std::borrow::Cow<'_, str>> {
         "{{\"type\":\"finding\",\"finding\":{}}}",
         serde_json::to_string(finding).ok()?
     );
+    out.push('\n');
+    Some(std::borrow::Cow::Owned(out))
+}
+
+/// `capture_file_finalized` with its `path` removed and `type` kept first;
+/// `None` (withheld) if it doesn't parse as an object.
+fn finalized_without_path(line: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let mut value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let object = value.as_object_mut()?;
+    object.remove("path");
+    object.remove("type");
+    let body = serde_json::to_string(object).ok()?;
+    // `body` is `{...}`; splice the tag in front by hand, as for findings.
+    let rest = body.strip_prefix('{')?;
+    let mut out = if rest == "}" {
+        "{\"type\":\"capture_file_finalized\"}".to_string()
+    } else {
+        format!("{{\"type\":\"capture_file_finalized\",{rest}")
+    };
     out.push('\n');
     Some(std::borrow::Cow::Owned(out))
 }
@@ -95,13 +120,14 @@ mod tests {
             "service_time_update",
             "finding",
             "capture_config",
+            "capture_file_finalized",
         ];
         let mut got = FEED_EVENT_TYPES.to_vec();
         let mut want = expected.to_vec();
         got.sort_unstable();
         want.sort_unstable();
         assert_eq!(got, want);
-        assert_eq!(FEED_EVENT_TYPES.len(), 12);
+        assert_eq!(FEED_EVENT_TYPES.len(), 13);
     }
 
     #[test]
@@ -262,6 +288,42 @@ mod tests {
         assert!(feed_line("{\"type\":\"finding\",not json\n").is_none());
     }
 
+    fn finalized_line() -> String {
+        encode_event(&AgentEvent::CaptureFileFinalized {
+            file: crate::wire::CaptureFileFinalizedJson {
+                path: "/Users/someone/Secret Project/run-0002.pcapng".into(),
+                run_id: "0b0c8a52-6f4e-4d2a-9c11-3f2a6b7e8d90".into(),
+                segment: 2,
+                bytes: 4096,
+                sha256: "cd".repeat(32),
+                packets: 7,
+                first_ts_ns: Some("1".into()),
+                last_ts_ns: Some("2".into()),
+                backpressure_drops: 0,
+                reason: "rotated".into(),
+            },
+        })
+    }
+
+    #[test]
+    fn finalized_file_reaches_the_feed_without_its_path() {
+        // KAN-327: the query service needs the run, segment, size and hash,
+        // never the operator's folder or file names.
+        let line = finalized_line();
+        let out = feed_line(&line).expect("capture_file_finalized is allowlisted");
+        assert!(!out.contains("Secret") && !out.contains("path"), "{out}");
+        assert!(out.ends_with('\n'));
+        assert_eq!(event_type(&out), Some("capture_file_finalized"));
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["runId"], "0b0c8a52-6f4e-4d2a-9c11-3f2a6b7e8d90");
+        assert_eq!(value["segment"], 2);
+        assert_eq!(value["bytes"], 4096);
+        assert_eq!(value["sha256"], "cd".repeat(32));
+        assert_eq!(value["packets"], 7);
+        assert_eq!(value["reason"], "rotated");
+        assert!(feed_line("{\"type\":\"capture_file_finalized\",nope\n").is_none());
+    }
+
     #[test]
     fn other_allowlisted_lines_pass_unchanged() {
         let begin = encode_event(&AgentEvent::TickBegin {
@@ -291,6 +353,7 @@ mod tests {
             ServiceTimeUpdate { .. } => Some("service_time_update"),
             Finding { .. } => Some("finding"),
             CaptureConfig { .. } => Some("capture_config"),
+            CaptureFileFinalized { .. } => Some("capture_file_finalized"),
             ConnectionClosed { .. }
             | Packet { .. }
             | LayerUpdate { .. }
@@ -373,5 +436,10 @@ mod tests {
         }
         let finding = finding_line(crate::wire::FindingCode::Retransmission, "s");
         assert_eq!(event_type(&feed_line(&finding).unwrap()), Some("finding"));
+        let finalized = finalized_line();
+        assert_eq!(
+            event_type(&feed_line(&finalized).unwrap()),
+            Some("capture_file_finalized")
+        );
     }
 }

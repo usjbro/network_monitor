@@ -2148,6 +2148,42 @@ fn set_writer_active(writer_active: &AtomicBool, stop_pending: &AtomicBool, valu
 /// KAN-287: marks a Stop pending and the writer inactive. Returns true
 /// only for the request that must send the Stop; a repeat while one is
 /// pending returns false, so at most one Stop waits for queue room.
+/// KAN-327: broadcasts a finalized file, if any, with the backpressure
+/// drops counted since the previous file opened; `drops_at_open` then moves
+/// on, because after a rotation the next file is already open.
+fn send_finalized(
+    tx: &broadcast::Sender<String>,
+    finalized: Option<ring::Finalized>,
+    drops_at_open: &mut u64,
+    counter: &AtomicU64,
+) {
+    let Some(finalized) = finalized else {
+        return;
+    };
+    let now = counter.load(Ordering::Relaxed);
+    let drops = now.saturating_sub(*drops_at_open);
+    *drops_at_open = now;
+    let _ = tx.send(wire::encode_event(&finalized_event(&finalized, drops)));
+}
+
+/// KAN-327: the wire form of a finalized capture file.
+fn finalized_event(finalized: &ring::Finalized, backpressure_drops: u64) -> wire::AgentEvent {
+    wire::AgentEvent::CaptureFileFinalized {
+        file: wire::CaptureFileFinalizedJson {
+            path: finalized.path.display().to_string(),
+            run_id: finalized.run_id.clone(),
+            segment: finalized.segment,
+            bytes: finalized.summary.file_bytes,
+            sha256: hex::encode(finalized.summary.sha256),
+            packets: finalized.summary.packets,
+            first_ts_ns: finalized.summary.first_ts_ns.map(|ns| ns.to_string()),
+            last_ts_ns: finalized.summary.last_ts_ns.map(|ns| ns.to_string()),
+            backpressure_drops,
+            reason: finalized.reason.to_string(),
+        },
+    }
+}
+
 fn request_writer_stop(writer_active: &AtomicBool, stop_pending: &AtomicBool) -> bool {
     let first = stop_pending
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -3137,8 +3173,12 @@ async fn main() -> std::io::Result<()> {
         let writer_path = writer_path.clone();
         let writer_ring_file = writer_ring_file.clone();
         let writer_autostop_reason = writer_autostop_reason.clone();
+        let writer_backpressure_drops = writer_backpressure_drops.clone();
         std::thread::spawn(move || {
             let mut current: Option<ring::RingState> = None;
+            // KAN-327: the backpressure counter when the current file
+            // opened, so each finalized file reports only its own drops.
+            let mut drops_at_open = 0u64;
             let apply_status =
                 |status: &wire::CaptureFileStatusJson,
                  writer_active: &AtomicBool,
@@ -3173,6 +3213,7 @@ async fn main() -> std::io::Result<()> {
                             ring::real_free_space_bytes,
                         ) {
                             Ok(()) => {
+                                drops_at_open = writer_backpressure_drops.load(Ordering::Relaxed);
                                 *writer_autostop_reason.lock().unwrap() = None;
                                 *writer_ring_file.lock().unwrap() = None;
                                 *writer_path.lock().unwrap() = Some(path.display().to_string());
@@ -3189,7 +3230,12 @@ async fn main() -> std::io::Result<()> {
                     WriterCommand::Stop => {
                         writer_active.store(false, Ordering::Relaxed);
                         *writer_autostop_reason.lock().unwrap() = None; // operator-requested, not an *auto*-stop
-                        ring::stop(&mut current);
+                        send_finalized(
+                            &tx,
+                            ring::stop(&mut current),
+                            &mut drops_at_open,
+                            &writer_backpressure_drops,
+                        );
                         writer_stop_pending.store(false, Ordering::SeqCst);
                     }
                     WriterCommand::Packet {
@@ -3210,12 +3256,19 @@ async fn main() -> std::io::Result<()> {
                         }
                     }
                     WriterCommand::Stats { received, dropped } => {
-                        if let Some(status) = ring::on_tick(
+                        let tick = ring::on_tick(
                             &mut current,
                             received as u64,
                             dropped as u64,
                             ring::real_free_space_bytes,
-                        ) {
+                        );
+                        send_finalized(
+                            &tx,
+                            tick.finalized,
+                            &mut drops_at_open,
+                            &writer_backpressure_drops,
+                        );
+                        if let Some(status) = tick.status {
                             apply_status(
                                 &status,
                                 &writer_active,
