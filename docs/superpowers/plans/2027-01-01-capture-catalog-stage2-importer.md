@@ -18,7 +18,7 @@
 - No payload bytes, packet comments, custom options or Decryption Secrets Block content reaches `packets.db`, its WAL, a temporary file or a log line.
 - Inbox file names are only ever `<uuid>-<segment>.pcapng`, checked by a strict parser; anything else in `inbox/` is ignored, never opened.
 
-## Decisions for James
+## Decisions (approved by James, 2027-01-01: A, and B option 1)
 
 **A. A shared crate for the pcapng reader and header parser (changes nothing approved, but it's a new crate).** The spec says the importer decodes headers "with the agent's parser through a library call". Depending on `capture_agent` would break the KAN-447 constraint above, because that library also contains the TLS, keylog and decryption modules. Instead, `pcapng.rs` and `parse.rs`, which use only `etherparse`, `ring` and `std`, move into a new workspace crate, `capture-agent/packet-core/` (`netmon_packet`). `capture_agent` re-exports them as `capture_agent::pcapng` and `capture_agent::parse`, so no agent code, test or fuzz target changes its imports. `netmon-query` depends on `netmon_packet` only. *(Recommended.)*
 

@@ -386,8 +386,11 @@ impl Writer {
         self.file.failed
     }
 
-    #[cfg(test)]
-    pub(crate) fn mark_failed_for_test(&mut self) {
+    /// Test hook for callers' own tests (`capture_agent::ring`), behind the
+    /// `test-support` feature so no production build has it.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn mark_failed_for_test(&mut self) {
         self.file.failed = true;
     }
 }

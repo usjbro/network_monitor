@@ -1,7 +1,7 @@
 # KAN-447: the query process is a second crate in this workspace. fuzz/ keeps
 # its own implicit workspace and lockfile, so it is excluded.
 [workspace]
-members = [".", "query-service"]
+members = [".", "query-service", "packet-core"]
 exclude = ["fuzz"]
 
 [package]
@@ -18,6 +18,8 @@ name = "capture-agent"
 path = "src/main.rs"
 
 [dependencies]
+# KAN-327: pcapng and header parsing, shared with netmon-query.
+netmon-packet = { path = "packet-core" }
 pcap = "2.5"
 etherparse = "0.20.5"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
@@ -32,6 +34,8 @@ fluke-hpack = "0.3.1"
 base64 = "0.23.1"
 
 [dev-dependencies]
+# KAN-327: the Writer's failed-write hook for ring.rs's tests.
+netmon-packet = { path = "packet-core", features = ["test-support"] }
 etherparse = { version = "0.20.5", features = ["std"] }
 # KAN-226: paused tokio time (start_paused, advance) for deterministic
 # deadline and cancellation tests. A feature of the existing tokio crate.
