@@ -60,16 +60,25 @@ fn file_len(path: &Path) -> u64 {
     std::fs::symlink_metadata(path).map_or(0, |m| m.len())
 }
 
+/// The bytes of the regular files in `dir`. A folder with more than
+/// `MAX_DIR_ENTRIES` entries counts as full (fails closed), so filling the
+/// inbox with entries can't hide bytes from the cap.
 fn dir_bytes(dir: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
-    entries
-        .flatten()
-        .take(MAX_DIR_ENTRIES)
-        .filter_map(|e| e.metadata().ok())
-        .filter(|m| m.file_type().is_file())
-        .fold(0u64, |total, m| total.saturating_add(m.len()))
+    let mut total = 0u64;
+    for (seen, entry) in entries.flatten().enumerate() {
+        if seen >= MAX_DIR_ENTRIES {
+            return u64::MAX;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if meta.file_type().is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
 }
 
 /// Bytes used under the shared cap right now.
@@ -221,6 +230,14 @@ fn copy_hashing(input: &mut File, out: &mut File, known: &Expected) -> Result<bo
     Ok(total == known.bytes && hex(ctx.finish().as_ref()) == known.sha256)
 }
 
+/// True if our own private copy has the announced size and SHA-256.
+fn private_matches(path: &Path, known: &Expected) -> bool {
+    let Ok(mut file) = open_no_follow(path) else {
+        return false;
+    };
+    matches!(import::hash(&mut file), Ok((len, digest)) if len == known.bytes && digest == known.sha256)
+}
+
 /// Copies the inbox file into the private copy while hashing what it
 /// writes. On success the private copy holds exactly the announced bytes
 /// and the inbox copy is deleted.
@@ -327,8 +344,20 @@ impl Inbox {
                 return Ok(self.unannounced(id, in_inbox, now));
             };
             self.first_seen.remove(id);
+            let private = capture_path(&self.paths, id);
             if !in_inbox {
-                return Ok(Handled::Done);
+                // A crash after taking the copy but before its row: the
+                // private copy is ours (0600), so re-hash it and adopt it,
+                // or delete it if it doesn't match.
+                if std::fs::symlink_metadata(&private).is_err() {
+                    return Ok(Handled::Done);
+                }
+                if !private_matches(&private, &known) {
+                    let _ = std::fs::remove_file(&private);
+                    return Ok(Handled::Done);
+                }
+                self.start(conn, &known, now)?;
+                return self.import(conn, id, now_ms);
             }
             // Taking the copy briefly needs its size twice under the cap.
             if room(&self.paths) < known.bytes {
@@ -346,6 +375,16 @@ impl Inbox {
             if let Some(reason) = refused {
                 return refuse(conn, &self.paths, &known, reason, Retry::Allowed, now);
             }
+            self.start(conn, &known, now)?;
+        }
+        self.import(conn, id, now_ms)
+    }
+
+    /// Writes the `importing` row for a taken copy and drops its
+    /// announcement.
+    fn start(&self, conn: &Connection, known: &Expected, now: u64) -> rusqlite::Result<()> {
+        let id = known.recording_id.as_str();
+        {
             conn.execute(
                 "INSERT INTO recordings (recording_id, run_id, segment, sha256, bytes, state, \
                  imported_at_ms, expires_at_ms, updated_at_ms) \
@@ -365,7 +404,7 @@ impl Inbox {
             )?;
             expected::remove(conn, id)?;
         }
-        self.import(conn, id, now_ms)
+        Ok(())
     }
 
     /// A copy nobody announced: wait out the grace period from first
@@ -486,12 +525,32 @@ impl Inbox {
             .collect();
         drop(stmt);
 
-        let mut names = Vec::new();
+        // Announced recordings come from the expected table (at most
+        // MAX_EXPECTED rows), so directory order can't crowd them out.
+        let mut stmt = conn.prepare(
+            "SELECT e.recording_id FROM expected e \
+             LEFT JOIN recordings r ON r.recording_id = e.recording_id \
+             WHERE r.state IS NULL OR r.state = 'failed' ORDER BY e.seen_at_ms, e.recording_id",
+        )?;
+        let announced: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .filter_map(Result::ok)
+            .filter(|id: &String| {
+                std::fs::symlink_metadata(self.paths.inbox.join(inbox_name(id))).is_ok()
+                    || std::fs::symlink_metadata(capture_path(&self.paths, id)).is_ok()
+            })
+            .take(MAX_NEW_PER_SCAN)
+            .collect();
+        drop(stmt);
+        for id in announced {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        // Unannounced copies (which only wait or go), from the directory.
         if let Ok(entries) = std::fs::read_dir(&self.paths.inbox) {
-            let mut read = 0usize;
-            for entry in entries.flatten() {
-                read += 1;
-                if read > MAX_DIR_ENTRIES {
+            for (seen, entry) in entries.flatten().enumerate() {
+                if seen >= MAX_DIR_ENTRIES {
                     eprintln!(
                         "netmon-query: inbox holds over {MAX_DIR_ENTRIES} entries; \
                          scanning the first"
@@ -499,24 +558,12 @@ impl Inbox {
                     break;
                 }
                 if let Some(name) = entry.file_name().to_str().and_then(parse_inbox_name) {
-                    names.push(name);
+                    if !ids.contains(&name) && expected::lookup(conn, &name)?.is_none() {
+                        ids.push(name);
+                    }
                 }
             }
         }
-        names.retain(|n| !ids.contains(n));
-        let mut announced = Vec::new();
-        let mut unannounced = Vec::new();
-        for name in names {
-            if expected::lookup(conn, &name)?.is_some() {
-                announced.push(name);
-            } else {
-                unannounced.push(name);
-            }
-        }
-        announced.sort();
-        announced.truncate(MAX_NEW_PER_SCAN);
-        ids.extend(announced);
-        ids.extend(unannounced);
         self.first_seen.retain(|id, _| ids.contains(id));
 
         let mut handled = Vec::new();
@@ -524,7 +571,37 @@ impl Inbox {
             let outcome = self.handle(conn, &id, now_ms)?;
             handled.push((id, outcome));
         }
+        self.sweep_captures(conn)?;
         Ok(handled)
+    }
+
+    /// Deletes what in `captures/` nothing accounts for: `.part` files
+    /// (an interrupted take) and copies with neither a catalog row nor an
+    /// announcement.
+    fn sweep_captures(&self, conn: &Connection) -> rusqlite::Result<()> {
+        let Ok(entries) = std::fs::read_dir(&self.paths.captures) else {
+            return Ok(());
+        };
+        for entry in entries.flatten().take(MAX_DIR_ENTRIES) {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                let _ = std::fs::remove_file(entry.path());
+                continue;
+            };
+            let owned = match parse_inbox_name(name) {
+                Some(id) => {
+                    state(conn, &id)?.is_some_and(|s| s != "failed")
+                        || expected::lookup(conn, &id)?.is_some()
+                }
+                // Anything else, a .part included, is left over: a take
+                // runs only on this thread, never during a sweep.
+                None => false,
+            };
+            if !owned {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        Ok(())
     }
 }
 

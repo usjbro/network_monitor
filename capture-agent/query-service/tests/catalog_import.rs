@@ -641,3 +641,106 @@ fn the_scan_ignores_files_that_are_not_recording_names() {
         "nothing deleted"
     );
 }
+
+/// Measures the import rate and the index's bytes per frame for 1 million
+/// frames (the spec's numbers: about 32k frames/s and 160 bytes a row in
+/// the spike). Run in release, by hand:
+/// `cargo test --release -p netmon-query --test catalog_import -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn measure_a_million_frame_import() {
+    let mut env = env("import-measure");
+    let n = 1_000_000;
+    let (bytes, written) = agent_file(env.dir.path(), "measure", LinkType::Ethernet, n);
+    announce(&env, 0, &bytes, written);
+    deliver(&env, 0, &bytes);
+    let db = env.dir.path().join("packets.db");
+    let before = std::fs::metadata(&db).unwrap().len();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        run(&mut env, 0, &Limits::default()),
+        Handled::Imported(Outcome::Indexed { frames: n })
+    );
+    let took = started.elapsed();
+    env.conn
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    let after = std::fs::metadata(&db).unwrap().len();
+    println!(
+        "measure: {n} frames ({} MiB file) in {:.1} s = {:.0} frames/s (copy, hash, preflight and import); \
+         packets.db grew {} MiB = {:.0} bytes/frame",
+        bytes.len() >> 20,
+        took.as_secs_f64(),
+        n as f64 / took.as_secs_f64(),
+        (after - before) >> 20,
+        (after - before) as f64 / n as f64
+    );
+}
+
+#[test]
+fn a_private_copy_left_by_a_crash_is_adopted_after_rehashing() {
+    let mut env = env("import-adopt");
+    let (bytes, written) = agent_file(env.dir.path(), "adopt", LinkType::Ethernet, 12);
+    announce(&env, 0, &bytes, written);
+    // As if the process died after renaming the private copy into place
+    // and deleting the inbox copy, but before writing the catalog row.
+    std::fs::write(private_path(&env, 0), &bytes).unwrap();
+    let handled = env.inbox.scan(&env.conn, &now_ms).unwrap();
+    assert_eq!(
+        handled,
+        vec![(id(0), Handled::Imported(Outcome::Indexed { frames: 12 }))]
+    );
+    // A tampered leftover is deleted, not adopted.
+    let (other, n) = agent_file(env.dir.path(), "adopt1", LinkType::Ethernet, 4);
+    announce(&env, 1, &other, n);
+    let mut bad = other.clone();
+    let at = bad.len() - 10;
+    bad[at] ^= 1;
+    std::fs::write(private_path(&env, 1), &bad).unwrap();
+    env.inbox.scan(&env.conn, &now_ms).unwrap();
+    assert!(!private_path(&env, 1).exists());
+    assert_eq!(count(&env.conn, "SELECT count(*) FROM recordings"), 1);
+}
+
+#[test]
+fn the_sweep_removes_leftovers_nothing_accounts_for() {
+    let mut env = env("import-sweep");
+    let (bytes, written) = agent_file(env.dir.path(), "sweep", LinkType::Ethernet, 3);
+    announce(&env, 0, &bytes, written);
+    deliver(&env, 0, &bytes);
+    run(&mut env, 0, &Limits::default());
+    let captures = env.inbox.paths.captures.clone();
+    let part = captures.join(format!("{}.pcapng.part", id(1)));
+    let orphan = private_path(&env, 2);
+    let junk = captures.join("notes.txt");
+    for path in [&part, &orphan, &junk] {
+        std::fs::write(path, b"x").unwrap();
+    }
+    env.inbox.scan(&env.conn, &now_ms).unwrap();
+    assert!(
+        private_path(&env, 0).exists(),
+        "an indexed recording's copy stays"
+    );
+    for path in [&part, &orphan, &junk] {
+        assert!(!path.exists(), "{} should be swept", path.display());
+    }
+}
+
+#[test]
+fn an_inbox_too_full_to_count_leaves_no_room() {
+    let mut env = env("import-full");
+    let (bytes, written) = agent_file(env.dir.path(), "full", LinkType::Ethernet, 3);
+    for i in 0..=netmon_query::catalog::inbox::MAX_DIR_ENTRIES {
+        std::fs::write(env.inbox.paths.inbox.join(format!("junk-{i}")), b"").unwrap();
+    }
+    assert_eq!(
+        netmon_query::catalog::inbox::usage_bytes(&env.inbox.paths),
+        u64::MAX
+    );
+    announce(&env, 0, &bytes, written);
+    deliver(&env, 0, &bytes);
+    assert_eq!(run(&mut env, 0, &Limits::default()), Handled::NoRoom);
+    // Announced copies are found from the table, not by directory order.
+    let handled = env.inbox.scan(&env.conn, &now_ms).unwrap();
+    assert_eq!(handled[0], (id(0), Handled::NoRoom));
+}

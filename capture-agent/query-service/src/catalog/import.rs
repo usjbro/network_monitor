@@ -21,9 +21,10 @@ pub const MAX_INTERFACE_NAME_BYTES: usize = 256;
 /// A flow-ID cache past this many entries is cleared (the database holds
 /// the truth; the cache only saves lookups).
 const FLOW_CACHE_ENTRIES: usize = 65_536;
-/// A rough upper bound on what one indexed frame adds to `packets.db`,
+/// A rough upper bound on what one indexed frame adds to `packets.db`
+/// (measured: about 355 bytes on 1 million mixed frames),
 /// row and indexes, for the cap check before each batch.
-pub const EST_BYTES_PER_FRAME: u64 = 256;
+pub const EST_BYTES_PER_FRAME: u64 = 384;
 
 #[derive(Debug, Clone)]
 pub struct Limits {
