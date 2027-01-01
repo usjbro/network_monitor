@@ -460,7 +460,7 @@ impl Inbox {
                 ))
             },
         )?;
-        let batch = self.limits.batch_frames * import::EST_BYTES_PER_FRAME;
+        let batch = import::batch_reservation(&self.limits);
         if paused && room(&self.paths) < batch {
             return Ok(Handled::Imported(Outcome::PausedCap {
                 indexed: indexed as u64,

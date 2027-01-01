@@ -4,7 +4,7 @@
 //! It slices with `etherparse`, as `parse.rs` does, but copies no bytes.
 
 use crate::parse::LinkType;
-use etherparse::{LinkExtSlice, NetSlice, SlicedPacket, TransportSlice};
+use etherparse::{LaxLinkExtSlice, LaxNetSlice, LaxSlicedPacket, TransportSlice};
 use std::net::IpAddr;
 
 /// `NullLoopback` frames start with a 4-byte address-family header.
@@ -46,34 +46,36 @@ pub fn frame_headers(data: &[u8], link_type: LinkType) -> FrameHeaders {
             if data.len() >= 14 {
                 out.ether_type = Some(u16::from_be_bytes([data[12], data[13]]));
             }
-            SlicedPacket::from_ethernet(data)
+            LaxSlicedPacket::from_ethernet(data).ok()
         }
         LinkType::NullLoopback => match data.get(NULL_LOOPBACK_HEADER_LEN..) {
-            Some(ip) => SlicedPacket::from_ip(ip),
+            Some(ip) => LaxSlicedPacket::from_ip(ip).ok(),
             None => return out,
         },
-        LinkType::Raw => SlicedPacket::from_ip(data),
+        LinkType::Raw => LaxSlicedPacket::from_ip(data).ok(),
     };
-    let Ok(sliced) = sliced else {
+    // Lax slicing keeps every complete header even when the frame is
+    // shorter than its IP length says (a reduced snaplen).
+    let Some(sliced) = sliced else {
         return out;
     };
 
     let mut vlans = sliced.link_exts.iter().filter_map(|ext| match ext {
-        LinkExtSlice::Vlan(vlan) => Some(vlan.vlan_identifier().value()),
+        LaxLinkExtSlice::Vlan(vlan) => Some(vlan.vlan_identifier().value()),
         _ => None,
     });
     out.vlan = [vlans.next(), vlans.next()];
     // Each VLAN tag names the type that follows it, so the last tag's is
     // the innermost EtherType.
     if let Some(inner) = sliced.link_exts.iter().rev().find_map(|ext| match ext {
-        LinkExtSlice::Vlan(vlan) => Some(vlan.ether_type().0),
+        LaxLinkExtSlice::Vlan(vlan) => Some(vlan.ether_type().0),
         _ => None,
     }) {
         out.ether_type = Some(inner);
     }
 
     match &sliced.net {
-        Some(NetSlice::Ipv4(ip)) => {
+        Some(LaxNetSlice::Ipv4(ip)) => {
             let header = ip.header();
             out.ip_version = Some(4);
             out.src = Some(IpAddr::from(header.source()));
@@ -82,7 +84,7 @@ pub fn frame_headers(data: &[u8], link_type: LinkType) -> FrameHeaders {
             out.ip_protocol = Some(ip.payload().ip_number.0);
             out.fragment = ip.is_payload_fragmented();
         }
-        Some(NetSlice::Ipv6(ip)) => {
+        Some(LaxNetSlice::Ipv6(ip)) => {
             let header = ip.header();
             out.ip_version = Some(6);
             out.src = Some(IpAddr::from(header.source()));
@@ -148,6 +150,42 @@ mod tests {
         let mut out = Vec::new();
         builder(&mut out);
         out
+    }
+
+    #[test]
+    fn a_snaplen_truncated_frame_keeps_its_complete_headers() {
+        for tcp in [true, false] {
+            let frame = build(|out| {
+                let ip = ethernet().ipv4([10, 0, 0, 1], [10, 0, 0, 2], 64);
+                let payload = [0xAAu8; 400];
+                if tcp {
+                    ip.tcp(5000, 443, 7, 1024)
+                        .syn()
+                        .write(out, &payload)
+                        .unwrap()
+                } else {
+                    ip.udp(5353, 53).write(out, &payload).unwrap()
+                }
+            });
+            // Cut inside the payload, as a 96-byte snaplen would.
+            let h = frame_headers(&frame[..96], LinkType::Ethernet);
+            assert_eq!(h.src, Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))));
+            assert_eq!(h.dst_port, Some(if tcp { 443 } else { 53 }));
+            if tcp {
+                assert_eq!(h.tcp_flags, Some(0x02));
+            }
+        }
+        // Cut inside the TCP header: the IP fields stay, no ports.
+        let frame = build(|out| {
+            ethernet()
+                .ipv4([10, 0, 0, 1], [10, 0, 0, 2], 64)
+                .tcp(5000, 443, 7, 1024)
+                .write(out, &[0u8; 100])
+                .unwrap()
+        });
+        let h = frame_headers(&frame[..14 + 20 + 10], LinkType::Ethernet);
+        assert_eq!(h.ip_protocol, Some(6));
+        assert_eq!(h.dst_port, None);
     }
 
     #[test]

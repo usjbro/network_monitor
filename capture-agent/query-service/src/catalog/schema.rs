@@ -153,7 +153,7 @@ fn carry(path: &Path) -> Carried {
     );
     carried.recordings = rows(
         "SELECT recording_id, run_id, segment, sha256, bytes, imported_at_ms, expires_at_ms \
-         FROM recordings",
+         FROM recordings WHERE state <> 'failed'",
     );
     carried
 }

@@ -25,6 +25,25 @@ const FLOW_CACHE_ENTRIES: usize = 65_536;
 /// (measured: about 355 bytes on 1 million mixed frames),
 /// row and indexes, for the cap check before each batch.
 pub const EST_BYTES_PER_FRAME: u64 = 384;
+/// A batch briefly needs room for its pages twice, in the WAL and in the
+/// database (an automatic checkpoint copies them while the WAL stays
+/// allocated), plus index pages it rewrites. Codex measured about 3x the
+/// row estimate for one 5,000-frame batch; reserve 4x.
+pub const WAL_FACTOR: u64 = 4;
+
+/// The room one batch must find under the cap before it starts.
+pub fn batch_reservation(limits: &Limits) -> u64 {
+    limits
+        .batch_frames
+        .saturating_mul(EST_BYTES_PER_FRAME)
+        .saturating_mul(WAL_FACTOR)
+}
+
+/// Copies the WAL into the database and shrinks it to nothing, so a
+/// finished batch's WAL pages stop counting against the cap.
+fn truncate_wal(conn: &Connection) -> rusqlite::Result<()> {
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+}
 
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -310,7 +329,7 @@ pub fn import(
     let mut scanner = BlockScanner::new(input);
     let mut batches: u32 = 0;
 
-    let batch_estimate = limits.batch_frames * EST_BYTES_PER_FRAME;
+    let batch_estimate = batch_reservation(limits);
     let mut tx: Option<Transaction> = None;
     let mut in_batch_frames: u64 = 0;
     let mut in_batch_bytes: u64 = 0;
@@ -334,9 +353,13 @@ pub fn import(
         }
         let resuming = frame < start.frames_indexed;
         if tx.is_none() && !resuming {
+            // The cap is read before the previous batch's WAL is
+            // truncated, so it sees that batch at its largest.
             if room() < batch_estimate {
+                truncate_wal(conn)?;
                 return Ok(Outcome::PausedCap { indexed: frame });
             }
+            truncate_wal(conn)?;
             tx = Some(conn.unchecked_transaction()?);
         }
         match &block.kind {
@@ -434,6 +457,7 @@ pub fn import(
         ],
     )?;
     tx.commit()?;
+    truncate_wal(conn)?;
     Ok(if state == "partial" {
         Outcome::Partial { indexed, total }
     } else {

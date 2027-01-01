@@ -844,3 +844,55 @@ fn an_unreadable_copy_is_kept_for_the_next_scan_not_refused() {
         Handled::Imported(Outcome::Indexed { frames: 5 })
     );
 }
+
+#[test]
+fn each_batch_stays_inside_its_cap_reservation_wal_included() {
+    use netmon_query::catalog::import::{batch_reservation, import};
+    use netmon_query::catalog::preflight::preflight;
+    let env = env("import-wal");
+    let (bytes, _) = agent_file(env.dir.path(), "wal", LinkType::Ethernet, 30_000);
+    env.conn
+        .execute(
+            "INSERT INTO recordings (recording_id, run_id, segment, sha256, bytes, state, \
+             imported_at_ms, expires_at_ms, updated_at_ms) \
+             VALUES (?1, ?2, 0, '', 0, 'importing', 0, 0, 0)",
+            [id(0), RUN.to_string()],
+        )
+        .unwrap();
+    let report = preflight(&bytes[..]).unwrap();
+    let limits = Limits::default();
+    let db = env.dir.path().join("packets.db");
+    let wal = env.dir.path().join("packets.db-wal");
+    let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    // At each cap check: the database, and the WAL the last batch left.
+    let checks = std::cell::RefCell::new(Vec::new());
+    let outcome = import(
+        &env.conn,
+        &id(0),
+        &bytes[..],
+        &report,
+        &limits,
+        || {
+            checks.borrow_mut().push((size(&db), size(&wal)));
+            u64::MAX
+        },
+        now_ms,
+    )
+    .unwrap();
+    assert_eq!(outcome, Outcome::Indexed { frames: 30_000 });
+    checks.borrow_mut().push((size(&db), size(&wal)));
+    let checks = checks.into_inner();
+    assert!(checks.len() >= 6, "{checks:?}");
+    for pair in checks.windows(2) {
+        let ((db_before, _), (db_after, wal_after)) = (pair[0], pair[1]);
+        // The WAL was truncated right after the earlier check, so the batch
+        // at its largest is the database growth plus the WAL it left.
+        let peak = db_after.saturating_sub(db_before) + wal_after;
+        assert!(
+            peak <= batch_reservation(&limits),
+            "a batch needed {peak} bytes; reserved {}",
+            batch_reservation(&limits)
+        );
+    }
+    assert_eq!(size(&wal), 0, "the WAL is truncated when the import ends");
+}

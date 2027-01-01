@@ -59,6 +59,14 @@ fn an_unknown_version_is_moved_aside_and_identities_carried_over() {
             [],
         )
         .unwrap();
+        // A retryable refusal: no private copy, announcement kept.
+        conn.execute(
+            "INSERT INTO recordings (recording_id, run_id, segment, sha256, bytes, state, \
+             reason, imported_at_ms, expires_at_ms, updated_at_ms) \
+             VALUES ('r-0', 'r', 0, 'aa', 10, 'failed', 'source_mismatch', 100, 200, 100)",
+            [],
+        )
+        .unwrap();
         conn.execute(
             "UPDATE meta SET value = '99' WHERE key = 'schemaVersion'",
             [],
@@ -74,6 +82,9 @@ fn an_unknown_version_is_moved_aside_and_identities_carried_over() {
     assert!(aside.exists());
     assert_eq!(count(&conn, "frames"), 0, "no derived row survives");
     assert_eq!(count(&conn, "expected"), 1);
+    // A failed recording isn't carried over as reindexing (it has no copy
+    // to reindex); its announcement is, so a corrected copy still imports.
+    assert_eq!(count(&conn, "recordings"), 1);
     let (state, sha, frames): (String, String, i64) = conn
         .query_row(
             "SELECT state, sha256, frames_indexed FROM recordings WHERE recording_id = 's-3'",
