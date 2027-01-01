@@ -1,3 +1,27 @@
+# KAN-447 done — 2027-01-01
+
+**Shipped:** #447 (`94a1afc`), stage 5 of 5: the macOS installer. KAN-447 (query service part 1) landed in #441 (feed credential), #442 (summary ingest), #443 (serving queries), #446 (Linux installer) and #447. Operator guide: `capture-agent/query-service/packaging/macos/README.md`; acceptance checklist: `capture-agent/query-service/packaging/macos/ACCEPTANCE.md`.
+- `install.sh` (run with sudo) creates the hidden `_netmon-query` account and the `netmon-query` and `netmon-clients` groups, lays out `/Library/Application Support/NetworkMonitor/`, and installs a launchd daemon that runs `netmon-query` inside a deny-by-default `sandbox-exec` profile. `--dry-run`, `--uninstall`, `--tier`, `--operator`.
+- macOS doesn't enforce launchd's memory limit, so `netmon-query` checks its own RSS every 5 s and exits with code 3 over the tier budget; launchd restarts it.
+
+**Checks:**
+- CI all green on the final head: 21 macOS boundary probes (`service-is-sandboxed`, `no-network`, `no-control-token`, `watchdog-under-profile` and more) plus `nothing-left` and `operator-files-kept` after uninstall; the Linux probes; workspace tests; tier targets.
+- James's acceptance on his M3 MacBook Air (macOS 26.6.2): uninstall, dry run, install, 21 probes, tier targets and uninstall all pass. Tier targets passed only on an idle Mac (home p95 109 ms, office 536, datacenter 890); under heavy load (Spotlight, load average 4–20) the office and datacenter series query hit the 5 s deadline. Details in `.ai/TEST_STATUS.md`.
+- Reviews: SonarCloud gate passed, 0 open issues; CodeQL 0 alerts; Codex no findings.
+- main CI on `94a1afc`: all jobs green. main on `d05b2c2` (#450) failed once on KAN-459 and passed on rerun.
+- shellcheck not run (not installed).
+
+**Left open:**
+- KAN-459: `tcp_samples_replay` bulk-transfer test flakes (`tcpSampleRings` 0); failed on #447 and on main `d05b2c2`, passed on rerun.
+- KAN-460 (James decides): the tier-targets CI step misses the office 1,000 ms p95 on slow runners (1,029 ms once); four options in the issue.
+- Also waiting on James: KAN-458 (relay control handshake, wire change); KAN-449 open questions.
+- Stale worktrees `.worktrees/clippy-rust-1-101` and `.worktrees/provenance`, and remote branch `KAN-447-stage4`, all merged; not removed.
+- ESLint 9 is end-of-life (npm deprecation warning); no ticket yet.
+
+**Next:** KAN-327, the capture catalog (opt-in durable index of finished, explicitly granted capture files). Worktree `.worktrees/capture-catalog`, branch `KAN-327-capture-catalog`. The spec is drafted on this branch and reviewed in chat before any code (James, 2026-12-31). First command: `cd .worktrees/capture-catalog && git log --oneline -3`.
+
+---
+
 # KAN-447 stage 4 merged — 2026-12-24
 
 **Shipped:** #446 (`6560aa2`), the Linux installer and the account boundary, stage 4 of 5. Plan: `docs/superpowers/plans/2026-12-23-query-service-stage4-linux-installer.md`. Operator guide: `capture-agent/query-service/packaging/linux/README.md`.
