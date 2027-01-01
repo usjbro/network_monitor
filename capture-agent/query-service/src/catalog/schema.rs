@@ -29,8 +29,11 @@ CREATE TABLE expected (
 -- The catalog. state: importing, indexed, partial, paused, failed,
 -- reindexing. reason: why a state isn't indexed (frame_limit, cap, a
 -- preflight refusal code, source_mismatch).
+-- rec: a small number for the recording, the key of every row derived
+-- from it (the text name would be repeated in every frame and index).
 CREATE TABLE recordings (
-    recording_id TEXT PRIMARY KEY,
+    rec INTEGER PRIMARY KEY AUTOINCREMENT,
+    recording_id TEXT NOT NULL UNIQUE,
     run_id TEXT NOT NULL, segment INTEGER NOT NULL,
     sha256 TEXT NOT NULL, bytes INTEGER NOT NULL,
     state TEXT NOT NULL, reason TEXT,
@@ -44,34 +47,37 @@ CREATE TABLE recordings (
 );
 
 CREATE TABLE sections (
-    recording_id TEXT NOT NULL, section_ordinal INTEGER NOT NULL,
+    rec INTEGER NOT NULL, section_ordinal INTEGER NOT NULL,
     block_offset INTEGER NOT NULL,
-    PRIMARY KEY (recording_id, section_ordinal)
+    PRIMARY KEY (rec, section_ordinal)
 ) WITHOUT ROWID;
 
 CREATE TABLE interfaces (
-    recording_id TEXT NOT NULL, section_ordinal INTEGER NOT NULL,
+    rec INTEGER NOT NULL, section_ordinal INTEGER NOT NULL,
     interface_ordinal INTEGER NOT NULL,
     link_type INTEGER NOT NULL, snaplen INTEGER NOT NULL, name TEXT,
-    PRIMARY KEY (recording_id, section_ordinal, interface_ordinal)
+    PRIMARY KEY (rec, section_ordinal, interface_ordinal)
 ) WITHOUT ROWID;
 
 -- A flow: the recording, IP version and protocol, and its two endpoints
--- in a fixed order (a <= b by address, then port).
+-- in a fixed order (a <= b by address, then port). A host's frames are
+-- found through its flows (flows_a, flows_b), then frames_flow.
 CREATE TABLE flows (
-    recording_id TEXT NOT NULL, flow_id INTEGER NOT NULL,
+    rec INTEGER NOT NULL, flow_id INTEGER NOT NULL,
     ip_version INTEGER NOT NULL, ip_protocol INTEGER NOT NULL,
     a_addr BLOB NOT NULL, a_port INTEGER, b_addr BLOB NOT NULL, b_port INTEGER,
-    PRIMARY KEY (recording_id, flow_id)
+    PRIMARY KEY (rec, flow_id)
 ) WITHOUT ROWID;
 CREATE UNIQUE INDEX flows_key ON flows
-    (recording_id, ip_version, ip_protocol, a_addr, a_port, b_addr, b_port);
+    (rec, ip_version, ip_protocol, a_addr, a_port, b_addr, b_port);
+CREATE INDEX flows_a ON flows (rec, a_addr);
+CREATE INDEX flows_b ON flows (rec, b_addr);
 
 -- The stored-field allowlist (spec section 4), minus the decoder label
 -- (KAN-618). Addresses are 4 or 16 raw bytes. flow_dir: 0 when this
 -- frame's source is the flow's a endpoint, 1 when it's b.
 CREATE TABLE frames (
-    recording_id TEXT NOT NULL, frame_ordinal INTEGER NOT NULL,
+    rec INTEGER NOT NULL, frame_ordinal INTEGER NOT NULL,
     ts_ns INTEGER NOT NULL, captured_len INTEGER NOT NULL,
     original_len INTEGER NOT NULL,
     section_ordinal INTEGER NOT NULL, interface_ordinal INTEGER NOT NULL,
@@ -84,12 +90,10 @@ CREATE TABLE frames (
     tcp_flags INTEGER, tcp_seq INTEGER, tcp_ack INTEGER,
     icmp_type INTEGER, icmp_code INTEGER,
     flow_id INTEGER, flow_dir INTEGER,
-    PRIMARY KEY (recording_id, frame_ordinal)
+    PRIMARY KEY (rec, frame_ordinal)
 ) WITHOUT ROWID;
-CREATE INDEX frames_time ON frames (recording_id, ts_ns, frame_ordinal);
-CREATE INDEX frames_flow ON frames (recording_id, flow_id, frame_ordinal);
-CREATE INDEX frames_src ON frames (recording_id, src_addr, frame_ordinal);
-CREATE INDEX frames_dst ON frames (recording_id, dst_addr, frame_ordinal);
+CREATE INDEX frames_time ON frames (rec, ts_ns);
+CREATE INDEX frames_flow ON frames (rec, flow_id);
 ";
 
 /// How `open` found the file.

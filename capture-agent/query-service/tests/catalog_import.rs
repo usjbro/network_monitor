@@ -110,7 +110,8 @@ fn frames(conn: &Connection, segment: u32) -> i64 {
     count(
         conn,
         &format!(
-            "SELECT count(*) FROM frames WHERE recording_id = '{}'",
+            "SELECT count(*) FROM frames JOIN recordings USING (rec) \
+             WHERE recording_id = '{}'",
             id(segment)
         ),
     )

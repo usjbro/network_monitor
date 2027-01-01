@@ -53,9 +53,10 @@ fn an_unknown_version_is_moved_aside_and_identities_carried_over() {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO frames (recording_id, frame_ordinal, ts_ns, captured_len, original_len, \
+            "INSERT INTO frames (rec, frame_ordinal, ts_ns, captured_len, original_len, \
              section_ordinal, interface_ordinal, block_offset, block_len, link_type, fragment) \
-             VALUES ('s-3', 0, 1, 1, 1, 0, 0, 0, 32, 1, 0)",
+             VALUES ((SELECT rec FROM recordings WHERE recording_id = 's-3'), \
+             0, 1, 1, 1, 0, 0, 0, 32, 1, 0)",
             [],
         )
         .unwrap();

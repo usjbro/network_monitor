@@ -21,14 +21,14 @@ pub const MAX_INTERFACE_NAME_BYTES: usize = 256;
 /// A flow-ID cache past this many entries is cleared (the database holds
 /// the truth; the cache only saves lookups).
 const FLOW_CACHE_ENTRIES: usize = 65_536;
-/// A rough upper bound on what one indexed frame adds to `packets.db`
-/// (measured: about 355 bytes on 1 million mixed frames),
-/// row and indexes, for the cap check before each batch.
-pub const EST_BYTES_PER_FRAME: u64 = 384;
+/// A rough upper bound on what one indexed frame adds to `packets.db`,
+/// row and indexes, for the cap check before each batch (measured: about
+/// 110 bytes on 1 million mixed frames).
+pub const EST_BYTES_PER_FRAME: u64 = 160;
 /// A batch briefly needs room for its pages twice, in the WAL and in the
 /// database (an automatic checkpoint copies them while the WAL stays
-/// allocated), plus index pages it rewrites. Codex measured about 3x the
-/// row estimate for one 5,000-frame batch; reserve 4x.
+/// allocated), plus index pages it rewrites. One 5,000-frame batch peaks
+/// at roughly 2x to 3x its rows' final size; reserve 4x.
 pub const WAL_FACTOR: u64 = 4;
 
 /// The room one batch must find under the cap before it starts.
@@ -109,6 +109,7 @@ impl std::error::Error for ImportError {}
 
 /// Where a recording's import stands, from its catalog row.
 struct Progress {
+    rec: i64,
     frames_indexed: u64,
     first_ts_ns: Option<i64>,
     last_ts_ns: Option<i64>,
@@ -116,22 +117,23 @@ struct Progress {
 }
 
 fn progress(conn: &Connection, id: &str) -> rusqlite::Result<Progress> {
-    let (frames_indexed, first_ts_ns, last_ts_ns): (i64, Option<i64>, Option<i64>) = conn
+    let (rec, frames_indexed, first_ts_ns, last_ts_ns): (i64, i64, Option<i64>, Option<i64>) = conn
         .query_row(
-            "SELECT checkpoint_frame, first_ts_ns, last_ts_ns FROM recordings \
+            "SELECT rec, checkpoint_frame, first_ts_ns, last_ts_ns FROM recordings \
              WHERE recording_id = ?1",
             params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
     let max_flow: Option<i64> = conn
         .query_row(
-            "SELECT max(flow_id) FROM flows WHERE recording_id = ?1",
-            params![id],
+            "SELECT max(flow_id) FROM flows WHERE rec = ?1",
+            params![rec],
             |r| r.get(0),
         )
         .optional()?
         .flatten();
     Ok(Progress {
+        rec,
         frames_indexed: frames_indexed as u64,
         first_ts_ns,
         last_ts_ns,
@@ -158,7 +160,7 @@ impl Flows {
     fn id(
         &mut self,
         tx: &Transaction,
-        id: &str,
+        rec: i64,
         version: u8,
         protocol: u8,
         src: (Vec<u8>, Option<u16>),
@@ -175,10 +177,10 @@ impl Flows {
         }
         let existing: Option<i64> = tx
             .query_row(
-                "SELECT flow_id FROM flows WHERE recording_id = ?1 AND ip_version = ?2 \
+                "SELECT flow_id FROM flows WHERE rec = ?1 AND ip_version = ?2 \
                  AND ip_protocol = ?3 AND a_addr = ?4 AND a_port IS ?5 AND b_addr = ?6 \
                  AND b_port IS ?7",
-                params![id, key.0, key.1, key.2, key.3, key.4, key.5],
+                params![rec, key.0, key.1, key.2, key.3, key.4, key.5],
                 |r| r.get(0),
             )
             .optional()?;
@@ -189,7 +191,7 @@ impl Flows {
                 self.next_id += 1;
                 tx.execute(
                     "INSERT INTO flows VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![id, flow, key.0, key.1, key.2, key.3, key.4, key.5],
+                    params![rec, flow, key.0, key.1, key.2, key.3, key.4, key.5],
                 )?;
                 flow
             }
@@ -219,7 +221,7 @@ fn truncate_name(name: Option<String>) -> Option<String> {
 fn insert_frame(
     tx: &Transaction,
     flows: &mut Flows,
-    id: &str,
+    rec: i64,
     ordinal: u64,
     section: u32,
     offset: u64,
@@ -241,7 +243,7 @@ fn insert_frame(
     let flow = match (h.ip_version, h.ip_protocol, &src, &dst) {
         (Some(v), Some(p), Some(s), Some(d)) => Some(flows.id(
             tx,
-            id,
+            rec,
             v,
             p,
             (s.clone(), h.src_port),
@@ -253,7 +255,7 @@ fn insert_frame(
         "INSERT OR IGNORE INTO frames VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, \
          ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
         params![
-            id,
+            rec,
             ordinal as i64,
             packet.timestamp_ns as i64,
             packet.data.len() as i64,
@@ -368,7 +370,7 @@ pub fn import(
                 if let Some(tx) = &tx {
                     tx.execute(
                         "INSERT OR IGNORE INTO sections VALUES (?1, ?2, ?3)",
-                        params![id, section, block.offset as i64],
+                        params![start.rec, section, block.offset as i64],
                     )?;
                 }
             }
@@ -383,7 +385,7 @@ pub fn import(
                     tx.execute(
                         "INSERT OR IGNORE INTO interfaces VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                         params![
-                            id,
+                            start.rec,
                             section,
                             ordinal,
                             link_type_raw,
@@ -399,7 +401,7 @@ pub fn import(
                     insert_frame(
                         tx,
                         &mut flows,
-                        id,
+                        start.rec,
                         frame,
                         section,
                         block.offset,
@@ -468,21 +470,28 @@ pub fn import(
 /// Deletes every indexed row of a recording (not its catalog row), in
 /// batches, for a file that failed part way.
 pub fn delete_rows(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    let rec: Option<i64> = conn
+        .query_row(
+            "SELECT rec FROM recordings WHERE recording_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(rec) = rec else {
+        return Ok(());
+    };
     loop {
         let n = conn.execute(
-            "DELETE FROM frames WHERE recording_id = ?1 AND frame_ordinal IN \
-             (SELECT frame_ordinal FROM frames WHERE recording_id = ?1 LIMIT 10000)",
-            params![id],
+            "DELETE FROM frames WHERE rec = ?1 AND frame_ordinal IN \
+             (SELECT frame_ordinal FROM frames WHERE rec = ?1 LIMIT 10000)",
+            params![rec],
         )?;
         if n == 0 {
             break;
         }
     }
     for table in ["flows", "interfaces", "sections"] {
-        conn.execute(
-            &format!("DELETE FROM {table} WHERE recording_id = ?1"),
-            params![id],
-        )?;
+        conn.execute(&format!("DELETE FROM {table} WHERE rec = ?1"), params![rec])?;
     }
     Ok(())
 }
