@@ -223,6 +223,16 @@ inbox _netmon-query:netmon-clients:1770"
   else
     fail inbox-usable "the account couldn't use $root/inbox under the profile"
   fi
+  # ...and reads and deletes a handover file as the relay leaves it: the
+  # operator's, group netmon-clients, 0640.
+  local handover="$root/inbox/boundary-handover-$$.pcapng"
+  sudo install -m 0640 -o "$USER" -g netmon-clients /dev/null "$handover"
+  if account_sandboxed /bin/cat "$handover" >/dev/null && account_sandboxed /bin/rm "$handover"; then
+    pass inbox-reads-handover
+  else
+    fail inbox-reads-handover "the account couldn't read and delete an operator-owned 0640 handover file"
+  fi
+  sudo rm -f "$handover"
   sandbox_denies no-loopback-other-port /usr/bin/nc -v -z -G 3 127.0.0.1 22
   for target in "$control_token" "$fixtures/server.key"; do
     if (cd / && sudo -u _netmon-query python3 - read-denied "$target" <"$probes") >/dev/null; then

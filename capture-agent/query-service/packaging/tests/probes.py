@@ -12,6 +12,7 @@ prints one line and exits 0 when its expectation holds.
   sandboxed PID                    the process is sandboxed (macOS)
   pcap OUT                         writes a one-frame pcap for the agent
   inbox-rw DIR                     creates, reads and deletes a file in DIR
+  read-delete PATH                 reads PATH (someone else's) and deletes it
 """
 import hashlib, hmac, json, os, secrets, socket, struct, sys, time
 
@@ -132,7 +133,21 @@ def inbox_rw(directory):
     return 0 if ok else 1
 
 
-PROBES = {"inbox-rw": inbox_rw, "read-denied": read_denied, "capture-denied": capture_denied, "feed": feed,
+def read_delete(path):
+    """KAN-327: the service reads a handover file the operator owns
+    (group netmon-clients, 0640) and can delete it."""
+    try:
+        with open(path, "rb") as f:
+            f.read(1)
+        os.remove(path)
+    except OSError as e:
+        print("DENIED", e.__class__.__name__)
+        return 1
+    print("read and deleted")
+    return 0
+
+
+PROBES = {"inbox-rw": inbox_rw, "read-delete": read_delete, "read-denied": read_denied, "capture-denied": capture_denied, "feed": feed,
           "query": query, "sandboxed": sandboxed, "pcap": pcap}
 
 if __name__ == "__main__":

@@ -42,7 +42,7 @@ Check the service with `systemctl status netmon-query` and `journalctl -u netmon
 | `query/` | `netmon-query:netmon-query` | 0700 | The summary database and `config.json` |
 | `run/` | `netmon-query:netmon-clients` | 2750 | The query socket (`query.sock`, 0660) |
 | `feed/` | operator:`netmon-query` | 2750 | The agent writes its feed token here |
-| `inbox/` | `netmon-query:netmon-clients` | 1770 | Capture files handed over for indexing (KAN-327); the service reads them and deletes refused ones |
+| `inbox/` | `netmon-query:netmon-clients` | 1770 | Capture files handed over for indexing (KAN-327): the operator's, group `netmon-clients`, 0640. The service account is also in `netmon-clients` so it can read them (the group grants it nothing else); it deletes refused ones |
 
 Plus the binary at `/usr/local/lib/network-monitor/netmon-query` and the unit at `/etc/systemd/system/netmon-query.service`.
 

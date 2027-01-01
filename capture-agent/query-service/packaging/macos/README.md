@@ -40,7 +40,7 @@ Check the service with `sudo launchctl print system/com.network-monitor.netmon-q
 | `query/` | `_netmon-query:netmon-query` | 0700 | The summary database and `config.json` |
 | `run/` | `_netmon-query:netmon-clients` | 2750 | The query socket (`query.sock`, 0660) |
 | `feed/` | operator:`netmon-query` | 2750 | The agent writes its feed token here |
-| `inbox/` | `_netmon-query:netmon-clients` | 1770 | Capture files handed over for indexing (KAN-327); the service reads them and deletes refused ones |
+| `inbox/` | `_netmon-query:netmon-clients` | 1770 | Capture files handed over for indexing (KAN-327): the operator's, group `netmon-clients`, 0640. The service account is also in `netmon-clients` so it can read them (the group grants it nothing else); it deletes refused ones |
 
 Also:
 - the binary and the sandbox profile, `/usr/local/lib/network-monitor/netmon-query` and `netmon-query.sb`;

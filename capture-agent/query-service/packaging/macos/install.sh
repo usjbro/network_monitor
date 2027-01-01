@@ -349,6 +349,14 @@ do_install() {
   else
     act "add $operator to $CLIENTS" dseditgroup -o edit -a "$operator" -t user "$CLIENTS"
   fi
+  # KAN-327: the relay's handover files in inbox/ are the operator's, group
+  # $CLIENTS, 0640. The service reads them through this group; it grants
+  # nothing else (run/ is the service's own).
+  if in_clients "$ACCOUNT"; then
+    echo "ok $ACCOUNT in $CLIENTS"
+  else
+    act "add $ACCOUNT to $CLIENTS" dseditgroup -o edit -a "$ACCOUNT" -t user "$CLIENTS"
+  fi
 
   act "dir $root root:wheel 0755" ensure_dir "$root" root wheel 0755
   act "dir $root/query $ACCOUNT:$GROUP 0700" ensure_dir "$root/query" "$ACCOUNT" "$GROUP" 0700
