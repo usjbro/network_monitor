@@ -166,11 +166,9 @@ fn refuse(
     let _ = std::fs::remove_file(capture_path(paths, id));
     delete_rows(conn, id)?;
     conn.execute(
-        "INSERT INTO recordings (recording_id, run_id, segment, sha256, bytes, state, reason, \
-         imported_at_ms, expires_at_ms, updated_at_ms) \
-         VALUES (?1, ?2, ?3, ?4, ?5, 'failed', ?6, ?7, ?8, ?7) \
-         ON CONFLICT (recording_id) DO UPDATE SET state = 'failed', reason = excluded.reason, \
-         updated_at_ms = excluded.updated_at_ms",
+        "INSERT OR REPLACE INTO recordings (recording_id, run_id, segment, sha256, bytes, \
+         state, reason, imported_at_ms, expires_at_ms, updated_at_ms) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 'failed', ?6, ?7, ?8, ?7)",
         params![
             id,
             known.run_id,
@@ -214,7 +212,9 @@ fn copy_hashing(input: &mut File, out: &mut File, known: &Expected) -> Result<bo
     let mut total = 0u64;
     let mut limited = input.take(known.bytes + 1);
     loop {
-        let n = limited.read(&mut buf).map_err(|_| TakeError::NotRegular)?;
+        let n = limited
+            .read(&mut buf)
+            .map_err(|e| TakeError::Io(e.kind()))?;
         if n == 0 {
             break;
         }
@@ -244,8 +244,14 @@ fn private_matches(path: &Path, known: &Expected) -> bool {
 fn take_copy(paths: &Paths, known: &Expected) -> Result<(), TakeError> {
     let id = known.recording_id.as_str();
     let source = paths.inbox.join(inbox_name(id));
-    let mut input = open_no_follow(&source).map_err(|_| TakeError::NotRegular)?;
-    let size = input.metadata().map_err(|_| TakeError::NotRegular)?.len();
+    let mut input = open_no_follow(&source).map_err(|e| {
+        if e.raw_os_error() == Some(libc::ELOOP) || e.kind() == std::io::ErrorKind::InvalidInput {
+            TakeError::NotRegular
+        } else {
+            TakeError::Io(e.kind())
+        }
+    })?;
+    let size = input.metadata().map_err(|e| TakeError::Io(e.kind()))?.len();
     if size != known.bytes {
         return Err(TakeError::Mismatch);
     }
@@ -331,6 +337,9 @@ impl Inbox {
             if in_inbox {
                 let _ = std::fs::remove_file(self.inbox_copy(id));
             }
+            if announced.is_some() {
+                expected::remove(conn, id)?;
+            }
             self.first_seen.remove(id);
             return Ok(Handled::Done);
         }
@@ -384,14 +393,12 @@ impl Inbox {
     /// announcement.
     fn start(&self, conn: &Connection, known: &Expected, now: u64) -> rusqlite::Result<()> {
         let id = known.recording_id.as_str();
+        delete_rows(conn, id)?;
         {
             conn.execute(
-                "INSERT INTO recordings (recording_id, run_id, segment, sha256, bytes, state, \
+                "INSERT OR REPLACE INTO recordings (recording_id, run_id, segment, sha256, bytes, state, \
                  imported_at_ms, expires_at_ms, updated_at_ms) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'importing', ?6, ?7, ?6) \
-                 ON CONFLICT (recording_id) DO UPDATE SET state = 'importing', reason = NULL, \
-                 frames_indexed = 0, checkpoint_frame = 0, checkpoint_offset = 0, \
-                 updated_at_ms = excluded.updated_at_ms",
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'importing', ?6, ?7, ?6)",
                 params![
                     id,
                     known.run_id,
@@ -530,13 +537,17 @@ impl Inbox {
         let mut stmt = conn.prepare(
             "SELECT e.recording_id FROM expected e \
              LEFT JOIN recordings r ON r.recording_id = e.recording_id \
-             WHERE r.state IS NULL OR r.state = 'failed' ORDER BY e.seen_at_ms, e.recording_id",
+             ORDER BY (r.state IN ('indexed', 'partial')) DESC, e.seen_at_ms, e.recording_id",
         )?;
         let announced: Vec<String> = stmt
             .query_map([], |r| r.get(0))?
             .filter_map(Result::ok)
+            // (3) Only a regular file (or our own copy left by a crash) is
+            // work; a directory or other entry under the name is skipped
+            // until it's replaced, so it can't hold a slot.
             .filter(|id: &String| {
-                std::fs::symlink_metadata(self.paths.inbox.join(inbox_name(id))).is_ok()
+                std::fs::symlink_metadata(self.paths.inbox.join(inbox_name(id)))
+                    .is_ok_and(|m| m.file_type().is_file())
                     || std::fs::symlink_metadata(capture_path(&self.paths, id)).is_ok()
             })
             .take(MAX_NEW_PER_SCAN)
@@ -568,10 +579,14 @@ impl Inbox {
 
         let mut handled = Vec::new();
         for id in ids {
-            let outcome = self.handle(conn, &id, now_ms)?;
-            handled.push((id, outcome));
+            match self.handle(conn, &id, now_ms) {
+                Ok(outcome) => handled.push((id, outcome)),
+                Err(e) => eprintln!("netmon-query: capture {id}: {e}; retrying next scan"),
+            }
         }
-        self.sweep_captures(conn)?;
+        if let Err(e) = self.sweep_captures(conn) {
+            eprintln!("netmon-query: catalog sweep: {e}");
+        }
         Ok(handled)
     }
 

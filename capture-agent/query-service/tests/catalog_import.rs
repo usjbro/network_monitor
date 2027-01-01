@@ -744,3 +744,103 @@ fn an_inbox_too_full_to_count_leaves_no_room() {
     let handled = env.inbox.scan(&env.conn, &now_ms).unwrap();
     assert_eq!(handled[0], (id(0), Handled::NoRoom));
 }
+
+#[test]
+fn a_reannounced_recording_keeps_only_the_new_identity() {
+    let mut env = env("import-reannounce");
+    let (first, n1) = agent_file(env.dir.path(), "re1", LinkType::Ethernet, 6);
+    announce(&env, 0, &first, n1);
+    let mut wrong = first.clone();
+    let at = wrong.len() - 20;
+    wrong[at] ^= 1;
+    deliver(&env, 0, &wrong);
+    assert!(matches!(
+        run(&mut env, 0, &Limits::default()),
+        Handled::Refused { .. }
+    ));
+    // The agent announces different bytes under the same name.
+    let (second, n2) = agent_file(env.dir.path(), "re2", LinkType::Ethernet, 9);
+    announce(&env, 0, &second, n2);
+    deliver(&env, 0, &second);
+    assert_eq!(
+        run(&mut env, 0, &Limits::default()),
+        Handled::Imported(Outcome::Indexed { frames: 9 })
+    );
+    let (sha, len): (String, i64) = env
+        .conn
+        .query_row(
+            "SELECT sha256, bytes FROM recordings WHERE recording_id = ?1",
+            [id(0)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (sha, len as usize),
+        (hash(&second[..]).unwrap().1, second.len())
+    );
+}
+
+#[test]
+fn a_second_copy_of_an_indexed_recording_is_deleted() {
+    let mut env = env("import-dup");
+    let (bytes, written) = agent_file(env.dir.path(), "dup", LinkType::Ethernet, 4);
+    announce(&env, 0, &bytes, written);
+    deliver(&env, 0, &bytes);
+    run(&mut env, 0, &Limits::default());
+    announce(&env, 0, &bytes, written);
+    deliver(&env, 0, &bytes);
+    env.inbox.scan(&env.conn, &now_ms).unwrap();
+    assert!(
+        !copy_path(&env, 0).exists(),
+        "the duplicate leaves the inbox"
+    );
+    assert_eq!(count(&env.conn, "SELECT count(*) FROM expected"), 0);
+    assert_eq!(state(&env.conn, 0).0, "indexed");
+}
+
+#[test]
+fn a_directory_under_an_announced_name_holds_no_slot() {
+    let mut env = env("import-dirs");
+    for segment in 0..netmon_query::catalog::inbox::MAX_NEW_PER_SCAN as u32 {
+        let (b, n) = agent_file(
+            env.dir.path(),
+            &format!("d{segment}"),
+            LinkType::Ethernet,
+            1,
+        );
+        announce(&env, segment, &b, n);
+        std::fs::create_dir(copy_path(&env, segment)).unwrap();
+    }
+    let late = netmon_query::catalog::inbox::MAX_NEW_PER_SCAN as u32;
+    let (bytes, written) = agent_file(env.dir.path(), "late", LinkType::Ethernet, 3);
+    announce(&env, late, &bytes, written);
+    deliver(&env, late, &bytes);
+    let handled = env.inbox.scan(&env.conn, &now_ms).unwrap();
+    assert_eq!(
+        handled,
+        vec![(id(late), Handled::Imported(Outcome::Indexed { frames: 3 }))]
+    );
+    assert_eq!(count(&env.conn, "SELECT count(*) FROM recordings"), 1);
+}
+
+#[test]
+fn an_unreadable_copy_is_kept_for_the_next_scan_not_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut env = env("import-eacces");
+    let (bytes, written) = agent_file(env.dir.path(), "eacces", LinkType::Ethernet, 5);
+    announce(&env, 0, &bytes, written);
+    deliver(&env, 0, &bytes);
+    let path = copy_path(&env, 0);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&path).is_ok() {
+        return; // running as root: permissions don't apply
+    }
+    assert_eq!(run(&mut env, 0, &Limits::default()), Handled::NoRoom);
+    assert!(path.exists());
+    assert_eq!(count(&env.conn, "SELECT count(*) FROM recordings"), 0);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    assert_eq!(
+        run(&mut env, 0, &Limits::default()),
+        Handled::Imported(Outcome::Indexed { frames: 5 })
+    );
+}
