@@ -11,6 +11,7 @@ prints one line and exits 0 when its expectation holds.
   query SOCKET                     prints the answer's status, or no-answer
   sandboxed PID                    the process is sandboxed (macOS)
   pcap OUT                         writes a one-frame pcap for the agent
+  inbox-rw DIR                     creates, reads and deletes a file in DIR
 """
 import hashlib, hmac, json, os, secrets, socket, struct, sys, time
 
@@ -114,7 +115,24 @@ def pcap(out_path):
     return 0
 
 
-PROBES = {"read-denied": read_denied, "capture-denied": capture_denied, "feed": feed,
+def inbox_rw(directory):
+    """KAN-327: the service can take a handed-over capture file: read it,
+    and delete a refused one."""
+    path = os.path.join(directory, "boundary-probe-%d.tmp" % os.getpid())
+    try:
+        with open(path, "xb") as out:
+            out.write(b"probe")
+        with open(path, "rb") as f:
+            ok = f.read() == b"probe"
+        os.remove(path)
+    except OSError as e:
+        print("DENIED", e.__class__.__name__)
+        return 1
+    print("inbox usable" if ok else "READ-MISMATCH")
+    return 0 if ok else 1
+
+
+PROBES = {"inbox-rw": inbox_rw, "read-denied": read_denied, "capture-denied": capture_denied, "feed": feed,
           "query": query, "sandboxed": sandboxed, "pcap": pcap}
 
 if __name__ == "__main__":

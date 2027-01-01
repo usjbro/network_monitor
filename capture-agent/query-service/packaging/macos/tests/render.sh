@@ -64,6 +64,7 @@ has "$profile" '(param "ROOT")'
 has "$profile" '(param "BINARY")'
 has "$profile" '(allow file-read-metadata (literal "/Library/Application Support/NetworkMonitor") (literal "/Library/Application Support") (literal "/Library") (literal "/"))'
 has "$(bash "$installer" --print-profile --root /srv/NetworkMonitor)" '(allow file-read-metadata (literal "/srv/NetworkMonitor") (literal "/srv") (literal "/"))'
+has "$profile" '(subpath (under-root "/inbox"))'
 lacks "$profile" "(allow default)"
 lacks "$profile" '(subpath "/Users")'
 lacks "$profile" '(subpath "/")'

@@ -40,7 +40,7 @@ Check the service with `sudo launchctl print system/com.network-monitor.netmon-q
 | `query/` | `_netmon-query:netmon-query` | 0700 | The summary database and `config.json` |
 | `run/` | `_netmon-query:netmon-clients` | 2750 | The query socket (`query.sock`, 0660) |
 | `feed/` | operator:`netmon-query` | 2750 | The agent writes its feed token here |
-| `inbox/` | `_netmon-query:netmon-clients` | 1770 | Reserved for recording handover (KAN-327) |
+| `inbox/` | `_netmon-query:netmon-clients` | 1770 | Capture files handed over for indexing (KAN-327); the service reads them and deletes refused ones |
 
 Also:
 - the binary and the sandbox profile, `/usr/local/lib/network-monitor/netmon-query` and `netmon-query.sb`;
@@ -52,7 +52,7 @@ Also:
 
 launchd starts the service through `sandbox-exec` with a profile that denies everything by default. On top of Apple's standard daemon base (`system.sb`, which allows the system libraries and frameworks any process needs, never user files), it allows only:
 - reading the binary;
-- reading and writing `query/` and `run/`;
+- reading and writing `query/`, `run/` and `inbox/` (capture files handed over, KAN-327);
 - reading `feed/agent-feed-token`;
 - the file metadata (owner, mode, type, never contents) of the root and its parent folders, which SQLite checks;
 - serving `run/query.sock`;

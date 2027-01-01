@@ -146,6 +146,8 @@ inbox netmon-query:netmon-clients:1770"
     fi
   done
   if as_account capture-denied <"$probes"; then pass no-capture-device; else fail no-capture-device "the account opened AF_PACKET"; fi
+  # KAN-327: the service can read, and delete, a file handed over in inbox/.
+  if as_account inbox-rw "$root/inbox" <"$probes"; then pass inbox-usable; else fail inbox-usable "the account couldn't use $root/inbox in the sandbox"; fi
 
   # A control line on the feed closes it (service stopped: the feed slot is free).
   sudo systemctl stop netmon-query

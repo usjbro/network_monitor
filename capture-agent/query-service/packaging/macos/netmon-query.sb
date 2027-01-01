@@ -5,7 +5,8 @@
 ;;
 ;; Deny by default. Allowed: what any process needs to start (Apple's
 ;; system.sb: dyld, system libraries and frameworks, never user files), the
-;; binary, read/write of ROOT/query and ROOT/run, read of the feed token,
+;; binary, read/write of ROOT/query, ROOT/run and ROOT/inbox (KAN-327: capture
+;; files the relay hands over), read of the feed token,
 ;; the query socket, and one outbound connection: the agent on 127.0.0.1:9990.
 (version 1)
 (deny default)
@@ -22,7 +23,8 @@
 
 (allow file-read* file-write*
   (subpath (under-root "/query"))
-  (subpath (under-root "/run")))
+  (subpath (under-root "/run"))
+  (subpath (under-root "/inbox")))
 (allow file-read-data (literal (under-root "/feed/agent-feed-token")))
 
 (allow network-bind network-inbound
