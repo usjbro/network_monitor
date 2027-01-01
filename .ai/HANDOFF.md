@@ -1,3 +1,19 @@
+# KAN-327 stage 1 merged — 2027-01-01
+
+**Shipped:** #451 (`3433648`), stage 1 of 4 of the capture catalog. Spec (approved, all seven decisions): `docs/superpowers/specs/2027-01-01-capture-catalog-design.md`.
+- The agent sends `capture_file_finalized` for each capture file it closes cleanly: run id (v4 UUID per start), segment, size, SHA-256 hashed while writing, packet count, first/last packet time, the file's own backpressure drops, and the reason (stopped, rotated, autostop, lowDisk). A torn file (any failed write) is kept on disk but not announced.
+- The feed carries it with `path` removed; `netmon-query` parses it as a stream event and skips unknown types instead of dropping the connection. Upgrade `netmon-query` before or with the agent.
+
+**Checks:** CI all green on `401257b` (live capture-file test and real-binary feed tests ran there); SonarCloud 0 issues; CodeQL and Snyk pass; security review no findings. main CI green on `3433648`. Locally, real-agent replay tests can't run while James's agent holds 127.0.0.1:9990.
+
+**Follow-up on this branch:** Codex's second #451 finding: when a rotation opened the next file but the old one wasn't reported (torn or rename failed), the per-file drop baseline didn't move, so the next file's event counted both files' drops. `ring::Tick` now says `rotated`, and the writer resets the baseline. (Codex's first finding, failed writes, was already fixed in `401257b`.)
+
+**Left open:** unchanged from the KAN-447 entry below (KAN-459, KAN-460, KAN-458, KAN-449, stale worktrees, ESLint 9). `lib/__tests__/fixtures/agent-wire-samples.jsonl` can be regenerated from a real agent once port 9990 is free.
+
+**Next:** KAN-327 stage 2, the importer: `netmon-query` verifies inbox files against the size and hash from its own feed (keyed by run id and segment, never the file name or a sidecar), bounded preflight, resumable import into `packets.db`.
+
+---
+
 # KAN-447 done — 2027-01-01
 
 **Shipped:** #447 (`94a1afc`), stage 5 of 5: the macOS installer. KAN-447 (query service part 1) landed in #441 (feed credential), #442 (summary ingest), #443 (serving queries), #446 (Linux installer) and #447. Operator guide: `capture-agent/query-service/packaging/macos/README.md`; acceptance checklist: `capture-agent/query-service/packaging/macos/ACCEPTANCE.md`.
