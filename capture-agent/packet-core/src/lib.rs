@@ -4,5 +4,6 @@
 //! and decryption code out of it). `capture_agent` re-exports both modules
 //! under their old paths.
 
+pub mod headers;
 pub mod parse;
 pub mod pcapng;
