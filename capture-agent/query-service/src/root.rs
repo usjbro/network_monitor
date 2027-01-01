@@ -47,6 +47,16 @@ impl QueryRoot {
         self.query_dir().join("summaries.db")
     }
 
+    /// KAN-327: the packet index, separate from the summary history.
+    pub fn packets_db_path(&self) -> PathBuf {
+        self.query_dir().join("packets.db")
+    }
+
+    /// KAN-327: where the relay hands capture files over.
+    pub fn inbox_dir(&self) -> PathBuf {
+        self.root.join("inbox")
+    }
+
     pub fn config_path(&self) -> PathBuf {
         self.query_dir().join("config.json")
     }
