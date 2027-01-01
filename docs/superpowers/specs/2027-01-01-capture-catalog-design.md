@@ -1,6 +1,6 @@
 # Capture Catalog and Packet Index (KAN-327) — Design Spec
 
-**Status:** draft for James's review (2027-01-01). Nothing here is approved until James says so in chat.
+**Status:** approved by James in chat on 2027-01-01, all seven decisions below included.
 
 **Issue:** KAN-327, "Opt-in capture catalog and durable packet index". Blocks KAN-328 (the query planner across summaries and packets).
 
@@ -188,7 +188,7 @@ Each stage is its own PR, as KAN-447 was. The plan for each goes to James with i
 | 3 | The relay handover route, the capture-panel control and the Recordings list |
 | 4 | `recordings` and `packets` queries, paired deletion, the 72-hour expiry, the shared cap, and the load test |
 
-## Decisions for James
+## Decisions (approved by James, 2027-01-01)
 
 1. **The stage split** above (four PRs).
 2. **The relay does the copy** (no separate broker process), as in section 2.
