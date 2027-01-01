@@ -39,7 +39,7 @@ Behind `AGENT_FEED_CREDENTIAL=1` (exactly `1`; off by default) the agent publish
 
   A plain `authenticate` line carrying the feed token is refused, like any wrong token. The control handshake and its acknowledgement are unchanged; the relay's control connection still sends its token (a follow-up gives it this handshake too). Neither handshake isolates same-UID programs, which can read the token files.
 - **Admission:** at most one feed connection at a time; a second is closed after authentication, with no acknowledgement. A feed connection also holds one of the 64 authenticated slots.
-- **What it receives:** only `tick_begin`, `tick_end`, `agent_status`, `capture_stats`, `delivery_status`, `interface_changed`, `endpoint_rollup`, `conversation_rollup`, `protocol_hierarchy_update`, `service_time_update`, `finding` and `capture_config`. Every other type, including any added later, is withheld until it is added to the list (`capture-agent/src/feed.rs`). A `finding`'s `summary` is replaced by fixed text for its code (`TCP retransmission`, `TCP connection reset`, `malformed frame`, `request with no response`), because a summary can carry request-derived text, such as an HTTP target with its query string, and the feed's consumer stores findings; a finding with an unknown code, or one that doesn't parse, is withheld. On connect it gets `capture_config` (no `io_series_status`). Ticks keep their framing with the withheld lines removed, so a tick of only withheld lines arrives as `tick_begin` then `tick_end`. Stream events, lag (and the `capture_config` re-sent after it), skipped ticks and `delivery_status` behave as for any client (below); `securityFindingsDropped` is never present.
+- **What it receives:** only `tick_begin`, `tick_end`, `agent_status`, `capture_stats`, `delivery_status`, `interface_changed`, `endpoint_rollup`, `conversation_rollup`, `protocol_hierarchy_update`, `service_time_update`, `finding`, `capture_config` and `capture_file_finalized` (KAN-327). Every other type, including any added later, is withheld until it is added to the list (`capture-agent/src/feed.rs`). A `finding`'s `summary` is replaced by fixed text for its code (`TCP retransmission`, `TCP connection reset`, `malformed frame`, `request with no response`), because a summary can carry request-derived text, such as an HTTP target with its query string, and the feed's consumer stores findings; a finding with an unknown code, or one that doesn't parse, is withheld. A `capture_file_finalized` arrives without its `path`, because the query service matches copies by `runId` and `segment` and checks `bytes` and `sha256`, and never needs the operator's folder or file names; one that doesn't parse is withheld. `netmon-query` skips a line whose `type` it doesn't read (an agent newer than it) instead of dropping the connection; a known type that doesn't parse still drops it as `malformed`. A `netmon-query` built before KAN-327 predates that skip, so upgrade `netmon-query` before, or together with, an agent that sends `capture_file_finalized`. On connect it gets `capture_config` (no `io_series_status`). Ticks keep their framing with the withheld lines removed, so a tick of only withheld lines arrives as `tick_begin` then `tick_end`. Stream events, lag (and the `capture_config` re-sent after it), skipped ticks and `delivery_status` behave as for any client (below); `securityFindingsDropped` is never present.
 - **Input:** any byte from a feed client after authentication closes the connection, even while a write to it is blocked. Nothing is parsed or acted on.
 - **Stalled client:** a write to the feed that makes no progress for 30 s closes the connection, so a client that holds the one feed slot but stops reading gives it up.
 
@@ -745,6 +745,23 @@ Sent once, immediately, when a `start_capture_file` control message is rejected 
 ```
 
 The rejected request never takes effect — if a capture was already running, it keeps running unchanged; if none was, none starts. The *next* `capture_file_status` tick reports that unchanged state, same "rejection doesn't imply a state change" posture as `capture_config_error`.
+
+### `capture_file_finalized` (KAN-327)
+
+A stream event, sent once for each capture file the agent closes cleanly: flushed, synced and renamed to its final name (ring members drop their `.partial` suffix first). A plain recording sends one when it stops; a ring sends one per rotated-out member and one for the last member. A file whose close or rename fails, or that had any failed write or flush while open (a block may be cut short, as when the disk fills), is logged to stderr and sends nothing; a torn file is still closed and renamed, so the operator keeps it. Flat, like `capture_file_error`; it needs no flag, because it exists only after an operator's `start_capture_file`.
+
+```json
+{"type":"capture_file_finalized","path":"/Users/me/captures/run1-0003.pcapng","runId":"0b0c8a52-6f4e-4d2a-9c11-3f2a6b7e8d90","segment":3,"bytes":104857600,"sha256":"<64 lowercase hex>","packets":812345,"firstTsNs":"1800000000123456789","lastTsNs":"1800000060123456789","backpressureDrops":2,"reason":"rotated"}
+```
+
+- `path`: the file's final path, as the operator's `start_capture_file` resolved it. Removed on the feed (above).
+- `runId`: a random version-4 UUID made when `start_capture_file` opens the first file, shared by every segment of that run.
+- `segment`: `0` for a plain recording; the ring member number (from 1, as in the file name's `-0001`) otherwise.
+- `bytes`, `sha256`: the whole file as it sits on disk, headers and interface statistics included; `sha256` is lowercase hex. Computed while writing, so the agent never reads the file back.
+- `packets`: Enhanced Packet Blocks in the file.
+- `firstTsNs`, `lastTsNs`: the first and last packet's capture time, nanoseconds since the Unix epoch, as decimal strings so JSON numbers can't round them. Absent when `packets` is 0.
+- `backpressureDrops`: packets the writer's full queue refused while this file was the open one (the per-file share of `capture_file_status`'s cumulative count).
+- `reason`: `stopped` (`stop_capture_file`), `rotated` (a ring rotation), `autostop` (an `autostop` limit) or `lowDisk` (the disk-space guard).
 
 ### `interface_list`
 

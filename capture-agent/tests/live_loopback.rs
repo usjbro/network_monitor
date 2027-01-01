@@ -310,11 +310,16 @@ fn a_live_capture_written_to_file_opens_cleanly_afterward() {
     let mut stop_sent = false;
     let mut stopped = false;
     let mut capture_file_error: Option<String> = None;
+    // KAN-327: the file's one capture_file_finalized event.
+    let mut finalized: Vec<serde_json::Value> = Vec::new();
     let mut seen_lines: Vec<String> = Vec::new();
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut line = String::new();
-    while Instant::now() < deadline && !stopped && capture_file_error.is_none() {
+    while Instant::now() < deadline
+        && !(stopped && !finalized.is_empty())
+        && capture_file_error.is_none()
+    {
         line.clear();
         match wire_reader.read_line(&mut line) {
             Ok(0) => break,
@@ -328,6 +333,7 @@ fn a_live_capture_written_to_file_opens_cleanly_afterward() {
                     continue;
                 };
                 match event.get("type").and_then(|t| t.as_str()) {
+                    Some("capture_file_finalized") => finalized.push(event.clone()),
                     // A rejected start is a hard failure, not something to
                     // time out on — surface the agent's own reason.
                     Some("capture_file_error") => {
@@ -422,6 +428,15 @@ fn a_live_capture_written_to_file_opens_cleanly_afterward() {
         panic!("{rendered}");
     }
 
+    if finalized.len() != 1 {
+        let rendered = fail(&format!(
+            "expected exactly one capture_file_finalized after stop, saw {}",
+            finalized.len()
+        ));
+        let _ = std::fs::remove_file(&capture_path);
+        panic!("{rendered}");
+    }
+
     // The point of this test: a real file, on disk, that really parses.
     let bytes = match std::fs::read(&capture_path) {
         Ok(b) => b,
@@ -430,7 +445,29 @@ fn a_live_capture_written_to_file_opens_cleanly_afterward() {
             panic!("{rendered}");
         }
     };
+    let canonical_capture = capture_path.canonicalize().ok();
     let _ = std::fs::remove_file(&capture_path);
+
+    // KAN-327: the finalized event describes exactly this file.
+    let done = &finalized[0];
+    let sha256: String = ring::digest::digest(&ring::digest::SHA256, &bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(done["bytes"].as_u64(), Some(bytes.len() as u64), "{done}");
+    assert_eq!(done["sha256"].as_str(), Some(sha256.as_str()), "{done}");
+    assert_eq!(done["segment"].as_u64(), Some(0), "{done}");
+    assert_eq!(done["reason"].as_str(), Some("stopped"), "{done}");
+    assert!(done["packets"].as_u64().unwrap_or(0) > 0, "{done}");
+    assert_eq!(done["runId"].as_str().map(str::len), Some(36), "{done}");
+    let reported = std::path::PathBuf::from(done["path"].as_str().unwrap_or_default());
+    assert!(
+        reported == capture_path || Some(reported.clone()) == canonical_capture,
+        "finalized path {} is not {}",
+        reported.display(),
+        capture_path.display()
+    );
 
     assert!(
         bytes.len() > 28,

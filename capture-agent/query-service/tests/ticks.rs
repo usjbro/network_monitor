@@ -317,3 +317,46 @@ fn skipped_line_inside_a_tick_drops_only_that_tick() {
     a.push(begin(2, 0, 6_000));
     assert!(matches!(a.push(end(2)).as_slice(), [Item::Tick(_)]));
 }
+
+fn finalized() -> Connection {
+    ev(&format!(
+        r#"{{"type":"capture_file_finalized","runId":"r","segment":1,"bytes":4096,"sha256":"{}","packets":2,"firstTsNs":"1","lastTsNs":"2","backpressureDrops":0,"reason":"rotated"}}"#,
+        "a".repeat(64)
+    ))
+}
+
+#[test]
+fn a_finalized_file_is_a_stream_event_inside_or_outside_a_tick() {
+    // KAN-327: the agent sends it from the writer thread, between or inside
+    // ticks; it is never tick state.
+    let mut asm = Assembler::new();
+    let out = feed(
+        &mut asm,
+        vec![
+            connected(5),
+            begin(1, 0, 60_000),
+            end(1),
+            finalized(),
+            begin(2, 0, 61_000),
+            finalized(),
+            end(2),
+        ],
+    );
+    let streams: Vec<u64> = out
+        .iter()
+        .filter_map(|i| match i {
+            Item::Stream {
+                event: FeedEvent::CaptureFileFinalized(_),
+                at_ms,
+                ..
+            } => Some(*at_ms),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(streams, [60_000, 61_000]);
+    for item in &out {
+        if let Item::Tick(t) = item {
+            assert!(t.state.is_empty(), "tick {} carried {:?}", t.tick, t.state);
+        }
+    }
+}

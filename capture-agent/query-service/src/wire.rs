@@ -1,4 +1,4 @@
-//! Read types for the 12 events the agent's feed carries (KAN-447 stage 1).
+//! Read types for the 13 events the agent's feed carries (KAN-447 stage 1).
 //!
 //! Each type holds only the fields history stores (the stage 2 plan,
 //! "What gets stored, field by field"). Fields the agent sends that aren't
@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 /// The same names as `capture_agent::feed::FEED_EVENT_TYPES`.
-pub const EVENT_TYPES: [&str; 12] = [
+pub const EVENT_TYPES: [&str; 13] = [
     "tick_begin",
     "tick_end",
     "agent_status",
@@ -24,6 +24,7 @@ pub const EVENT_TYPES: [&str; 12] = [
     "service_time_update",
     "finding",
     "capture_config",
+    "capture_file_finalized",
 ];
 
 /// A protocol tree deeper than this, or with more nodes, is refused.
@@ -79,6 +80,51 @@ pub enum FeedEvent {
     CaptureConfig {
         config: CaptureConfig,
     },
+    /// KAN-327: a capture file the agent closed. The feed has already
+    /// removed its path; stage 2 matches inbox copies by run and segment.
+    CaptureFileFinalized(FinalizedFile),
+}
+
+/// The body of `capture_file_finalized`, as the feed delivers it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalizedFile {
+    pub run_id: String,
+    pub segment: u32,
+    pub bytes: u64,
+    /// 64 lowercase hex digits; anything else is refused on parse.
+    #[serde(deserialize_with = "sha256_hex")]
+    pub sha256: String,
+    pub packets: u64,
+    #[serde(default, deserialize_with = "decimal_ns")]
+    pub first_ts_ns: Option<u64>,
+    #[serde(default, deserialize_with = "decimal_ns")]
+    pub last_ts_ns: Option<u64>,
+    pub backpressure_drops: u64,
+    pub reason: String,
+}
+
+fn sha256_hex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        Ok(s)
+    } else {
+        Err(serde::de::Error::custom(
+            "sha256 must be 64 lowercase hex digits",
+        ))
+    }
+}
+
+/// A nanosecond timestamp sent as a decimal string (JSON numbers can't
+/// hold every u64 exactly).
+fn decimal_ns<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    let s = String::deserialize(d)?;
+    if s.is_empty() || s.len() > 20 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(serde::de::Error::custom(
+            "timestamp must be a decimal string",
+        ));
+    }
+    s.parse().map(Some).map_err(serde::de::Error::custom)
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -233,6 +279,9 @@ pub struct CaptureConfig {
 pub enum ParseError {
     Json(serde_json::Error),
     HierarchyTooLarge,
+    /// A well-formed line whose `type` this build doesn't read: an agent
+    /// newer than this query service (KAN-327). Skipped, not fatal.
+    UnknownType,
 }
 
 impl std::fmt::Display for ParseError {
@@ -242,6 +291,7 @@ impl std::fmt::Display for ParseError {
             // line's contents.
             ParseError::Json(e) => write!(f, "malformed feed line: {e}"),
             ParseError::HierarchyTooLarge => write!(f, "protocol hierarchy too large"),
+            ParseError::UnknownType => write!(f, "feed event type not read by this build"),
         }
     }
 }
@@ -249,7 +299,18 @@ impl std::fmt::Display for ParseError {
 impl std::error::Error for ParseError {}
 
 pub fn parse_line(line: &str) -> Result<FeedEvent, ParseError> {
-    let event: FeedEvent = serde_json::from_str(line).map_err(ParseError::Json)?;
+    let event: FeedEvent = serde_json::from_str(line).map_err(|e| {
+        // Only on failure: is this a type we don't read, or a broken line?
+        #[derive(Deserialize)]
+        struct Tag {
+            #[serde(rename = "type")]
+            kind: String,
+        }
+        match serde_json::from_str::<Tag>(line) {
+            Ok(tag) if !EVENT_TYPES.contains(&tag.kind.as_str()) => ParseError::UnknownType,
+            _ => ParseError::Json(e),
+        }
+    })?;
     if let FeedEvent::ProtocolHierarchyUpdate { hierarchy } = &event {
         let mut nodes = 0;
         if !within_bounds(hierarchy, 1, &mut nodes) {

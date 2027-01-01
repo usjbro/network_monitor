@@ -1,18 +1,27 @@
 use netmon_query::wire::{parse_line, FeedEvent, EVENT_TYPES};
 
 #[test]
-fn event_types_are_the_twelve() {
+fn event_types_are_the_thirteen() {
     let mut names = EVENT_TYPES.to_vec();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 12);
+    assert_eq!(names.len(), 13);
     assert!(names.contains(&"tick_begin") && names.contains(&"capture_config"));
 }
 
 #[test]
 fn unknown_type_is_an_error() {
-    assert!(parse_line(r#"{"type":"packet","packet":{}}"#).is_err());
-    assert!(parse_line("not json").is_err());
+    use netmon_query::wire::ParseError;
+    assert!(matches!(
+        parse_line(r#"{"type":"packet","packet":{}}"#),
+        Err(ParseError::UnknownType)
+    ));
+    assert!(matches!(parse_line("not json"), Err(ParseError::Json(_))));
+    // A known type with a bad body is malformed, not unknown.
+    assert!(matches!(
+        parse_line(r#"{"type":"tick_end","tick":"x"}"#),
+        Err(ParseError::Json(_))
+    ));
 }
 
 #[test]
@@ -55,4 +64,31 @@ fn deep_hierarchy_is_refused() {
     }
     let line = format!(r#"{{"type":"protocol_hierarchy_update","hierarchy":{node}}}"#);
     assert!(parse_line(&line).is_err());
+}
+
+#[test]
+fn finalized_file_refuses_a_malformed_hash_or_timestamp() {
+    let line = |sha: &str, first: &str| {
+        format!(
+            r#"{{"type":"capture_file_finalized","runId":"r","segment":0,"bytes":1,"sha256":"{sha}","packets":1,"firstTsNs":{first},"backpressureDrops":0,"reason":"stopped"}}"#
+        )
+    };
+    let good = "0".repeat(64);
+    let FeedEvent::CaptureFileFinalized(file) =
+        parse_line(&line(&good, "\"18446744073709551615\"")).unwrap()
+    else {
+        panic!("not finalized");
+    };
+    assert_eq!(file.first_ts_ns, Some(u64::MAX));
+    assert_eq!(file.last_ts_ns, None, "absent for a file with no packets");
+    for (sha, first) in [
+        (&"A".repeat(64), "\"1\""),
+        (&"0".repeat(63), "\"1\""),
+        (&good, "\"18446744073709551616\""),
+        (&good, "\"-1\""),
+        (&good, "\"\""),
+        (&good, "1"),
+    ] {
+        assert!(parse_line(&line(sha, first)).is_err(), "{sha} {first}");
+    }
 }

@@ -931,6 +931,13 @@ pub enum AgentEvent {
     CaptureFileError {
         message: String,
     },
+    /// KAN-327: a capture file (or one ring segment) was closed, flushed and
+    /// renamed to its final name. Sent once per file, never for a file whose
+    /// close failed. A stream event, on the feed allowlist.
+    CaptureFileFinalized {
+        #[serde(flatten)]
+        file: CaptureFileFinalizedJson,
+    },
     IoSeriesStatus {
         #[serde(flatten)]
         status: Box<IoSeriesStatusJson>,
@@ -1639,6 +1646,33 @@ pub struct CaptureFileStatusJson {
     /// `dropped`/`unparseableFrames` counters, which are about the kernel
     /// and the parser respectively, not this writer.
     pub backpressure_drops: u64,
+}
+
+/// KAN-327: the body of `capture_file_finalized`. `bytes` and `sha256`
+/// cover the whole file as it sits on disk, so a copy can be verified
+/// without trusting whoever made it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureFileFinalizedJson {
+    pub path: String,
+    /// One UUID per `start_capture_file` run, shared by its segments.
+    pub run_id: String,
+    /// `0` for a plain recording; the ring file number (from 1) otherwise.
+    pub segment: u32,
+    pub bytes: u64,
+    /// Lowercase hex.
+    pub sha256: String,
+    pub packets: u64,
+    /// Nanoseconds since the Unix epoch, as a decimal string so JSON
+    /// numbers can't lose precision. Absent when the file has no packets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_ts_ns: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_ts_ns: Option<String>,
+    /// Packets the writer's queue refused while this file was open.
+    pub backpressure_drops: u64,
+    /// `stopped`, `rotated`, `autostop` or `lowDisk`.
+    pub reason: String,
 }
 
 /// The capture-time controls currently in effect — a BPF capture filter
@@ -3931,6 +3965,60 @@ mod tests {
         let line = encode_event(&event);
         assert!(line.contains("\"autostopReason\":\"lowDisk\""));
         assert!(line.contains("\"writing\":false"));
+    }
+
+    #[test]
+    fn encodes_capture_file_finalized_flat_with_exact_fields() {
+        // KAN-327: the shape the relay and the query service both read.
+        let event = AgentEvent::CaptureFileFinalized {
+            file: CaptureFileFinalizedJson {
+                path: "/Users/me/captures/run1-0003.pcapng".to_string(),
+                run_id: "0b0c8a52-6f4e-4d2a-9c11-3f2a6b7e8d90".to_string(),
+                segment: 3,
+                bytes: 104_857_600,
+                sha256: "ab".repeat(32),
+                packets: 812_345,
+                first_ts_ns: Some("1800000000123456789".to_string()),
+                last_ts_ns: Some("1800000060123456789".to_string()),
+                backpressure_drops: 2,
+                reason: "rotated".to_string(),
+            },
+        };
+        let line = encode_event(&event);
+        let expected = format!(
+            concat!(
+                "{{\"type\":\"capture_file_finalized\",",
+                "\"path\":\"/Users/me/captures/run1-0003.pcapng\",",
+                "\"runId\":\"0b0c8a52-6f4e-4d2a-9c11-3f2a6b7e8d90\",",
+                "\"segment\":3,\"bytes\":104857600,\"sha256\":\"{}\",",
+                "\"packets\":812345,",
+                "\"firstTsNs\":\"1800000000123456789\",",
+                "\"lastTsNs\":\"1800000060123456789\",",
+                "\"backpressureDrops\":2,\"reason\":\"rotated\"}}\n"
+            ),
+            "ab".repeat(32)
+        );
+        assert_eq!(line, expected);
+    }
+
+    #[test]
+    fn capture_file_finalized_omits_timestamps_for_an_empty_file() {
+        let event = AgentEvent::CaptureFileFinalized {
+            file: CaptureFileFinalizedJson {
+                path: "/tmp/x.pcapng".to_string(),
+                run_id: "r".to_string(),
+                segment: 0,
+                bytes: 200,
+                sha256: "00".repeat(32),
+                packets: 0,
+                first_ts_ns: None,
+                last_ts_ns: None,
+                backpressure_drops: 0,
+                reason: "stopped".to_string(),
+            },
+        };
+        let line = encode_event(&event);
+        assert!(!line.contains("TsNs"), "{line}");
     }
 
     #[test]

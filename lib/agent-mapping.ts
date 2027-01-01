@@ -1,5 +1,5 @@
 import { type FieldProvenance, readFieldProvenance } from './model';
-import { AgentStatus, SECURITY_CONFIDENCE_LEVELS, SECURITY_ERROR_REASONS, SECURITY_EVIDENCE_KINDS, SECURITY_FINDING_STATES, SECURITY_GRADES, SECURITY_VISIBILITY_GAPS, SecurityError, SecurityEvidence, SecurityFinding, SecuritySubject, SCAN_BACKOFF_ACTIONS, SCAN_CHANGE_KINDS, SCAN_ERROR_REASONS, SCAN_FAILURE_REASONS, SCAN_PORT_STATES, ScanBackoff, ScanChange, ScanError, ScanJob, ScanJobDetail, ScanJobList, ScanPolicyStatus, ScanPort, ScanResult, ScanRule, MEASUREMENT_ERROR_REASONS, MEASUREMENT_FAILURE_REASONS, MEASUREMENT_STATES, MeasurementError, MeasurementFailure, MeasurementListEntry, MeasurementSample, MeasurementSession, MeasurementState, MeasurementStateUpdate, MeasurementStoreStats, CaptureConfig, CaptureFileStatus, CaptureStats, Conversation, DecryptionDirection, DecryptionStatus, Endpoint, Finding, FOLLOW_LIMITS, FollowDirectionPage, FollowGap, FollowMask, FollowResponse, FollowTurn, IoAggregateBucket, IoAggregateFn, IoBucket, IoBuckets, IoPlainBucket, IoNotObserved, IoNotObservedReason, IoSeriesStatus, NetworkConnection, NetworkInterface, OSILayerInfo, OSILayerNumber, PacketFrame, ProtocolNode, RollupBounds, RollupTraffic, RollupUpdate, ServiceTimeSummary, SystemStats, TCP_LABEL_TEXT_MAX, TCP_SAMPLE_MARK, TcpSample, TcpSampleLabel, TcpSamplesPage, TcpSamplesRelativeTo, TracerouteHop, WireField } from './types';
+import { AgentStatus, CaptureFileFinalized, CaptureFileFinalizedReason, SECURITY_CONFIDENCE_LEVELS, SECURITY_ERROR_REASONS, SECURITY_EVIDENCE_KINDS, SECURITY_FINDING_STATES, SECURITY_GRADES, SECURITY_VISIBILITY_GAPS, SecurityError, SecurityEvidence, SecurityFinding, SecuritySubject, SCAN_BACKOFF_ACTIONS, SCAN_CHANGE_KINDS, SCAN_ERROR_REASONS, SCAN_FAILURE_REASONS, SCAN_PORT_STATES, ScanBackoff, ScanChange, ScanError, ScanJob, ScanJobDetail, ScanJobList, ScanPolicyStatus, ScanPort, ScanResult, ScanRule, MEASUREMENT_ERROR_REASONS, MEASUREMENT_FAILURE_REASONS, MEASUREMENT_STATES, MeasurementError, MeasurementFailure, MeasurementListEntry, MeasurementSample, MeasurementSession, MeasurementState, MeasurementStateUpdate, MeasurementStoreStats, CaptureConfig, CaptureFileStatus, CaptureStats, Conversation, DecryptionDirection, DecryptionStatus, Endpoint, Finding, FOLLOW_LIMITS, FollowDirectionPage, FollowGap, FollowMask, FollowResponse, FollowTurn, IoAggregateBucket, IoAggregateFn, IoBucket, IoBuckets, IoPlainBucket, IoNotObserved, IoNotObservedReason, IoSeriesStatus, NetworkConnection, NetworkInterface, OSILayerInfo, OSILayerNumber, PacketFrame, ProtocolNode, RollupBounds, RollupTraffic, RollupUpdate, ServiceTimeSummary, SystemStats, TCP_LABEL_TEXT_MAX, TCP_SAMPLE_MARK, TcpSample, TcpSampleLabel, TcpSamplesPage, TcpSamplesRelativeTo, TracerouteHop, WireField } from './types';
 import { STATIC_LAYER_INFO } from './osi-engine';
 
 function requireField<T>(obj: Record<string, unknown>, key: string): T {
@@ -548,6 +548,56 @@ export function mapCaptureFileStatusEvent(json: unknown): CaptureFileStatus {
     ringTotal: w.ringTotal as number | undefined,
     autostopReason: w.autostopReason as string | undefined,
     backpressureDrops: requireField(w, 'backpressureDrops'),
+  };
+}
+
+const FINALIZED_REASONS: ReadonlySet<string> = new Set(['stopped', 'rotated', 'autostop', 'lowDisk']);
+
+function finalizedCount(w: Record<string, unknown>, key: string): number {
+  const value = requireField<unknown>(w, key);
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`malformed capture_file_finalized event: "${key}" is not a count`);
+  }
+  return value;
+}
+
+function finalizedNs(w: Record<string, unknown>, key: string): bigint | undefined {
+  const value = w[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !/^\d{1,20}$/.test(value)) {
+    throw new Error(`malformed capture_file_finalized event: "${key}" is not a decimal string`);
+  }
+  return BigInt(value);
+}
+
+// KAN-327: flat, like capture_file_error. The timestamps arrive as decimal
+// strings because nanoseconds since 1970 exceed Number's exact range.
+export function mapCaptureFileFinalizedEvent(json: unknown): CaptureFileFinalized {
+  const w = json as Record<string, unknown>;
+  const reason = requireField<unknown>(w, 'reason');
+  if (typeof reason !== 'string' || !FINALIZED_REASONS.has(reason)) {
+    throw new Error('malformed capture_file_finalized event: unknown "reason"');
+  }
+  const sha256 = requireField<unknown>(w, 'sha256');
+  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) {
+    throw new Error('malformed capture_file_finalized event: "sha256" is not 64 hex digits');
+  }
+  const text = (key: string): string => {
+    const value = requireField<unknown>(w, key);
+    if (typeof value !== 'string') throw new Error(`malformed capture_file_finalized event: "${key}" is not text`);
+    return value;
+  };
+  return {
+    path: text('path'),
+    runId: text('runId'),
+    segment: finalizedCount(w, 'segment'),
+    bytes: finalizedCount(w, 'bytes'),
+    sha256,
+    packets: finalizedCount(w, 'packets'),
+    firstTsNs: finalizedNs(w, 'firstTsNs'),
+    lastTsNs: finalizedNs(w, 'lastTsNs'),
+    backpressureDrops: finalizedCount(w, 'backpressureDrops'),
+    reason: reason as CaptureFileFinalizedReason,
   };
 }
 

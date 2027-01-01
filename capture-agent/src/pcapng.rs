@@ -228,8 +228,71 @@ fn write_interface_statistics_block(
 /// ever writes one file, never rotating, still wants a correctly-closed
 /// file without needing to know about `.partial` naming at all.
 pub struct Writer {
-    file: File,
+    file: HashingFile<File>,
     bytes_written: u64,
+    packets: u64,
+    first_ts_ns: Option<u64>,
+    last_ts_ns: Option<u64>,
+}
+
+/// KAN-327: what a closed capture file holds, reported once by
+/// [`Writer::finish`]. The size and SHA-256 cover every byte written to the
+/// file (headers and interface statistics included), so a copy can be
+/// checked against them without the writer reading the file back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSummary {
+    pub file_bytes: u64,
+    pub sha256: [u8; 32],
+    pub packets: u64,
+    /// Nanoseconds since the Unix epoch of the first and last packet
+    /// written; `None` when the file holds no packets.
+    pub first_ts_ns: Option<u64>,
+    pub last_ts_ns: Option<u64>,
+    /// A write or flush failed while the file was open, so a block in it
+    /// may be cut short (the disk filled, say). The size and hash still
+    /// describe the bytes on disk, but the file isn't cleanly closed.
+    pub torn: bool,
+}
+
+/// The capture file, hashing and counting exactly the bytes the OS
+/// accepted, so the summary can't drift from what's on disk. Any failed
+/// write or flush is remembered until the file closes.
+struct HashingFile<W: Write> {
+    file: W,
+    digest: ring::digest::Context,
+    len: u64,
+    failed: bool,
+}
+
+impl<W: Write> HashingFile<W> {
+    fn new(file: W) -> Self {
+        Self {
+            file,
+            digest: ring::digest::Context::new(&ring::digest::SHA256),
+            len: 0,
+            failed: false,
+        }
+    }
+}
+
+impl<W: Write> Write for HashingFile<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.file.write(buf).inspect_err(|_| self.failed = true)?;
+        self.digest.update(&buf[..n]);
+        self.len += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush().inspect_err(|_| self.failed = true)
+    }
+}
+
+/// Nanoseconds since the Unix epoch; a time before the epoch counts as 0.
+fn unix_ns(t: SystemTime) -> u64 {
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
 }
 
 impl Writer {
@@ -242,11 +305,12 @@ impl Writer {
         hostname: &str,
         agent_version: &str,
     ) -> io::Result<Self> {
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(path)?;
+        let mut file = HashingFile::new(file);
         SectionHeaderBlock {
             hostname: hostname.to_string(),
             agent_version: agent_version.to_string(),
@@ -257,6 +321,9 @@ impl Writer {
         Ok(Self {
             file,
             bytes_written: 0,
+            packets: 0,
+            first_ts_ns: None,
+            last_ts_ns: None,
         })
     }
 
@@ -277,6 +344,10 @@ impl Writer {
         // block framing (type + length + length).
         let written = 20 + pad4(data.len()) + 4 + 4 + 4 + 12;
         self.bytes_written = before + written as u64;
+        let ts = unix_ns(timestamp);
+        self.first_ts_ns.get_or_insert(ts);
+        self.last_ts_ns = Some(ts);
+        self.packets += 1;
         Ok(())
     }
 
@@ -292,11 +363,32 @@ impl Writer {
         self.bytes_written
     }
 
-    /// Flushes and fsyncs the handle. Does not rename the file — see the
-    /// struct doc comment.
-    pub fn finish(mut self) -> io::Result<()> {
+    /// Flushes and fsyncs the handle, then reports what the file holds
+    /// (KAN-327). Does not rename the file — see the struct doc comment.
+    pub fn finish(mut self) -> io::Result<FileSummary> {
         self.file.flush()?;
-        self.file.sync_all()
+        self.file.file.sync_all()?;
+        let digest = self.file.digest.finish();
+        let mut sha256 = [0u8; 32];
+        sha256.copy_from_slice(digest.as_ref());
+        Ok(FileSummary {
+            file_bytes: self.file.len,
+            sha256,
+            packets: self.packets,
+            first_ts_ns: self.first_ts_ns,
+            last_ts_ns: self.last_ts_ns,
+            torn: self.file.failed,
+        })
+    }
+
+    /// Whether any write to this file has failed so far.
+    pub fn has_failed_write(&self) -> bool {
+        self.file.failed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_failed_for_test(&mut self) {
+        self.file.failed = true;
     }
 }
 
@@ -962,6 +1054,120 @@ mod writer_tests {
             "an ISB write must not change the packet-volume counter"
         );
         writer.finish().unwrap();
+        std::fs::remove_file(&path).ok();
+    }
+
+    fn sha256_of(path: &std::path::Path) -> [u8; 32] {
+        let bytes = std::fs::read(path).unwrap();
+        let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+        digest.as_ref().try_into().unwrap()
+    }
+
+    #[test]
+    fn finish_reports_the_whole_files_size_and_sha256() {
+        // KAN-327: the size and hash cover every byte on disk, headers and
+        // interface statistics included, not just packet volume.
+        let path = temp_path("summary-hash");
+        let mut writer = Writer::create(&path, &test_idb(), "test-host", "0.1.0").unwrap();
+        for i in 0..3u8 {
+            writer
+                .write_packet(SystemTime::now(), Direction::Inbound, &[i; 41])
+                .unwrap();
+        }
+        writer.write_interface_stats(10, 1).unwrap();
+        let summary = writer.finish().unwrap();
+
+        assert_eq!(summary.file_bytes, std::fs::metadata(&path).unwrap().len());
+        assert_eq!(summary.sha256, sha256_of(&path));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn finish_counts_packets_and_their_first_and_last_timestamps() {
+        let path = temp_path("summary-counts");
+        let mut writer = Writer::create(&path, &test_idb(), "test-host", "0.1.0").unwrap();
+        let t0 = SystemTime::UNIX_EPOCH + std::time::Duration::new(1_800_000_000, 123_456_789);
+        let t1 = t0 + std::time::Duration::from_millis(1500);
+        writer
+            .write_packet(t0, Direction::Inbound, &[0; 20])
+            .unwrap();
+        writer
+            .write_packet(t1, Direction::Outbound, &[0; 20])
+            .unwrap();
+        let summary = writer.finish().unwrap();
+
+        assert_eq!(summary.packets, 2);
+        assert_eq!(summary.first_ts_ns, Some(1_800_000_000_123_456_789));
+        assert_eq!(summary.last_ts_ns, Some(1_800_000_001_623_456_789));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_file_with_no_packets_has_no_timestamps() {
+        let path = temp_path("summary-empty");
+        let writer = Writer::create(&path, &test_idb(), "test-host", "0.1.0").unwrap();
+        let summary = writer.finish().unwrap();
+
+        assert_eq!(summary.packets, 0);
+        assert_eq!(summary.first_ts_ns, None);
+        assert_eq!(summary.last_ts_ns, None);
+        assert_eq!(summary.sha256, sha256_of(&path));
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// Accepts `room` bytes, then fails every write.
+    struct FillsUp {
+        room: usize,
+    }
+
+    impl Write for FillsUp {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.room == 0 {
+                return Err(io::Error::other("no space"));
+            }
+            let n = buf.len().min(self.room);
+            self.room -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_write_is_remembered_and_the_later_ones_still_hash_only_what_landed() {
+        // KAN-327 review: a torn block (say, the disk filled mid-block) must
+        // stop the file from being announced as cleanly closed.
+        let mut file = HashingFile::new(FillsUp { room: 6 });
+        assert!(file.write_all(b"abcd").is_ok());
+        assert!(!file.failed);
+        assert!(file.write_all(b"efgh").is_err(), "only 2 of 4 bytes fit");
+        assert!(file.failed);
+        assert_eq!(file.len, 6);
+        let expected = ring::digest::digest(&ring::digest::SHA256, b"abcdef");
+        assert_eq!(file.digest.finish().as_ref(), expected.as_ref());
+    }
+
+    #[test]
+    fn a_file_with_a_failed_write_finishes_marked_torn() {
+        let path = temp_path("summary-torn");
+        let mut writer = Writer::create(&path, &test_idb(), "test-host", "0.1.0").unwrap();
+        writer
+            .write_packet(SystemTime::now(), Direction::Inbound, &[0; 8])
+            .unwrap();
+        assert!(!writer.has_failed_write());
+        writer.file.failed = true;
+        assert!(writer.has_failed_write());
+        let summary = writer.finish().unwrap();
+        assert!(summary.torn);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_clean_file_is_not_torn() {
+        let path = temp_path("summary-clean");
+        let writer = Writer::create(&path, &test_idb(), "test-host", "0.1.0").unwrap();
+        assert!(!writer.finish().unwrap().torn);
         std::fs::remove_file(&path).ok();
     }
 
