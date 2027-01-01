@@ -525,6 +525,23 @@ fn read_block(r: &mut impl Read) -> io::Result<Option<(u32, Vec<u8>)>> {
     read_section_block(r, &mut Some(ByteOrder::Little))
 }
 
+/// Reads a Section Header Block body: true if its version is one this
+/// crate decodes (1.0 or 1.2), after checking that section's length and
+/// options. An unsupported version's body isn't inspected further.
+fn section_supported(order: ByteOrder, body: &[u8]) -> io::Result<bool> {
+    let major = order.u16(&body[4..6]);
+    let minor = order.u16(&body[6..8]);
+    let supported = major == 1 && (minor == 0 || minor == 2);
+    if supported {
+        let section_length = order.i64(&body[8..16]);
+        if section_length < -1 || (section_length >= 0 && section_length % 4 != 0) {
+            return Err(invalid("invalid pcapng section length"));
+        }
+        for_each_ordered_option(&body[16..], order, |_, _| {})?;
+    }
+    Ok(supported)
+}
+
 fn for_each_ordered_option(
     mut body: &[u8],
     order: ByteOrder,
@@ -809,19 +826,9 @@ impl<R: Read> Reader<R> {
     }
 
     fn start_section(&mut self, body: &[u8]) -> io::Result<()> {
-        let order = self.order.unwrap();
-        let major = order.u16(&body[4..6]);
-        let minor = order.u16(&body[6..8]);
-        self.supported_section = major == 1 && (minor == 0 || minor == 2);
         self.interfaces.clear();
         self.interface_name_bytes = 0;
-        if self.supported_section {
-            let section_length = order.i64(&body[8..16]);
-            if section_length < -1 || (section_length >= 0 && section_length % 4 != 0) {
-                return Err(invalid("invalid pcapng section length"));
-            }
-            for_each_ordered_option(&body[16..], order, |_, _| {})?;
-        }
+        self.supported_section = section_supported(self.order.unwrap(), body)?;
         Ok(())
     }
 
@@ -1094,19 +1101,9 @@ impl<R: Read> BlockScanner<R> {
     }
 
     fn start_section(&mut self, body: &[u8]) -> io::Result<()> {
-        let order = self.order.unwrap();
-        let major = order.u16(&body[4..6]);
-        let minor = order.u16(&body[6..8]);
-        self.supported_section = major == 1 && (minor == 0 || minor == 2);
         self.interfaces.clear();
         self.interface_name_bytes = 0;
-        if self.supported_section {
-            let section_length = order.i64(&body[8..16]);
-            if section_length < -1 || (section_length >= 0 && section_length % 4 != 0) {
-                return Err(invalid("invalid pcapng section length"));
-            }
-            for_each_ordered_option(&body[16..], order, |_, _| {})?;
-        }
+        self.supported_section = section_supported(self.order.unwrap(), body)?;
         Ok(())
     }
 

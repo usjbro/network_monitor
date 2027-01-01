@@ -111,25 +111,7 @@ pub fn tcp_frame(
     flags: u8,
     payload: &[u8],
 ) -> Vec<u8> {
-    let mut f = Vec::new();
-    f.extend_from_slice(&[0x02, 0, 0, 0, 0, 2, 0x02, 0, 0, 0, 0, 1, 0x08, 0x00]);
-    let total = (20 + 20 + payload.len()) as u16;
-    f.extend_from_slice(&[
-        0x45,
-        0,
-        (total >> 8) as u8,
-        total as u8,
-        0,
-        1,
-        0x40,
-        0,
-        64,
-        6,
-        0,
-        0,
-    ]);
-    f.extend_from_slice(&src);
-    f.extend_from_slice(&dst);
+    let mut f = eth_ipv4(src, dst, 6, 64, 1, 20 + payload.len());
     f.extend_from_slice(&sport.to_be_bytes());
     f.extend_from_slice(&dport.to_be_bytes());
     f.extend_from_slice(&1000u32.to_be_bytes()); // seq
@@ -139,27 +121,25 @@ pub fn tcp_frame(
     f
 }
 
-/// An Ethernet/IPv4/UDP frame.
-pub fn udp_frame(src: [u8; 4], dst: [u8; 4], sport: u16, dport: u16, payload: &[u8]) -> Vec<u8> {
+/// An Ethernet header and an option-free IPv4 header (DF set for TCP, as
+/// before) for a transport segment of `l4_len` bytes.
+fn eth_ipv4(src: [u8; 4], dst: [u8; 4], proto: u8, ttl: u8, id: u16, l4_len: usize) -> Vec<u8> {
     let mut f = Vec::new();
     f.extend_from_slice(&[0x02, 0, 0, 0, 0, 2, 0x02, 0, 0, 0, 0, 1, 0x08, 0x00]);
-    let total = (20 + 8 + payload.len()) as u16;
-    f.extend_from_slice(&[
-        0x45,
-        0,
-        (total >> 8) as u8,
-        total as u8,
-        0,
-        2,
-        0,
-        0,
-        32,
-        17,
-        0,
-        0,
-    ]);
+    let total = (20 + l4_len) as u16;
+    let flags = if proto == 6 { 0x40 } else { 0 };
+    f.extend_from_slice(&[0x45, 0]);
+    f.extend_from_slice(&total.to_be_bytes());
+    f.extend_from_slice(&id.to_be_bytes());
+    f.extend_from_slice(&[flags, 0, ttl, proto, 0, 0]);
     f.extend_from_slice(&src);
     f.extend_from_slice(&dst);
+    f
+}
+
+/// An Ethernet/IPv4/UDP frame.
+pub fn udp_frame(src: [u8; 4], dst: [u8; 4], sport: u16, dport: u16, payload: &[u8]) -> Vec<u8> {
+    let mut f = eth_ipv4(src, dst, 17, 32, 2, 8 + payload.len());
     f.extend_from_slice(&sport.to_be_bytes());
     f.extend_from_slice(&dport.to_be_bytes());
     f.extend_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
