@@ -1,6 +1,8 @@
 //! Shared test helpers. There is no `tempfile` crate in this workspace.
 #![allow(dead_code)]
 
+pub mod capture;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 

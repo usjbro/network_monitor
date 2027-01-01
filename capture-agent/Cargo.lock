@@ -244,6 +244,7 @@ name = "netmon-query"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "netmon-packet",
  "ring",
  "rusqlite",
  "serde",
