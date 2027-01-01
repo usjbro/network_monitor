@@ -160,15 +160,21 @@ fn start_catalog(root: &QueryRoot, config: &Config) -> Option<catalog::inbox::Ca
     }
     let paths = catalog::inbox::Paths {
         inbox: root.inbox_dir(),
+        captures: root.captures_dir(),
         counted,
         cap_bytes: config.cap_bytes,
     };
-    match catalog::inbox::spawn(
-        conn,
-        paths,
-        catalog::import::Limits::default(),
-        wall_clock_ms,
-    ) {
+    let inbox = match catalog::inbox::Inbox::new(paths, catalog::import::Limits::default()) {
+        Ok(inbox) => inbox,
+        Err(e) => {
+            eprintln!(
+                "netmon-query: query/captures: {:?}; capture catalog off",
+                e.kind()
+            );
+            return None;
+        }
+    };
+    match catalog::inbox::spawn(conn, inbox, wall_clock_ms) {
         Ok(catalog) => Some(catalog),
         Err(e) => {
             eprintln!(

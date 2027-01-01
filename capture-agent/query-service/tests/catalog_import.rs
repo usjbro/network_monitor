@@ -10,7 +10,7 @@ use netmon_packet::parse::LinkType;
 use netmon_packet::pcapng::{Direction, InterfaceDescriptionBlock, Writer};
 use netmon_query::catalog::expected;
 use netmon_query::catalog::import::{hash, Limits, Outcome};
-use netmon_query::catalog::inbox::{handle, scan, Handled, Paths, NO_EVENT_GRACE_MS};
+use netmon_query::catalog::inbox::{capture_path, Handled, Inbox, Paths, NO_EVENT_GRACE_MS};
 use netmon_query::catalog::schema::open;
 use netmon_query::wire::FinalizedFile;
 use rusqlite::Connection;
@@ -26,7 +26,7 @@ const MARKER: &[u8] = b"PAYLOAD-MARKER-7f3a-never-stored";
 struct Env {
     dir: common::TempDir,
     conn: Connection,
-    paths: Paths,
+    inbox: Inbox,
 }
 
 fn now_ms() -> u64 {
@@ -44,9 +44,11 @@ fn env(label: &str) -> Env {
     let paths = Paths {
         inbox: dir.path().join("inbox"),
         counted: vec![db.clone()],
+        captures: dir.path().join("captures"),
         cap_bytes: 2 * 1024 * 1024 * 1024,
     };
-    Env { dir, conn, paths }
+    let inbox = Inbox::new(paths, Limits::default()).unwrap();
+    Env { dir, conn, inbox }
 }
 
 fn id(segment: u32) -> String {
@@ -54,7 +56,14 @@ fn id(segment: u32) -> String {
 }
 
 fn copy_path(env: &Env, segment: u32) -> PathBuf {
-    env.paths.inbox.join(format!("{}.pcapng", id(segment)))
+    env.inbox
+        .paths
+        .inbox
+        .join(format!("{}.pcapng", id(segment)))
+}
+
+fn private_path(env: &Env, segment: u32) -> PathBuf {
+    capture_path(&env.inbox.paths, &id(segment))
 }
 
 /// Announces `bytes` as finalized on the feed (as the real event would).
@@ -83,7 +92,14 @@ fn deliver(env: &Env, segment: u32, bytes: &[u8]) {
 }
 
 fn run(env: &mut Env, segment: u32, limits: &Limits) -> Handled {
-    handle(&mut env.conn, &env.paths, &id(segment), limits, &now_ms).unwrap()
+    env.inbox.limits = limits.clone();
+    env.inbox.handle(&env.conn, &id(segment), &now_ms).unwrap()
+}
+
+fn run_at(env: &mut Env, segment: u32, at_ms: u64) -> Handled {
+    env.inbox
+        .handle(&env.conn, &id(segment), &move || at_ms)
+        .unwrap()
 }
 
 fn count(conn: &Connection, sql: &str) -> i64 {
@@ -251,8 +267,16 @@ fn an_announced_copy_is_imported_and_reconciles_with_the_file() {
             );
         }
         drop(stmt);
-        // The copy stays: the index points into it.
-        assert!(copy_path(&env, 0).exists());
+        // The verified bytes now live in the service's own 0600 copy, which
+        // the index points into; the inbox copy is gone.
+        assert!(!copy_path(&env, 0).exists());
+        let private = private_path(&env, 0);
+        assert_eq!(std::fs::read(&private).unwrap(), bytes);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&private).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         assert_eq!(count(&env.conn, "SELECT count(*) FROM expected"), 0);
         // A second scan leaves it alone.
         assert_eq!(run(&mut env, 0, &Limits::default()), Handled::Done);
@@ -379,7 +403,8 @@ fn a_stopped_import_resumes_to_the_same_rows_without_duplicates() {
     drop(env.conn);
     let (conn, _) = open(&env.dir.path().join("packets.db"), now_ms()).unwrap();
     env.conn = conn;
-    let handled = scan(&mut env.conn, &env.paths, &limits, &now_ms).unwrap();
+    env.inbox.limits = limits.clone();
+    let handled = env.inbox.scan(&env.conn, &now_ms).unwrap();
     assert_eq!(
         handled,
         vec![(id(0), Handled::Imported(Outcome::Indexed { frames: 1_050 }))]
@@ -456,14 +481,15 @@ fn an_import_that_would_exceed_the_cap_pauses_and_resumes_with_room() {
     announce(&env, 0, &bytes, written);
     deliver(&env, 0, &bytes);
     // Just enough for the copy and the empty database: no room for a batch.
-    let used = netmon_query::catalog::inbox::usage_bytes(&env.paths);
-    env.paths.cap_bytes = used + 1024;
+    // Room to take the copy, but not for a batch after it.
+    let used = netmon_query::catalog::inbox::usage_bytes(&env.inbox.paths);
+    env.inbox.paths.cap_bytes = used + bytes.len() as u64 + 1024;
     assert_eq!(
         run(&mut env, 0, &Limits::default()),
         Handled::Imported(Outcome::PausedCap { indexed: 0 })
     );
     assert_eq!(state(&env.conn, 0), ("paused".into(), Some("cap".into())));
-    env.paths.cap_bytes = 2 * 1024 * 1024 * 1024;
+    env.inbox.paths.cap_bytes = 2 * 1024 * 1024 * 1024;
     assert_eq!(
         run(&mut env, 0, &Limits::default()),
         Handled::Imported(Outcome::Indexed { frames: 300 })
@@ -500,27 +526,63 @@ fn a_copy_whose_size_or_hash_differs_is_refused_and_deleted() {
 }
 
 #[test]
-fn a_copy_with_no_finalized_event_waits_then_is_refused() {
+fn a_copy_with_no_finalized_event_waits_then_is_discarded_without_a_trace() {
     let mut env = env("import-noevent");
-    let (bytes, _) = agent_file(env.dir.path(), "ne", LinkType::Ethernet, 5);
+    let (bytes, written) = agent_file(env.dir.path(), "ne", LinkType::Ethernet, 5);
     deliver(&env, 0, &bytes);
-    assert_eq!(run(&mut env, 0, &Limits::default()), Handled::Waiting);
-    assert!(copy_path(&env, 0).exists());
-    // Age the copy past the grace period.
-    let old = std::time::SystemTime::now() - Duration::from_millis(NO_EVENT_GRACE_MS + 60_000);
-    let file = std::fs::File::options()
+    // The file's own time is settable by whoever wrote it, so an old one
+    // changes nothing: the grace period runs from first sight.
+    let old = std::time::SystemTime::now() - Duration::from_millis(NO_EVENT_GRACE_MS * 10);
+    std::fs::File::options()
         .write(true)
         .open(copy_path(&env, 0))
+        .unwrap()
+        .set_modified(old)
         .unwrap();
-    file.set_modified(old).unwrap();
-    drop(file);
+    let t0 = now_ms();
+    assert_eq!(run_at(&mut env, 0, t0), Handled::Waiting);
+    assert_eq!(
+        run_at(&mut env, 0, t0 + NO_EVENT_GRACE_MS - 1),
+        Handled::Waiting
+    );
+    assert!(copy_path(&env, 0).exists());
+    assert_eq!(
+        run_at(&mut env, 0, t0 + NO_EVENT_GRACE_MS),
+        Handled::Discarded
+    );
+    assert!(!copy_path(&env, 0).exists());
+    // No catalog row: an unannounced file can't mark the name as failed.
+    assert_eq!(count(&env.conn, "SELECT count(*) FROM recordings"), 0);
+    // So when the agent does announce it, the real copy imports.
+    announce(&env, 0, &bytes, written);
+    deliver(&env, 0, &bytes);
+    assert_eq!(
+        run(&mut env, 0, &Limits::default()),
+        Handled::Imported(Outcome::Indexed { frames: 5 })
+    );
+}
+
+#[test]
+fn a_correct_copy_after_a_mismatched_one_is_still_imported() {
+    let mut env = env("import-retry");
+    let (bytes, written) = agent_file(env.dir.path(), "retry", LinkType::Ethernet, 20);
+    announce(&env, 0, &bytes, written);
+    let mut wrong = bytes.clone();
+    let at = wrong.len() - 30;
+    wrong[at] ^= 0xff;
+    deliver(&env, 0, &wrong);
     assert_eq!(
         run(&mut env, 0, &Limits::default()),
         Handled::Refused {
-            reason: "no_finalized_event".into()
+            reason: "source_mismatch".into()
         }
     );
-    assert!(!copy_path(&env, 0).exists());
+    assert!(!private_path(&env, 0).exists());
+    deliver(&env, 0, &bytes);
+    assert_eq!(
+        run(&mut env, 0, &Limits::default()),
+        Handled::Imported(Outcome::Indexed { frames: 20 })
+    );
 }
 
 #[test]
@@ -570,13 +632,11 @@ fn the_scan_ignores_files_that_are_not_recording_names() {
         "notes.txt".into(),
         format!("{RUN}-01.pcapng"),
     ] {
-        std::fs::write(env.paths.inbox.join(&name), b"x").unwrap();
+        std::fs::write(env.inbox.paths.inbox.join(&name), b"x").unwrap();
     }
-    assert!(scan(&mut env.conn, &env.paths, &Limits::default(), &now_ms)
-        .unwrap()
-        .is_empty());
+    assert!(env.inbox.scan(&env.conn, &now_ms).unwrap().is_empty());
     assert_eq!(
-        std::fs::read_dir(&env.paths.inbox).unwrap().count(),
+        std::fs::read_dir(&env.inbox.paths.inbox).unwrap().count(),
         3,
         "nothing deleted"
     );

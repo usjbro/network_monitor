@@ -52,6 +52,12 @@ impl QueryRoot {
         self.query_dir().join("packets.db")
     }
 
+    /// KAN-327: the service's own copies of handed-over capture files,
+    /// which the packet index points into (inside the 0700 `query/`).
+    pub fn captures_dir(&self) -> PathBuf {
+        self.query_dir().join("captures")
+    }
+
     /// KAN-327: where the relay hands capture files over.
     pub fn inbox_dir(&self) -> PathBuf {
         self.root.join("inbox")

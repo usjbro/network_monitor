@@ -107,3 +107,11 @@ bench = false
 # Cargo workspace, with its own lockfile, so the parent's [patch] section
 # doesn't apply here — see that file's comment for why this exists).
 fluke-hpack = { path = "../vendor/fluke-hpack" }
+
+# KAN-327: capture catalog preflight and import.
+[[bin]]
+name = "capture_preflight"
+path = "fuzz_targets/capture_preflight.rs"
+test = false
+doc = false
+bench = false

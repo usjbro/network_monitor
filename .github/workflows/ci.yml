@@ -226,6 +226,8 @@ jobs:
           # toolchain + cargo-fuzz install) relative to the rest of CI, so
           # an ordinary PR only pays that cost when it touches the files
           # these targets actually cover or the fuzz harness itself.
+          # KAN-327 stage 2 moved parse.rs and pcapng.rs into packet-core/
+          # (the netmon_packet crate) and added query-service/src/catalog/.
           # src/pcapng.rs joined that set with JAM-125: like parse.rs and
           # http2.rs it decodes untrusted bytes (a capture file from
           # anywhere), and its reader is reachable from REPLAY_FILE.
@@ -255,7 +257,7 @@ jobs:
           changed="$(git diff --name-only "$merge_base" ${{ github.sha }})"
           echo "Changed files vs merge-base:"
           echo "$changed"
-          if echo "$changed" | grep -qE '^capture-agent/(src/parse\.rs|src/http2\.rs|src/pcapng\.rs|src/reassembly\.rs|src/l7\.rs|src/transaction\.rs|src/dns_names\.rs|src/display_filter\.rs|src/follow\.rs|src/redact\.rs|src/follow_response\.rs|src/scan_policy/|fuzz/|query-service/src/query/request\.rs|query-service/src/wire\.rs)'; then
+          if echo "$changed" | grep -qE '^capture-agent/(packet-core/src/|query-service/src/catalog/|src/http2\.rs|src/reassembly\.rs|src/l7\.rs|src/transaction\.rs|src/dns_names\.rs|src/display_filter\.rs|src/follow\.rs|src/redact\.rs|src/follow_response\.rs|src/scan_policy/|fuzz/|query-service/src/query/request\.rs|query-service/src/wire\.rs)'; then
             echo "run_fuzz=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_fuzz=false" >> "$GITHUB_OUTPUT"
@@ -357,6 +359,13 @@ jobs:
       - name: Fuzz query_feed_event
         if: steps.filter.outputs.run_fuzz == 'true'
         run: cargo +nightly fuzz run query_feed_event -- -max_total_time=30
+
+      # KAN-327 stage 2. Capture catalog preflight, then a real import into
+      # an in-memory index: no panic, and a preflighted file indexes exactly
+      # the frames preflight counted.
+      - name: Fuzz capture_preflight
+        if: steps.filter.outputs.run_fuzz == 'true'
+        run: cargo +nightly fuzz run capture_preflight -- -max_total_time=30
 
       - name: Upload crash artifacts
         if: failure() && steps.filter.outputs.run_fuzz == 'true'

@@ -251,6 +251,17 @@ impl From<std::io::Error> for OpenError {
     }
 }
 
+/// A fresh in-memory packet index, for fuzzing and tests.
+pub fn open_in_memory() -> rusqlite::Result<Connection> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(SCHEMA_V1)?;
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('schemaVersion', ?1)",
+        params![SCHEMA_VERSION.to_string()],
+    )?;
+    Ok(conn)
+}
+
 /// Opens `packets.db`, making it if missing and rebuilding it if its
 /// schema is unknown or SQLite can't read it.
 pub fn open(path: &Path, now_ms: u64) -> Result<(Connection, Opened), OpenError> {
