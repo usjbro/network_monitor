@@ -201,3 +201,18 @@ Each stage is its own PR, as KAN-447 was. The plan for each goes to James with i
 ## As built
 
 *(Filled in as each stage merges.)*
+
+**Stage 1** (#451, #452): `capture_file_finalized`, as in section 1.
+
+**Stage 2** (query process: preflight, importer, `packets.db`). Plan: `docs/superpowers/plans/2027-01-01-capture-catalog-stage2-importer.md`. Where it differs from the design above:
+
+- **A shared crate, not a library call into the agent** (decision A). The pcapng reader/writer and the header parser moved to `capture-agent/packet-core/` (`netmon_packet`), which both the agent and `netmon-query` use. The query process still doesn't link libpcap or any capture, TLS or decryption code (KAN-447).
+- **No decoder label yet** (decision B, option 1). The stored fields are headers, flow keys, offsets and times; the l7 protocol label is KAN-618.
+- **The query process imports its own copy, not the inbox file.** Security review: checking the inbox file's hash and then reading it again would let its writer swap the bytes in between. The announced file is copied, while hashing, into `query/captures/<name>.pcapng` (0600); only a copy whose size and SHA-256 match is used, and the inbox file is then deleted. The index's offsets point into the private copy. Section 5's deletion steps apply to it in place of "its inbox copy".
+- **An unannounced file leaves no trace.** It waits 10 minutes from first sight (not its own modification time), then is deleted without a catalog row, so a file nobody announced can't mark a name as failed. After a `source_mismatch` the announcement is kept, so a later correct copy still imports.
+- **Integrity check:** `PRAGMA quick_check` and the schema version when `packets.db` opens; an unknown or unreadable file is moved aside (`packets.db.unknown-<ms>`) and rebuilt, carrying verified recordings over as `reindexing`.
+- **Resume** rescans the file from its start and skips frames below the checkpoint, so a resumed import matches a clean one exactly (tested).
+- **Bounds:** at most 4,096 inbox entries read per scan (a fuller folder counts as full against the cap); announced recordings come from the remembered events (at most 256, 72 hours), 16 taken per scan.
+- **Sandbox:** both installers give the service read-write access to `inbox/`; `query/captures/` sits inside `query/`. Both boundary suites probe creating, reading and deleting a file in `inbox/` as the service account.
+- **Fuzzing:** `capture_preflight` runs arbitrary bytes through preflight and, when they pass, a real import into an in-memory index, asserting the indexed count equals preflight's.
+- **Measured** (release build, Apple silicon, 1 million mixed frames in a 119 MiB file): 7.2 s for copy, hash, preflight and import, about 139,000 frames/s (the spike: about 32,000). `packets.db` grows about **355 bytes a frame**, not the spike's 160, so the 5-million-frame limit is about 1.7 GiB of index, most of the 2 GiB shared cap. Stage 4's load test and cap work should revisit the limit or the indexes (open question for James).
