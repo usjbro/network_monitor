@@ -77,11 +77,14 @@ pub struct Finalized {
 }
 
 /// What one periodic tick produced: the status to publish, if a run is
-/// active or just ended, and the file that tick closed, if any.
+/// active or just ended, the file that tick closed, if any, and whether a
+/// new ring segment opened (true even when the outgoing file fails to close
+/// cleanly and so isn't reported).
 #[derive(Debug, Default)]
 pub struct Tick {
     pub status: Option<CaptureFileStatusJson>,
     pub finalized: Option<Finalized>,
+    pub rotated: bool,
 }
 
 /// A random version-4 UUID, from the same OS randomness the control token
@@ -433,10 +436,12 @@ pub fn on_tick(
                 backpressure_drops: 0, // caller (main.rs) overwrites from its own atomic counter
             }),
             finalized,
+            rotated: false,
         };
     }
 
     let mut finalized = None;
+    let mut rotated = false;
 
     if should_rotate(ring_state) {
         let old_index = ring_state.current_index;
@@ -464,6 +469,7 @@ pub fn on_tick(
                     "rotated",
                 );
                 ring_state.current_index = next_index;
+                rotated = true;
             }
             // A failed rotation is not a reason to stop capturing — leave
             // the current (over-threshold) file open and keep writing to
@@ -492,7 +498,11 @@ pub fn on_tick(
         autostop_reason: None,
         backpressure_drops: 0,
     });
-    Tick { status, finalized }
+    Tick {
+        status,
+        finalized,
+        rotated,
+    }
 }
 
 #[cfg(test)]
@@ -1067,6 +1077,39 @@ mod tests {
         assert!(stop(&mut state).is_none());
         assert!(base.exists(), "the file is still closed and kept");
         std::fs::remove_file(&base).ok();
+    }
+
+    #[test]
+    fn a_rotation_whose_old_file_is_not_reported_still_says_it_rotated() {
+        // KAN-327 review (Codex, #451): the next file is open either way, so
+        // the caller must move its per-file drop baseline on even when the
+        // outgoing file sends no event.
+        let base = unique_base("rotate-torn");
+        let mut state: Option<RingState> = None;
+        start(
+            &mut state,
+            &base,
+            size_ring(100),
+            None,
+            &test_idb(),
+            "host",
+            "0.1.0",
+            ample_free_space,
+        )
+        .unwrap();
+        write_packets(&mut state, 5);
+        state.as_mut().unwrap().writer.mark_failed_for_test();
+
+        let tick = on_tick(&mut state, 5, 0, ample_free_space);
+        assert!(tick.finalized.is_none(), "a torn file is not announced");
+        assert!(tick.rotated, "the next segment is open regardless");
+        assert_eq!(state.as_ref().unwrap().current_index, 2);
+
+        let quiet = on_tick(&mut state, 5, 0, ample_free_space);
+        assert!(!quiet.rotated);
+        stop(&mut state);
+        std::fs::remove_file(member_path(&base, &size_ring(100), 1)).ok();
+        std::fs::remove_file(member_path(&base, &size_ring(100), 2)).ok();
     }
 
     #[test]

@@ -3262,6 +3262,13 @@ async fn main() -> std::io::Result<()> {
                             dropped as u64,
                             ring::real_free_space_bytes,
                         );
+                        // KAN-327: a new segment is open even if the old one
+                        // wasn't reported, so its drops start counting now.
+                        // (When it was reported, send_finalized moves the
+                        // baseline itself, from the same counter read.)
+                        if tick.rotated && tick.finalized.is_none() {
+                            drops_at_open = writer_backpressure_drops.load(Ordering::Relaxed);
+                        }
                         send_finalized(
                             &tx,
                             tick.finalized,
