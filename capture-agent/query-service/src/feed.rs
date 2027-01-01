@@ -419,7 +419,9 @@ where
         let line = std::str::from_utf8(&buf).map_err(|_| FeedError::Malformed)?;
         let connection = match parse_line(line) {
             Ok(event) => Connection::Event(event, buf.len() + 1),
-            Err(crate::wire::ParseError::HierarchyTooLarge) => Connection::Skipped(buf.len() + 1),
+            Err(
+                crate::wire::ParseError::HierarchyTooLarge | crate::wire::ParseError::UnknownType,
+            ) => Connection::Skipped(buf.len() + 1),
             Err(_) => return Err(FeedError::Malformed),
         };
         if !out(connection) {

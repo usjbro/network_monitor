@@ -380,13 +380,20 @@ async fn oversized_line_disconnects_with_reason() {
 
 #[tokio::test(start_paused = true)]
 async fn malformed_line_disconnects_with_reason() {
-    let seen = collect(vec![vec![feed_ack(1), "{\"type\":\"packet\"}\n".into()]], 2).await;
-    assert!(matches!(
-        seen[1],
-        Connection::Disconnected {
-            reason: GapReason::Malformed
-        }
-    ));
+    // A type this build reads, with a body that doesn't parse, or a line
+    // that isn't JSON at all. (An unknown type is skipped instead.)
+    for line in ["{\"type\":\"tick_end\",\"tick\":\"x\"}\n", "not json\n"] {
+        let seen = collect(vec![vec![feed_ack(1), line.into()]], 2).await;
+        assert!(
+            matches!(
+                seen[1],
+                Connection::Disconnected {
+                    reason: GapReason::Malformed
+                }
+            ),
+            "{line}"
+        );
+    }
 }
 
 const TOKEN2: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -473,6 +480,29 @@ async fn oversized_hierarchy_drops_the_tick_not_the_connection() {
     .await;
     assert!(
         matches!(&seen[2], Connection::Skipped(n) if *n == hierarchy.len()),
+        "{:?}",
+        seen[2]
+    );
+    assert!(matches!(
+        &seen[3],
+        Connection::Event(FeedEvent::TickEnd { tick: 1 }, _)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_type_this_build_does_not_know_is_skipped_not_fatal() {
+    // KAN-327 review: an agent newer than this query service may add a feed
+    // type; dropping the connection on it would gap history on every such
+    // line. A known type that doesn't parse is still malformed.
+    let future = "{\"type\":\"some_future_event\",\"x\":1}\n".to_string();
+    let end = "{\"type\":\"tick_end\",\"tick\":1}\n".to_string();
+    let seen = collect(
+        vec![vec![feed_ack(1), TICK_BEGIN.into(), future.clone(), end]],
+        4,
+    )
+    .await;
+    assert!(
+        matches!(&seen[2], Connection::Skipped(n) if *n == future.len()),
         "{:?}",
         seen[2]
     );

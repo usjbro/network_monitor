@@ -11,8 +11,17 @@ fn event_types_are_the_thirteen() {
 
 #[test]
 fn unknown_type_is_an_error() {
-    assert!(parse_line(r#"{"type":"packet","packet":{}}"#).is_err());
-    assert!(parse_line("not json").is_err());
+    use netmon_query::wire::ParseError;
+    assert!(matches!(
+        parse_line(r#"{"type":"packet","packet":{}}"#),
+        Err(ParseError::UnknownType)
+    ));
+    assert!(matches!(parse_line("not json"), Err(ParseError::Json(_))));
+    // A known type with a bad body is malformed, not unknown.
+    assert!(matches!(
+        parse_line(r#"{"type":"tick_end","tick":"x"}"#),
+        Err(ParseError::Json(_))
+    ));
 }
 
 #[test]

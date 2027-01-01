@@ -201,6 +201,14 @@ fn finalize(
     reason: &'static str,
 ) -> Option<Finalized> {
     match finish_and_rename(writer, &final_path) {
+        Ok(summary) if summary.torn => {
+            // Kept for the operator, but never announced as cleanly closed.
+            eprintln!(
+                "capture-agent: capture file {} had a failed write; not reported as finalized",
+                final_path.display()
+            );
+            None
+        }
         Ok(summary) => Some(Finalized {
             path: final_path,
             run_id: run_id.to_string(),
@@ -1035,6 +1043,30 @@ mod tests {
         assert_eq!(last.summary.packets, 1);
         std::fs::remove_file(&first_path).ok();
         std::fs::remove_file(&second_path).ok();
+    }
+
+    #[test]
+    fn a_file_with_a_failed_write_is_kept_but_not_reported() {
+        // KAN-327 review: the operator keeps the file under its final name,
+        // but it isn't announced as cleanly closed.
+        let base = unique_base("finalized-torn");
+        let mut state: Option<RingState> = None;
+        start(
+            &mut state,
+            &base,
+            None,
+            None,
+            &test_idb(),
+            "host",
+            "0.1.0",
+            ample_free_space,
+        )
+        .unwrap();
+        write_packets(&mut state, 2);
+        state.as_mut().unwrap().writer.mark_failed_for_test();
+        assert!(stop(&mut state).is_none());
+        assert!(base.exists(), "the file is still closed and kept");
+        std::fs::remove_file(&base).ok();
     }
 
     #[test]

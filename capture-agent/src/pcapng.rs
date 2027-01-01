@@ -228,7 +228,7 @@ fn write_interface_statistics_block(
 /// ever writes one file, never rotating, still wants a correctly-closed
 /// file without needing to know about `.partial` naming at all.
 pub struct Writer {
-    file: HashingFile,
+    file: HashingFile<File>,
     bytes_written: u64,
     packets: u64,
     first_ts_ns: Option<u64>,
@@ -248,26 +248,43 @@ pub struct FileSummary {
     /// written; `None` when the file holds no packets.
     pub first_ts_ns: Option<u64>,
     pub last_ts_ns: Option<u64>,
+    /// A write or flush failed while the file was open, so a block in it
+    /// may be cut short (the disk filled, say). The size and hash still
+    /// describe the bytes on disk, but the file isn't cleanly closed.
+    pub torn: bool,
 }
 
 /// The capture file, hashing and counting exactly the bytes the OS
-/// accepted, so the summary can't drift from what's on disk.
-struct HashingFile {
-    file: File,
+/// accepted, so the summary can't drift from what's on disk. Any failed
+/// write or flush is remembered until the file closes.
+struct HashingFile<W: Write> {
+    file: W,
     digest: ring::digest::Context,
     len: u64,
+    failed: bool,
 }
 
-impl Write for HashingFile {
+impl<W: Write> HashingFile<W> {
+    fn new(file: W) -> Self {
+        Self {
+            file,
+            digest: ring::digest::Context::new(&ring::digest::SHA256),
+            len: 0,
+            failed: false,
+        }
+    }
+}
+
+impl<W: Write> Write for HashingFile<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let n = self.file.write(buf)?;
+        let n = self.file.write(buf).inspect_err(|_| self.failed = true)?;
         self.digest.update(&buf[..n]);
         self.len += n as u64;
         Ok(n)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+        self.file.flush().inspect_err(|_| self.failed = true)
     }
 }
 
@@ -293,11 +310,7 @@ impl Writer {
             .create_new(true)
             .mode(0o600)
             .open(path)?;
-        let mut file = HashingFile {
-            file,
-            digest: ring::digest::Context::new(&ring::digest::SHA256),
-            len: 0,
-        };
+        let mut file = HashingFile::new(file);
         SectionHeaderBlock {
             hostname: hostname.to_string(),
             agent_version: agent_version.to_string(),
@@ -364,7 +377,18 @@ impl Writer {
             packets: self.packets,
             first_ts_ns: self.first_ts_ns,
             last_ts_ns: self.last_ts_ns,
+            torn: self.file.failed,
         })
+    }
+
+    /// Whether any write to this file has failed so far.
+    pub fn has_failed_write(&self) -> bool {
+        self.file.failed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_failed_for_test(&mut self) {
+        self.file.failed = true;
     }
 }
 
@@ -1088,6 +1112,62 @@ mod writer_tests {
         assert_eq!(summary.first_ts_ns, None);
         assert_eq!(summary.last_ts_ns, None);
         assert_eq!(summary.sha256, sha256_of(&path));
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// Accepts `room` bytes, then fails every write.
+    struct FillsUp {
+        room: usize,
+    }
+
+    impl Write for FillsUp {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.room == 0 {
+                return Err(io::Error::other("no space"));
+            }
+            let n = buf.len().min(self.room);
+            self.room -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_write_is_remembered_and_the_later_ones_still_hash_only_what_landed() {
+        // KAN-327 review: a torn block (say, the disk filled mid-block) must
+        // stop the file from being announced as cleanly closed.
+        let mut file = HashingFile::new(FillsUp { room: 6 });
+        assert!(file.write_all(b"abcd").is_ok());
+        assert!(!file.failed);
+        assert!(file.write_all(b"efgh").is_err(), "only 2 of 4 bytes fit");
+        assert!(file.failed);
+        assert_eq!(file.len, 6);
+        let expected = ring::digest::digest(&ring::digest::SHA256, b"abcdef");
+        assert_eq!(file.digest.finish().as_ref(), expected.as_ref());
+    }
+
+    #[test]
+    fn a_file_with_a_failed_write_finishes_marked_torn() {
+        let path = temp_path("summary-torn");
+        let mut writer = Writer::create(&path, &test_idb(), "test-host", "0.1.0").unwrap();
+        writer
+            .write_packet(SystemTime::now(), Direction::Inbound, &[0; 8])
+            .unwrap();
+        assert!(!writer.has_failed_write());
+        writer.file.failed = true;
+        assert!(writer.has_failed_write());
+        let summary = writer.finish().unwrap();
+        assert!(summary.torn);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_clean_file_is_not_torn() {
+        let path = temp_path("summary-clean");
+        let writer = Writer::create(&path, &test_idb(), "test-host", "0.1.0").unwrap();
+        assert!(!writer.finish().unwrap().torn);
         std::fs::remove_file(&path).ok();
     }
 

@@ -279,6 +279,9 @@ pub struct CaptureConfig {
 pub enum ParseError {
     Json(serde_json::Error),
     HierarchyTooLarge,
+    /// A well-formed line whose `type` this build doesn't read: an agent
+    /// newer than this query service (KAN-327). Skipped, not fatal.
+    UnknownType,
 }
 
 impl std::fmt::Display for ParseError {
@@ -288,6 +291,7 @@ impl std::fmt::Display for ParseError {
             // line's contents.
             ParseError::Json(e) => write!(f, "malformed feed line: {e}"),
             ParseError::HierarchyTooLarge => write!(f, "protocol hierarchy too large"),
+            ParseError::UnknownType => write!(f, "feed event type not read by this build"),
         }
     }
 }
@@ -295,7 +299,18 @@ impl std::fmt::Display for ParseError {
 impl std::error::Error for ParseError {}
 
 pub fn parse_line(line: &str) -> Result<FeedEvent, ParseError> {
-    let event: FeedEvent = serde_json::from_str(line).map_err(ParseError::Json)?;
+    let event: FeedEvent = serde_json::from_str(line).map_err(|e| {
+        // Only on failure: is this a type we don't read, or a broken line?
+        #[derive(Deserialize)]
+        struct Tag {
+            #[serde(rename = "type")]
+            kind: String,
+        }
+        match serde_json::from_str::<Tag>(line) {
+            Ok(tag) if !EVENT_TYPES.contains(&tag.kind.as_str()) => ParseError::UnknownType,
+            _ => ParseError::Json(e),
+        }
+    })?;
     if let FeedEvent::ProtocolHierarchyUpdate { hierarchy } = &event {
         let mut nodes = 0;
         if !within_bounds(hierarchy, 1, &mut nodes) {
