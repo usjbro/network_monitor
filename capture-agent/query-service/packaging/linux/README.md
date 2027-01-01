@@ -2,7 +2,7 @@
 
 `install.sh` runs the query service (`netmon-query`) under its own system account, `netmon-query`, inside a systemd sandbox. The service keeps 72 hours of per-minute summary history from the capture agent's read-only feed, and answers the relay's history queries (`docs/query-protocol.md`).
 
-macOS isn't supported yet (stage 5).
+For macOS, see `../macos/README.md` (stage 5).
 
 ## Install
 

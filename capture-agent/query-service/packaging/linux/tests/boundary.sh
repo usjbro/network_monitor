@@ -39,7 +39,7 @@ finish() {
 }
 
 # as_account ARGS...: runs `python3 - ARGS` as netmon-query with every
-# [Service] sandbox property of the installed unit; the probe comes on stdin.
+# [Service] sandbox property of the installed unit; probes.py comes on stdin.
 as_account() {
   local props=() line
   while IFS= read -r line; do
@@ -51,97 +51,8 @@ as_account() {
   sudo systemd-run --quiet --wait --pipe --collect "${props[@]}" -- python3 - "$@"
 }
 
-# The probes. Each prints one word and exits 0 when the expectation holds.
-read -r -d '' READ_DENIED <<'PY'
-import os, sys
-path = sys.argv[1]
-try:
-    if os.path.isdir(path):
-        os.listdir(path)
-    else:
-        open(path, "rb").read(1)
-except OSError as e:
-    print("denied", e.__class__.__name__)
-    sys.exit(0)
-print("READABLE")
-sys.exit(1)
-PY
-
-read -r -d '' CAPTURE_DENIED <<'PY'
-import socket, sys
-try:
-    socket.socket(17, socket.SOCK_RAW, socket.htons(3))  # AF_PACKET
-except OSError as e:
-    print("denied", e.__class__.__name__)
-    sys.exit(0)
-print("OPENED")
-sys.exit(1)
-PY
-
-# argv: token path, expect ("control-line-closes" | "no-ack").
-read -r -d '' FEED_PROBE <<'PY'
-import hashlib, hmac, json, secrets, socket, sys
-token = bytes.fromhex(open(sys.argv[1]).read().strip())
-expect = sys.argv[2]
-s = socket.create_connection(("127.0.0.1", 9990), timeout=3)
-f = s.makefile("rb")
-client = secrets.token_bytes(32)
-s.sendall(json.dumps({"type": "feed_hello", "nonce": client.hex()}).encode() + b"\n")
-challenge = json.loads(f.readline())
-agent = bytes.fromhex(challenge["nonce"])
-def proof(label):
-    return hmac.new(token, label + client + agent, hashlib.sha256).hexdigest()
-if not hmac.compare_digest(challenge["proof"], proof(b"network-monitor-feed-agent-v1")):
-    print("AGENT-PROOF-WRONG"); sys.exit(1)
-s.sendall(json.dumps({"type": "feed_proof", "proof": proof(b"network-monitor-feed-client-v1")}).encode() + b"\n")
-ack = f.readline()
-if expect == "no-ack":
-    print("no-ack" if ack == b"" else "GOT-ACK"); sys.exit(0 if ack == b"" else 1)
-if json.loads(ack).get("role") != "feed":
-    print("NOT-FEED-ACK"); sys.exit(1)
-s.sendall(b'{"type":"pause"}\n')
-s.settimeout(2)
-try:
-    while f.readline():
-        pass
-except socket.timeout:
-    print("STILL-OPEN"); sys.exit(1)
-print("closed")
-PY
-
-# argv: socket path. Prints the answer's status, or "no-answer".
-read -r -d '' QUERY_PROBE <<'PY'
-import json, socket, sys, time
-now = int(time.time() * 1000)
-req = {"requestId": "boundary", "caller": "session",
-       "query": {"kind": "coverage", "range": {"fromMs": now - 300000, "toMs": now}}}
-s = socket.socket(socket.AF_UNIX)
-s.settimeout(5)
-s.connect(sys.argv[1])
-# The service closes a refused peer's connection unread; with our request
-# already sent, Linux reports that as a reset rather than end of input.
-try:
-    s.sendall(json.dumps(req).encode() + b"\n")
-    line = s.makefile("rb").readline()
-except (ConnectionResetError, BrokenPipeError):
-    line = b""
-print(json.loads(line).get("status") if line else "no-answer")
-PY
-
-write_pcap() {
-  python3 - "$1" <<'PY'
-import struct, sys
-eth = bytes.fromhex("020000000002" "020000000001" "0800")
-udp_payload = b"boundary"
-udp = struct.pack("!HHHH", 40000, 53, 8 + len(udp_payload), 0) + udp_payload
-ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 1, 0, 64, 17, 0,
-                 bytes([192, 0, 2, 1]), bytes([192, 0, 2, 2]))
-frame = eth + ip + udp
-with open(sys.argv[1], "wb") as out:
-    out.write(struct.pack("<IHHiIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
-    out.write(struct.pack("<IIII", 1700000000, 0, len(frame), len(frame)) + frame)
-PY
-}
+# The probes (shared with macOS), fed to `python3 -` on stdin.
+probes="$here/../../tests/probes.py"
 
 stop_agent() {
   if [[ -f "$state/agent.pid" ]]; then
@@ -200,7 +111,7 @@ inbox netmon-query:netmon-clients:1770"
 
   # The agent, as the operator, replaying one frame with the feed on.
   install -d -m 0700 "$HOME/.network-monitor"
-  write_pcap "$state/one.pcap"
+  python3 - pcap "$state/one.pcap" <"$probes"
   AGENT_TOKEN_FILE="$control_token" AGENT_FEED_CREDENTIAL=1 \
     REPLAY_FILE="$state/one.pcap" REPLAY_SPEED=fast REPLAY_LOCAL_ADDRS=192.0.2.1 \
     "$crate/target/release/capture-agent" >"$state/agent.log" 2>&1 &
@@ -225,20 +136,20 @@ inbox netmon-query:netmon-clients:1770"
       fail "$name" "$target isn't readable by its owner, so the probe proves nothing"
       continue
     fi
-    if as_account "$target" <<<"$READ_DENIED"; then pass "$name"; else fail "$name" "the account read $target in the sandbox"; fi
+    if as_account read-denied "$target" <"$probes"; then pass "$name"; else fail "$name" "the account read $target in the sandbox"; fi
   done
   for target in "$control_token" "$key_dir/server.key"; do
-    if (cd / && sudo -u netmon-query python3 - "$target" <<<"$READ_DENIED") >/dev/null; then
+    if (cd / && sudo -u netmon-query python3 - read-denied "$target" <"$probes") >/dev/null; then
       pass "no-read-by-permissions $target"
     else
       fail "no-read-by-permissions" "the account read $target without the sandbox"
     fi
   done
-  if as_account <<<"$CAPTURE_DENIED"; then pass no-capture-device; else fail no-capture-device "the account opened AF_PACKET"; fi
+  if as_account capture-denied <"$probes"; then pass no-capture-device; else fail no-capture-device "the account opened AF_PACKET"; fi
 
   # A control line on the feed closes it (service stopped: the feed slot is free).
   sudo systemctl stop netmon-query
-  if as_account "$root/feed/agent-feed-token" control-line-closes <<<"$FEED_PROBE"; then
+  if as_account feed "$root/feed/agent-feed-token" control-line-closes <"$probes"; then
     pass feed-control-line-closes
   else
     fail feed-control-line-closes "see the probe output above"
@@ -251,7 +162,7 @@ inbox netmon-query:netmon-clients:1770"
   local held=0
   for i in $(seq 1 15); do
     sleep 1
-    if as_account "$root/feed/agent-feed-token" no-ack <<<"$FEED_PROBE" >/dev/null 2>&1; then
+    if as_account feed "$root/feed/agent-feed-token" no-ack <"$probes" >/dev/null 2>&1; then
       held=1
       break
     fi
@@ -264,12 +175,12 @@ inbox netmon-query:netmon-clients:1770"
 
   # The socket: the relay's UID gets answers, another user doesn't.
   local status
-  status="$(sudo -u "$USER" python3 - "$root/run/query.sock" <<<"$QUERY_PROBE" 2>&1)"
+  status="$(sudo -u "$USER" python3 - query "$root/run/query.sock" <"$probes" 2>&1)"
   case "$status" in
     complete | partial) pass relay-uid-answered ;;
     *) fail relay-uid-answered "got: $status" ;;
   esac
-  status="$(cd / && sudo -u "$other" python3 - "$root/run/query.sock" <<<"$QUERY_PROBE" 2>&1)"
+  status="$(cd / && sudo -u "$other" python3 - query "$root/run/query.sock" <"$probes" 2>&1)"
   if [[ "$status" = no-answer ]] &&
     sudo journalctl -u netmon-query --since "@$since" --no-pager | grep -q "refused a query socket peer that isn't relayUid"; then
     pass wrong-uid-refused
