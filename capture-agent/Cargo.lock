@@ -243,6 +243,7 @@ dependencies = [
 name = "netmon-query"
 version = "0.1.0"
 dependencies = [
+ "etherparse",
  "libc",
  "netmon-packet",
  "ring",

@@ -1,0 +1,583 @@
+//! KAN-327: the importer and the inbox. A copy is imported only when this
+//! process's own feed announced it with the same size and SHA-256, and only
+//! after preflight; imports reconcile exactly with the file, resume after a
+//! stop without duplicates, and never store a payload byte.
+
+mod common;
+
+use common::capture::*;
+use netmon_packet::parse::LinkType;
+use netmon_packet::pcapng::{Direction, InterfaceDescriptionBlock, Writer};
+use netmon_query::catalog::expected;
+use netmon_query::catalog::import::{hash, Limits, Outcome};
+use netmon_query::catalog::inbox::{handle, scan, Handled, Paths, NO_EVENT_GRACE_MS};
+use netmon_query::catalog::schema::open;
+use netmon_query::wire::FinalizedFile;
+use rusqlite::Connection;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
+
+const RUN: &str = "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0";
+/// A frame's ordinal, time, source address, destination port and flow.
+type FrameDigest = (i64, i64, Option<Vec<u8>>, Option<i64>, Option<i64>);
+
+const MARKER: &[u8] = b"PAYLOAD-MARKER-7f3a-never-stored";
+
+struct Env {
+    dir: common::TempDir,
+    conn: Connection,
+    paths: Paths,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+fn env(label: &str) -> Env {
+    let dir = common::TempDir::new(label);
+    std::fs::create_dir(dir.path().join("inbox")).unwrap();
+    let db = dir.path().join("packets.db");
+    let (conn, _) = open(&db, now_ms()).unwrap();
+    let paths = Paths {
+        inbox: dir.path().join("inbox"),
+        counted: vec![db.clone()],
+        cap_bytes: 2 * 1024 * 1024 * 1024,
+    };
+    Env { dir, conn, paths }
+}
+
+fn id(segment: u32) -> String {
+    format!("{RUN}-{segment}")
+}
+
+fn copy_path(env: &Env, segment: u32) -> PathBuf {
+    env.paths.inbox.join(format!("{}.pcapng", id(segment)))
+}
+
+/// Announces `bytes` as finalized on the feed (as the real event would).
+fn announce(env: &Env, segment: u32, bytes: &[u8], packets: u64) {
+    let (len, sha256) = hash(bytes).unwrap();
+    expected::record(
+        &env.conn,
+        &FinalizedFile {
+            run_id: RUN.into(),
+            segment,
+            bytes: len,
+            sha256,
+            packets,
+            first_ts_ns: None,
+            last_ts_ns: None,
+            backpressure_drops: 0,
+            reason: "stopped".into(),
+        },
+        now_ms(),
+    )
+    .unwrap();
+}
+
+fn deliver(env: &Env, segment: u32, bytes: &[u8]) {
+    std::fs::write(copy_path(env, segment), bytes).unwrap();
+}
+
+fn run(env: &mut Env, segment: u32, limits: &Limits) -> Handled {
+    handle(&mut env.conn, &env.paths, &id(segment), limits, &now_ms).unwrap()
+}
+
+fn count(conn: &Connection, sql: &str) -> i64 {
+    conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+fn frames(conn: &Connection, segment: u32) -> i64 {
+    count(
+        conn,
+        &format!(
+            "SELECT count(*) FROM frames WHERE recording_id = '{}'",
+            id(segment)
+        ),
+    )
+}
+
+fn state(conn: &Connection, segment: u32) -> (String, Option<String>) {
+    conn.query_row(
+        "SELECT state, reason FROM recordings WHERE recording_id = ?1",
+        [id(segment)],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
+}
+
+/// A capture written by the agent's own Writer: `n` frames of a mix of
+/// TCP, UDP, ICMP, IPv6, VLAN, non-IP and undecodable, with the marker in
+/// every payload.
+fn agent_file(dir: &Path, label: &str, link: LinkType, n: u64) -> (Vec<u8>, u64) {
+    let path = dir.join(format!("{label}.pcapng"));
+    let idb = InterfaceDescriptionBlock {
+        interface_name: "en0".into(),
+        link_type: link,
+        snaplen: 65535,
+    };
+    let mut writer = Writer::create(&path, &idb, "host", "0.1.0").unwrap();
+    for i in 0..n {
+        let frame = frame_for(link, i);
+        writer
+            .write_packet(
+                UNIX_EPOCH + Duration::from_nanos(1_700_000_000_000_000_000 + i * 1_000),
+                if i % 2 == 0 {
+                    Direction::Outbound
+                } else {
+                    Direction::Inbound
+                },
+                &frame,
+            )
+            .unwrap();
+        if i % 100 == 99 {
+            writer.write_interface_stats(i, 0).unwrap();
+        }
+    }
+    let summary = writer.finish().unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    (bytes, summary.packets)
+}
+
+fn frame_for(link: LinkType, i: u64) -> Vec<u8> {
+    let mut payload = MARKER.to_vec();
+    payload.extend_from_slice(&i.to_be_bytes());
+    let host = (i % 7) as u8 + 1;
+    let ip = match i % 6 {
+        0 => {
+            let mut out = Vec::new();
+            etherparse::PacketBuilder::ipv4([10, 0, 0, host], [10, 0, 0, 100], 64)
+                .tcp(40_000 + host as u16, 443, i as u32, 1024)
+                .ack(7)
+                .write(&mut out, &payload)
+                .unwrap();
+            out
+        }
+        1 => {
+            let mut out = Vec::new();
+            etherparse::PacketBuilder::ipv4([10, 0, 0, 100], [10, 0, 0, host], 64)
+                .tcp(443, 40_000 + host as u16, 9, 1024)
+                .ack(i as u32)
+                .write(&mut out, &payload)
+                .unwrap();
+            out
+        }
+        2 => {
+            let mut out = Vec::new();
+            etherparse::PacketBuilder::ipv6([0xfd; 16], [0x20; 16], 32)
+                .udp(5353, 53)
+                .write(&mut out, &payload)
+                .unwrap();
+            out
+        }
+        3 => {
+            let mut out = Vec::new();
+            etherparse::PacketBuilder::ipv4([192, 168, 0, 1], [192, 168, 0, host], 1)
+                .icmpv4_echo_request(1, i as u16)
+                .write(&mut out, &payload)
+                .unwrap();
+            out
+        }
+        4 => [0x45, 0, 0].to_vec(), // undecodable
+        _ => Vec::new(),            // non-IP on Ethernet; empty elsewhere
+    };
+    match link {
+        LinkType::Ethernet => {
+            let mut f = vec![2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2];
+            if i % 6 == 5 {
+                f.extend_from_slice(&[0x08, 0x06]);
+                f.extend_from_slice(&[0u8; 28]);
+                f.extend_from_slice(&payload);
+            } else {
+                let kind: u16 = if i % 6 == 2 { 0x86DD } else { 0x0800 };
+                f.extend_from_slice(&kind.to_be_bytes());
+                f.extend_from_slice(&ip);
+            }
+            f
+        }
+        LinkType::NullLoopback => {
+            let mut f = 2u32.to_le_bytes().to_vec();
+            f.extend_from_slice(&ip);
+            f
+        }
+        LinkType::Raw => ip,
+    }
+}
+
+#[test]
+fn an_announced_copy_is_imported_and_reconciles_with_the_file() {
+    for link in [LinkType::Ethernet, LinkType::NullLoopback, LinkType::Raw] {
+        let mut env = env("import-reconcile");
+        let (bytes, written) = agent_file(env.dir.path(), "rec", link, 1_234);
+        announce(&env, 0, &bytes, written);
+        deliver(&env, 0, &bytes);
+        let handled = run(&mut env, 0, &Limits::default());
+        assert_eq!(
+            handled,
+            Handled::Imported(Outcome::Indexed { frames: 1_234 }),
+            "{link:?}"
+        );
+        assert_eq!(frames(&env.conn, 0), 1_234);
+        assert_eq!(state(&env.conn, 0), ("indexed".into(), None));
+        // Ordinals are 0..n with no gaps, and each frame's block offset
+        // points at an EPB of the stated length in the copy.
+        let (min, max): (i64, i64) = env
+            .conn
+            .query_row(
+                "SELECT min(frame_ordinal), max(frame_ordinal) FROM frames",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((min, max), (0, 1_233));
+        let mut stmt = env
+            .conn
+            .prepare("SELECT block_offset, block_len FROM frames")
+            .unwrap();
+        for row in stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .unwrap()
+        {
+            let (offset, len) = row.unwrap();
+            let at = offset as usize;
+            assert_eq!(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()), 6);
+            assert_eq!(
+                u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as i64,
+                len
+            );
+        }
+        drop(stmt);
+        // The copy stays: the index points into it.
+        assert!(copy_path(&env, 0).exists());
+        assert_eq!(count(&env.conn, "SELECT count(*) FROM expected"), 0);
+        // A second scan leaves it alone.
+        assert_eq!(run(&mut env, 0, &Limits::default()), Handled::Done);
+    }
+}
+
+#[test]
+fn stored_fields_match_the_frames() {
+    let mut env = env("import-fields");
+    let bytes = Capture::new()
+        .section()
+        .interface(LINKTYPE_ETHERNET)
+        .packet(
+            0,
+            5_000,
+            &tcp_frame([10, 0, 0, 1], [10, 0, 0, 2], 5000, 443, 0x02, MARKER),
+        )
+        .packet(
+            0,
+            6_000,
+            &tcp_frame([10, 0, 0, 2], [10, 0, 0, 1], 443, 5000, 0x12, b""),
+        )
+        .packet(
+            0,
+            7_000,
+            &udp_frame([10, 0, 0, 3], [10, 0, 0, 4], 53, 5353, b"q"),
+        )
+        .finish();
+    announce(&env, 1, &bytes, 3);
+    deliver(&env, 1, &bytes);
+    run(&mut env, 1, &Limits::default());
+    let row: (i64, i64, Vec<u8>, i64, i64, i64, i64, i64) = env
+        .conn
+        .query_row(
+            "SELECT ts_ns, ip_version, src_addr, ip_protocol, src_port, dst_port, tcp_flags, \
+             ttl FROM frames WHERE frame_ordinal = 0",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(row, (5_000, 4, vec![10, 0, 0, 1], 6, 5000, 443, 0x02, 64));
+    // Both directions of the TCP conversation share one flow, with
+    // opposite directions; the UDP frame has its own.
+    let flows: Vec<(i64, i64)> = env
+        .conn
+        .prepare("SELECT flow_id, flow_dir FROM frames ORDER BY frame_ordinal")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(flows[0].0, flows[1].0);
+    assert_ne!(flows[0].1, flows[1].1);
+    assert_ne!(flows[2].0, flows[0].0);
+    let (first, last): (i64, i64) = env
+        .conn
+        .query_row("SELECT first_ts_ns, last_ts_ns FROM recordings", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((first, last), (5_000, 7_000));
+}
+
+#[test]
+fn no_payload_byte_reaches_the_database_or_its_wal() {
+    let mut env = env("import-nopayload");
+    let (bytes, written) = agent_file(env.dir.path(), "secret", LinkType::Ethernet, 600);
+    let in_copy = bytes.windows(MARKER.len()).filter(|w| *w == MARKER).count();
+    // Every frame but the undecodable one in six carries it.
+    assert_eq!(in_copy, 500, "the copy carries the marker");
+    announce(&env, 0, &bytes, written);
+    deliver(&env, 0, &bytes);
+    run(&mut env, 0, &Limits::default());
+    for name in ["packets.db", "packets.db-wal", "packets.db-shm"] {
+        let path = env.dir.path().join(name);
+        let Ok(stored) = std::fs::read(&path) else {
+            continue;
+        };
+        assert!(
+            !stored.windows(MARKER.len()).any(|w| w == MARKER),
+            "{name} holds payload bytes"
+        );
+    }
+}
+
+#[test]
+fn a_stopped_import_resumes_to_the_same_rows_without_duplicates() {
+    let limits = Limits {
+        batch_frames: 100,
+        ..Limits::default()
+    };
+    let mut clean = env("import-clean");
+    let (bytes, written) = agent_file(clean.dir.path(), "resume", LinkType::Ethernet, 1_050);
+    announce(&clean, 0, &bytes, written);
+    deliver(&clean, 0, &bytes);
+    run(&mut clean, 0, &limits);
+
+    let mut env = env("import-resume");
+    announce(&env, 0, &bytes, written);
+    deliver(&env, 0, &bytes);
+    let stopping = Limits {
+        stop_after_batches: Some(3),
+        ..limits.clone()
+    };
+    assert_eq!(
+        run(&mut env, 0, &stopping),
+        Handled::Imported(Outcome::Stopped { indexed: 300 })
+    );
+    assert_eq!(frames(&env.conn, 0), 300);
+    assert_eq!(state(&env.conn, 0).0, "importing");
+
+    // Reopen, as a restart would, then scan.
+    drop(env.conn);
+    let (conn, _) = open(&env.dir.path().join("packets.db"), now_ms()).unwrap();
+    env.conn = conn;
+    let handled = scan(&mut env.conn, &env.paths, &limits, &now_ms).unwrap();
+    assert_eq!(
+        handled,
+        vec![(id(0), Handled::Imported(Outcome::Indexed { frames: 1_050 }))]
+    );
+    let digest = |conn: &Connection| -> Vec<FrameDigest> {
+        conn.prepare(
+            "SELECT frame_ordinal, ts_ns, src_addr, dst_port, flow_id FROM frames \
+             ORDER BY frame_ordinal",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+    assert_eq!(digest(&env.conn), digest(&clean.conn));
+    assert_eq!(
+        count(&env.conn, "SELECT count(*) FROM flows"),
+        count(&clean.conn, "SELECT count(*) FROM flows")
+    );
+}
+
+#[test]
+fn importing_the_same_copy_again_yields_the_same_rows() {
+    let mut env = env("import-twice");
+    let (bytes, written) = agent_file(env.dir.path(), "twice", LinkType::Raw, 500);
+    announce(&env, 0, &bytes, written);
+    deliver(&env, 0, &bytes);
+    run(&mut env, 0, &Limits::default());
+    let before = count(&env.conn, "SELECT count(*) FROM frames");
+    // Force a full re-import over the existing rows.
+    env.conn
+        .execute(
+            "UPDATE recordings SET state = 'importing', checkpoint_frame = 0",
+            [],
+        )
+        .unwrap();
+    run(&mut env, 0, &Limits::default());
+    assert_eq!(count(&env.conn, "SELECT count(*) FROM frames"), before);
+    assert_eq!(state(&env.conn, 0).0, "indexed");
+}
+
+#[test]
+fn past_the_frame_limit_the_recording_is_partial() {
+    let mut env = env("import-limit");
+    let (bytes, written) = agent_file(env.dir.path(), "limit", LinkType::Ethernet, 250);
+    announce(&env, 0, &bytes, written);
+    deliver(&env, 0, &bytes);
+    let limits = Limits {
+        max_frames: 100,
+        batch_frames: 30,
+        ..Limits::default()
+    };
+    assert_eq!(
+        run(&mut env, 0, &limits),
+        Handled::Imported(Outcome::Partial {
+            indexed: 100,
+            total: 250
+        })
+    );
+    assert_eq!(frames(&env.conn, 0), 100);
+    assert_eq!(
+        state(&env.conn, 0),
+        ("partial".into(), Some("frame_limit".into()))
+    );
+}
+
+#[test]
+fn an_import_that_would_exceed_the_cap_pauses_and_resumes_with_room() {
+    let mut env = env("import-cap");
+    let (bytes, written) = agent_file(env.dir.path(), "cap", LinkType::Ethernet, 300);
+    announce(&env, 0, &bytes, written);
+    deliver(&env, 0, &bytes);
+    // Just enough for the copy and the empty database: no room for a batch.
+    let used = netmon_query::catalog::inbox::usage_bytes(&env.paths);
+    env.paths.cap_bytes = used + 1024;
+    assert_eq!(
+        run(&mut env, 0, &Limits::default()),
+        Handled::Imported(Outcome::PausedCap { indexed: 0 })
+    );
+    assert_eq!(state(&env.conn, 0), ("paused".into(), Some("cap".into())));
+    env.paths.cap_bytes = 2 * 1024 * 1024 * 1024;
+    assert_eq!(
+        run(&mut env, 0, &Limits::default()),
+        Handled::Imported(Outcome::Indexed { frames: 300 })
+    );
+}
+
+#[test]
+fn a_copy_whose_size_or_hash_differs_is_refused_and_deleted() {
+    let mut env = env("import-mismatch");
+    let (bytes, written) = agent_file(env.dir.path(), "mm", LinkType::Ethernet, 50);
+    announce(&env, 0, &bytes, written);
+    announce(&env, 1, &bytes, written);
+    let mut longer = bytes.clone();
+    longer.extend_from_slice(&[0; 4]);
+    deliver(&env, 0, &longer);
+    let mut flipped = bytes.clone();
+    let last = flipped.len() - 20;
+    flipped[last] ^= 1;
+    deliver(&env, 1, &flipped);
+    for segment in [0, 1] {
+        assert_eq!(
+            run(&mut env, segment, &Limits::default()),
+            Handled::Refused {
+                reason: "source_mismatch".into()
+            }
+        );
+        assert!(!copy_path(&env, segment).exists());
+        assert_eq!(frames(&env.conn, segment), 0);
+        assert_eq!(
+            state(&env.conn, segment),
+            ("failed".into(), Some("source_mismatch".into()))
+        );
+    }
+}
+
+#[test]
+fn a_copy_with_no_finalized_event_waits_then_is_refused() {
+    let mut env = env("import-noevent");
+    let (bytes, _) = agent_file(env.dir.path(), "ne", LinkType::Ethernet, 5);
+    deliver(&env, 0, &bytes);
+    assert_eq!(run(&mut env, 0, &Limits::default()), Handled::Waiting);
+    assert!(copy_path(&env, 0).exists());
+    // Age the copy past the grace period.
+    let old = std::time::SystemTime::now() - Duration::from_millis(NO_EVENT_GRACE_MS + 60_000);
+    let file = std::fs::File::options()
+        .write(true)
+        .open(copy_path(&env, 0))
+        .unwrap();
+    file.set_modified(old).unwrap();
+    drop(file);
+    assert_eq!(
+        run(&mut env, 0, &Limits::default()),
+        Handled::Refused {
+            reason: "no_finalized_event".into()
+        }
+    );
+    assert!(!copy_path(&env, 0).exists());
+}
+
+#[test]
+fn an_announced_copy_that_fails_preflight_is_refused_with_its_reason() {
+    let mut env = env("import-preflight");
+    let head = Capture::new().section().interface(LINKTYPE_ETHERNET);
+    let at = head.offset();
+    let bytes = head
+        .block(DSB, b"TLSK\x10\x00\x00\x00CLIENT_RANDOM ab cd")
+        .packet(0, 1, &[1; 20])
+        .finish();
+    announce(&env, 0, &bytes, 1);
+    deliver(&env, 0, &bytes);
+    assert_eq!(
+        run(&mut env, 0, &Limits::default()),
+        Handled::Refused {
+            reason: format!("secrets_block {at}")
+        }
+    );
+    assert!(!copy_path(&env, 0).exists());
+    assert_eq!(count(&env.conn, "SELECT count(*) FROM frames"), 0);
+}
+
+#[test]
+fn a_symlink_in_the_inbox_is_refused_without_being_followed() {
+    let mut env = env("import-symlink");
+    let (bytes, written) = agent_file(env.dir.path(), "sl", LinkType::Ethernet, 5);
+    let target = env.dir.path().join("elsewhere.pcapng");
+    std::fs::write(&target, &bytes).unwrap();
+    announce(&env, 0, &bytes, written);
+    std::os::unix::fs::symlink(&target, copy_path(&env, 0)).unwrap();
+    assert_eq!(
+        run(&mut env, 0, &Limits::default()),
+        Handled::Refused {
+            reason: "not_a_regular_file".into()
+        }
+    );
+    assert!(target.exists(), "the link's target is untouched");
+    assert_eq!(frames(&env.conn, 0), 0);
+}
+
+#[test]
+fn the_scan_ignores_files_that_are_not_recording_names() {
+    let mut env = env("import-names");
+    for name in [
+        format!("{RUN}-0.pcapng.part"),
+        "notes.txt".into(),
+        format!("{RUN}-01.pcapng"),
+    ] {
+        std::fs::write(env.paths.inbox.join(&name), b"x").unwrap();
+    }
+    assert!(scan(&mut env.conn, &env.paths, &Limits::default(), &now_ms)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        std::fs::read_dir(&env.paths.inbox).unwrap().count(),
+        3,
+        "nothing deleted"
+    );
+}

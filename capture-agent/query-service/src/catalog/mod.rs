@@ -4,6 +4,8 @@
 //! imports its packet headers into `query/packets.db`.
 
 pub mod expected;
+pub mod import;
+pub mod inbox;
 pub mod names;
 pub mod preflight;
 pub mod schema;

@@ -28,6 +28,9 @@ ring = "0.17.14"
 netmon-packet = { path = "../packet-core" }
 
 [dev-dependencies]
+# KAN-327: builds test frames for the importer tests (already in the
+# workspace lockfile through netmon-packet, same version).
+etherparse = "0.20.5"
 tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]
