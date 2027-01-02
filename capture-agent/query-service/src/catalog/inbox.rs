@@ -17,6 +17,7 @@
 //! saw it (not the file's own, settable, time), and is then deleted without
 //! a catalog row: an unannounced file can't mark a name as failed.
 
+use super::delete::{self, Removals, Step};
 use super::expected::{self, Expected};
 use super::import::{self, delete_rows, Limits, Outcome};
 use super::names::{inbox_name, parse_inbox_name};
@@ -34,7 +35,7 @@ use std::time::Duration;
 /// How long a copy with no matching finalized event waits, from when this
 /// process first saw it, before it's deleted.
 pub const NO_EVENT_GRACE_MS: u64 = 10 * 60 * 1000;
-/// An imported recording is kept this long (stage 4 enforces the expiry).
+/// An imported recording is kept this long, then deleted (`delete.rs`).
 pub const RETENTION_MS: u64 = 72 * 60 * 60 * 1000;
 /// How often the inbox is scanned when no event arrives.
 pub const SCAN_INTERVAL: Duration = Duration::from_secs(2);
@@ -44,6 +45,8 @@ pub const MAX_DIR_ENTRIES: usize = 4096;
 pub const MAX_NEW_PER_SCAN: usize = 16;
 /// Finalized events waiting for the catalog thread.
 pub const EVENT_QUEUE: usize = 256;
+/// How soon the catalog thread comes back while a deletion has more to do.
+pub const DELETE_TICK: Duration = Duration::from_millis(20);
 
 /// Where the catalog works, and how it measures the shared cap.
 #[derive(Debug, Clone)]
@@ -290,6 +293,7 @@ pub struct Inbox {
     pub paths: Paths,
     pub limits: Limits,
     first_seen: HashMap<String, u64>,
+    removals: Removals,
 }
 
 impl Inbox {
@@ -309,7 +313,14 @@ impl Inbox {
             paths,
             limits,
             first_seen: HashMap::new(),
+            removals: Removals::default(),
         })
+    }
+
+    /// The removal requests this inbox's importer heeds; the query socket
+    /// queues into it.
+    pub fn removals(&self) -> Removals {
+        self.removals.clone()
     }
 
     fn inbox_copy(&self, id: &str) -> PathBuf {
@@ -326,6 +337,11 @@ impl Inbox {
     ) -> rusqlite::Result<Handled> {
         let now = now_ms();
         let current = state(conn, id)?;
+        // Being removed (or about to be): the deletion owns its files.
+        if current.as_deref() == Some("deleting") || self.removals.is_requested(id) {
+            self.first_seen.remove(id);
+            return Ok(Handled::Done);
+        }
         let announced = expected::lookup(conn, id)?;
         let in_inbox = std::fs::symlink_metadata(self.inbox_copy(id)).is_ok();
 
@@ -489,7 +505,8 @@ impl Inbox {
             return refuse(conn, &self.paths, &known, "copy_missing", Retry::Never, now);
         };
         let paths = &self.paths;
-        let outcome = import::import(
+        let removals = &self.removals;
+        let outcome = import::import_cancellable(
             conn,
             id,
             std::io::BufReader::new(file),
@@ -497,6 +514,7 @@ impl Inbox {
             &self.limits,
             || room(paths),
             now_ms,
+            || removals.is_requested(id),
         );
         let reason = match outcome {
             Ok(Outcome::Refused(refusal)) => refusal.to_string(),
@@ -645,10 +663,33 @@ pub fn spawn(conn: Connection, inbox: Inbox, now_ms: fn() -> u64) -> std::io::Re
     Ok(Catalog { events: tx })
 }
 
+/// One pass of removal work: queued removals start, expired recordings
+/// start, and every deletion moves on within its budget. True while a
+/// deletion has more to do.
+pub fn remove_pass(conn: &Connection, inbox: &Inbox, now_ms: u64) -> rusqlite::Result<bool> {
+    for id in inbox.removals.take() {
+        if delete::begin(conn, &id, now_ms)? {
+            eprintln!("netmon-query: capture {id} removal requested; deleting");
+        }
+    }
+    delete::expire(conn, now_ms)?;
+    let steps = delete::run_pending(conn, &inbox.paths, now_ms)?;
+    Ok(steps.iter().any(|(_, step)| *step == Step::More))
+}
+
 fn run(conn: Connection, mut inbox: Inbox, now_ms: fn() -> u64, rx: Receiver<FinalizedFile>) {
+    let mut more_to_delete = false;
+    let mut last_scan: Option<std::time::Instant> = None;
     loop {
-        match rx.recv_timeout(SCAN_INTERVAL) {
+        let wait = if more_to_delete {
+            DELETE_TICK
+        } else {
+            SCAN_INTERVAL
+        };
+        let mut event_arrived = false;
+        match rx.recv_timeout(wait) {
             Ok(event) => {
+                event_arrived = true;
                 if let Err(e) = expected::record(&conn, &event, now_ms()) {
                     eprintln!("netmon-query: catalog: recording a finalized file: {e}");
                 }
@@ -659,6 +700,18 @@ fn run(conn: Connection, mut inbox: Inbox, now_ms: fn() -> u64, rx: Receiver<Fin
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
+        more_to_delete = match remove_pass(&conn, &inbox, now_ms()) {
+            Ok(more) => more,
+            Err(e) => {
+                eprintln!("netmon-query: catalog removal: {e}; retrying next pass");
+                false
+            }
+        };
+        let due = last_scan.is_none_or(|t| t.elapsed() >= SCAN_INTERVAL);
+        if !(event_arrived || due) {
+            continue;
+        }
+        last_scan = Some(std::time::Instant::now());
         let _ = expected::prune(&conn, now_ms());
         if let Err(e) = inbox.scan(&conn, &now_ms) {
             eprintln!("netmon-query: catalog scan: {e}");

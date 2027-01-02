@@ -81,6 +81,8 @@ pub enum Outcome {
     Refused(Refusal),
     /// `Limits::stop_after_batches` was reached (tests).
     Stopped { indexed: u64 },
+    /// The recording is being removed; stopped at a committed batch.
+    Cancelled { indexed: u64 },
 }
 
 #[derive(Debug)]
@@ -315,8 +317,24 @@ pub fn import(
     input: impl Read,
     preflight: &Preflight,
     limits: &Limits,
+    room: impl FnMut() -> u64,
+    now_ms: impl Fn() -> u64,
+) -> Result<Outcome, ImportError> {
+    import_cancellable(conn, id, input, preflight, limits, room, now_ms, || false)
+}
+
+/// `import`, also stopping before any batch once `cancelled` says so (the
+/// recording is being removed).
+#[allow(clippy::too_many_arguments)]
+pub fn import_cancellable(
+    conn: &Connection,
+    id: &str,
+    input: impl Read,
+    preflight: &Preflight,
+    limits: &Limits,
     mut room: impl FnMut() -> u64,
     now_ms: impl Fn() -> u64,
+    mut cancelled: impl FnMut() -> bool,
 ) -> Result<Outcome, ImportError> {
     let start = progress(conn, id)?;
     let mut flows = Flows {
@@ -355,6 +373,10 @@ pub fn import(
         }
         let resuming = frame < start.frames_indexed;
         if tx.is_none() && !resuming {
+            if cancelled() {
+                truncate_wal(conn)?;
+                return Ok(Outcome::Cancelled { indexed: frame });
+            }
             // The cap is read before the previous batch's WAL is
             // truncated, so it sees that batch at its largest.
             if room() < batch_estimate {

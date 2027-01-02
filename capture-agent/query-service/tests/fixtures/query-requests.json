@@ -2040,5 +2040,47 @@
    }
   },
   "valid": false
+ },
+ {
+  "name": "remove is a command, never a query kind",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "remove",
+    "recordingId": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a-0"
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "a command line is not a query line",
+  "scope": "envelope",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "command": {
+    "kind": "remove",
+    "recordingId": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a-0"
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "a line with both a query and a command",
+  "scope": "envelope",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "recordings"
+   },
+   "command": {
+    "kind": "remove",
+    "recordingId": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a-0"
+   }
+  },
+  "valid": false
  }
 ]

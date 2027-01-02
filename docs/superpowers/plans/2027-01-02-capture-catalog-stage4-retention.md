@@ -2,7 +2,7 @@
 
 Spec: `docs/superpowers/specs/2027-01-01-capture-catalog-design.md` (sections 5 and 6, "Acceptance"; decisions 1 and 6). Stage 2 (#453) built the importer and `packets.db`; stage 3 (#454) the relay handover, the read-only `recordings` query and the Recordings panel.
 
-**Status:** draft, for James's decisions A–F below.
+**Status:** approved by James (decisions A–F as recommended), 2027-01-02.
 
 **This stage delivers:** Remove (operator deletion), the 72-hour expiry, paired and tombstoned deletion that resumes after a crash, the `packets` query, and the load test. No new flag: everything rides on `QUERY_SERVICE=1` (decision 6). No cap or retention changes (Standing Rule 7): the cap stays 2 GiB and the expiry stays 72 hours, both already in the code.
 
