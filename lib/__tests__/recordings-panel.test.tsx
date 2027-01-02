@@ -107,6 +107,43 @@ describe('RecordingsPanel', () => {
     expect(screen.getAllByRole('button', { name: 'Index' })).toHaveLength(1);
   });
 
+  it('offers Index again when the handover it queued ends failed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let rows: RecordingRow[] = [row(3, 'failed', { reason: 'source_mismatch', importedAtMs: 100 })];
+    fetchMock.mockImplementation((url: string) => (url === '/api/captures/index' ? reply(202, { status: 'queued' }) : catalog(rows)));
+    act(() => layer.slice('finalizedFiles').set([file(3)]));
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Index' }));
+    // The old failed row is still the catalog's: this page waits for the
+    // service's answer to its own handover.
+    expect(await screen.findByText('queued')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Index' })).toBeNull();
+    rows = [row(3, 'failed', { reason: 'source_mismatch', importedAtMs: 200 })];
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(await screen.findByRole('button', { name: 'Index' })).toBeTruthy();
+    expect(screen.getAllByText('failed: source_mismatch').length).toBeGreaterThan(0);
+  });
+
+  it('waits for a slow catalog answer instead of cutting it off', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let signal: AbortSignal | undefined;
+    let answer!: (r: Response) => void;
+    fetchMock.mockImplementationOnce((_url: string, init: RequestInit) => {
+      signal = init.signal ?? undefined;
+      return new Promise<Response>((resolve) => (answer = resolve));
+    });
+    fetchMock.mockImplementation(() => catalog());
+    show();
+    await waitFor(() => expect(calls('/api/query')).toHaveLength(1));
+    await act(() => vi.advanceTimersByTimeAsync(5500));
+    expect(signal?.aborted).toBe(false);
+    expect(calls('/api/query')).toHaveLength(1);
+    await act(async () => answer(new Response(JSON.stringify({ status: 'complete', recordings: [], capBytes: 1, usedBytes: 0 }))));
+    expect(await screen.findByText(/used/)).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    await waitFor(() => expect(calls('/api/query')).toHaveLength(2));
+  });
+
   it('polls the catalog every 5 s', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     fetchMock.mockImplementation(() => catalog());

@@ -67,6 +67,8 @@ export function indexErrorMessage(body: Record<string, unknown>, status: number)
       return 'not finalized in this agent session';
     case 'already_indexed':
       return `already in the catalog (${text(body.state, 'indexed')})`;
+    case 'not_announced':
+      return "the query service hasn't received this recording's finalized event (it may still be on its way, or it has expired)";
     case 'already_pending':
       return 'already waiting to be indexed';
     case 'too_many_pending':

@@ -28,11 +28,14 @@ pub struct Listing {
     pub recordings: Vec<Value>,
     pub cap_bytes: u64,
     pub used_bytes: u64,
+    /// For one recording: whether this process still holds its finalized
+    /// event, without which a copy is never imported.
+    pub announced: Option<bool>,
 }
 
-const LIST: &str = "SELECT recording_id, run_id, segment, state, reason, bytes, \
+const COLUMNS: &str = "SELECT recording_id, run_id, segment, state, reason, bytes, \
      frames_total, frames_indexed, first_ts_ns, last_ts_ns, imported_at_ms, expires_at_ms \
-     FROM recordings ORDER BY imported_at_ms DESC, rec DESC LIMIT ?1";
+     FROM recordings";
 
 fn ns_to_ms(ns: Option<i64>) -> Value {
     ns.map_or(Value::Null, |ns| json!(ns.div_euclid(1_000_000)))
@@ -52,10 +55,21 @@ impl Reader {
         })
     }
 
-    pub fn list(&self) -> rusqlite::Result<Listing> {
+    /// The newest `MAX_LISTED` recordings, or with `id` only that one.
+    pub fn list(&self, id: Option<&str>) -> rusqlite::Result<Listing> {
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-        let mut stmt = conn.prepare_cached(LIST)?;
-        let rows = stmt.query_map([MAX_LISTED as i64], |r| {
+        let (sql, param): (String, rusqlite::types::Value) = match id {
+            Some(id) => (
+                format!("{COLUMNS} WHERE recording_id = ?1"),
+                id.to_string().into(),
+            ),
+            None => (
+                format!("{COLUMNS} ORDER BY imported_at_ms DESC, rec DESC LIMIT ?1"),
+                (MAX_LISTED as i64).into(),
+            ),
+        };
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map([param], |r| {
             Ok(json!({
                 "recordingId": r.get::<_, String>(0)?,
                 "runId": r.get::<_, String>(1)?,
@@ -72,7 +86,17 @@ impl Reader {
             }))
         })?;
         let recordings = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+        let announced = match id {
+            Some(id) => Some(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM expected WHERE recording_id = ?1)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )?),
+            None => None,
+        };
         Ok(Listing {
+            announced,
             recordings,
             cap_bytes: self.paths.cap_bytes.min(MAX_SAFE),
             // A folder too full to count reads as u64::MAX (the cap fails

@@ -911,13 +911,13 @@ fn a_relay_handover_copy_imports_and_shows_in_recordings() {
     deliver(&env, 7, &bytes);
     std::fs::set_permissions(copy_path(&env, 7), std::fs::Permissions::from_mode(0o640)).unwrap();
     let reader = Reader::open(&env.dir.path().join("packets.db"), env.inbox.paths.clone()).unwrap();
-    assert!(reader.list().unwrap().recordings.is_empty());
+    assert!(reader.list(None).unwrap().recordings.is_empty());
 
     assert_eq!(
         run(&mut env, 7, &Limits::default()),
         Handled::Imported(Outcome::Indexed { frames: 321 })
     );
-    let listing = reader.list().unwrap();
+    let listing = reader.list(None).unwrap();
     assert_eq!(listing.recordings.len(), 1);
     let row = &listing.recordings[0];
     assert_eq!(row["recordingId"], id(7));

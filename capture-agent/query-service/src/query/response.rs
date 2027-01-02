@@ -35,15 +35,18 @@ pub struct Body {
 }
 
 /// The `recordings` answer (KAN-327): `{requestId, status: complete,
-/// recordings, capBytes, usedBytes}` plus LF.
+/// recordings, capBytes, usedBytes, announced?}` plus LF.
 pub fn encode_recordings(request_id: &str, listing: &Listing) -> Vec<u8> {
-    let out = json!({
+    let mut out = json!({
         "requestId": request_id,
         "status": "complete",
         "recordings": listing.recordings,
         "capBytes": listing.cap_bytes,
         "usedBytes": listing.used_bytes,
     });
+    if let Some(announced) = listing.announced {
+        out["announced"] = json!(announced);
+    }
     let mut line = serde_json::to_vec(&out).unwrap_or_default();
     line.push(b'\n');
     line

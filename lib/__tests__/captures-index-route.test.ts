@@ -37,8 +37,8 @@ function req(body: unknown, headers: Record<string, string> = { authorization: `
   });
 }
 
-const catalog = (recordings: unknown[] = [], capBytes = 1e9, usedBytes = 0) =>
-  JSON.stringify({ requestId: 'x', status: 'complete', recordings, capBytes, usedBytes });
+const catalog = (recordings: unknown[] = [], capBytes = 1e9, usedBytes = 0, announced = true) =>
+  JSON.stringify({ requestId: 'x', status: 'complete', recordings, capBytes, usedBytes, announced });
 
 async function fakeQueryService(): Promise<void> {
   fs.mkdirSync(path.join(dir, 'run'), { recursive: true });
@@ -132,7 +132,8 @@ describe('POST /api/captures/index', () => {
     expect(await res.json()).toEqual({ status: 'queued', recordingId: ID });
     expect(res.headers.get('cache-control')).toBe('no-store');
     expect(inboxNames()).toEqual([`${ID}.pcapng`]);
-    expect(seen).toEqual([{ requestId: expect.any(String), caller: 'session', query: { kind: 'recordings' } }]);
+    // It asks about this one recording, so none is missed past the list's 256.
+    expect(seen).toEqual([{ requestId: expect.any(String), caller: 'session', query: { kind: 'recordings', recordingId: ID } }]);
   });
 
   it('takes no path and no other field, and checks the name strictly', async () => {
@@ -171,6 +172,24 @@ describe('POST /api/captures/index', () => {
     expect(await res.json()).toEqual({ error: 'already_indexed', state: 'indexed' });
     answer = () => catalog([{ recordingId: ID, state: 'failed' }]);
     expect((await POST(req(BODY))).status).toBe(202);
+  });
+
+  it("refuses a recording whose finalized event the query service doesn't hold, without copying", async () => {
+    signIn();
+    answer = () => catalog([{ recordingId: ID, state: 'failed' }], 1e9, 0, false);
+    const res = await POST(req(BODY));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'not_announced' });
+    answer = () => catalog([], 1e9, 0, false);
+    expect((await POST(req(BODY))).status).toBe(409);
+    expect(inboxNames()).toEqual([]);
+  });
+
+  it('is unavailable on an answer without the announcement flag', async () => {
+    signIn();
+    answer = () => JSON.stringify({ requestId: 'x', status: 'complete', recordings: [], capBytes: 1e9, usedBytes: 0 });
+    expect((await POST(req(BODY))).status).toBe(503);
+    expect(inboxNames()).toEqual([]);
   });
 
   it('refuses a file that would not fit under the cap, with both numbers', async () => {

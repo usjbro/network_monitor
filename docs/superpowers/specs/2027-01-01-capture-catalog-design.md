@@ -225,7 +225,8 @@ Each stage is its own PR, as KAN-447 was. The plan for each goes to James with i
 - **The relay sets the copy's group** (decision C): `inbox/` isn't setgid, so the relay sets the partial copy's group to the inbox's, after checking the inbox is a real directory with mode 1770. The installers didn't change.
 - **The inbox race is accepted** (decision D), as in `THREAT_MODEL.md`.
 - **The cap check counts the file twice**, since the query process makes its private copy before the inbox copy goes.
-- **Already indexed:** the relay refuses a name the catalog already holds in any state but `failed` (`already_indexed`).
+- **Already indexed, or not expected:** the relay asks the query service about this one recording (`recordings` with `recordingId`, so none is missed past the list's 256) and refuses a name it holds in any state but `failed` (`already_indexed`), or whose finalized event it no longer holds (`not_announced`), since that copy would only be deleted.
+- **Stale partial copies:** a relay stopped mid-copy leaves `<name>.pcapng.part`; the relay deletes its own partial copies untouched for 10 minutes before counting what's waiting.
 - **No replace:** the finished copy is hard-linked into place rather than renamed, so it can never replace a file another member put under that name.
 - **The browser still receives the event's path** on the live feed, as it does for the capture-file status events; only the handover route never takes one.
 - **End-to-end** runs in two halves: the relay's copy against real files in a temporary inbox (Vitest), and the query process importing a copy made the same way and answering `recordings` (Rust). A browser test drives the panel against the fake agent.

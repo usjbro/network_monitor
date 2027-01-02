@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { handOver, INBOX_MODE, MAX_PENDING } from '@/lib/captures/handover';
+import { handOver, INBOX_MODE, MAX_PENDING, STALE_PART_MS } from '@/lib/captures/handover';
 
 const RUN = '0b0c8a52-6f4e-4d2a-9c11-3f2a6b7e8d90';
 const ID = `${RUN}-3`;
@@ -111,6 +111,29 @@ describe('handOver', () => {
     });
     fs.chmodSync(inbox, INBOX_MODE);
     expect(inboxNames()).toEqual([]);
+  });
+
+  it('clears its own partial copies left by a copy that never finished, and only those', async () => {
+    const part = path.join(inbox, `${ID}.pcapng.part`);
+    const others = Array.from({ length: MAX_PENDING }, (_, i) => path.join(inbox, `${RUN}-${20 + i}.pcapng.part`));
+    for (const p of [part, ...others]) fs.writeFileSync(p, 'left over');
+    // Fresh: a copy may still be writing them.
+    expect(await handOver({ inboxDir: inbox, recordingId: ID, source: source() })).toEqual({ ok: false, error: 'already_pending' });
+    expect(inboxNames()).toHaveLength(MAX_PENDING + 1);
+    // Untouched for longer than STALE_PART_MS: left by a relay that stopped mid-copy.
+    const later = Date.now() + STALE_PART_MS + 1000;
+    expect(await handOver({ inboxDir: inbox, recordingId: ID, source: source(), nowMs: later })).toEqual({ ok: true });
+    expect(inboxNames()).toEqual([`${ID}.pcapng`]);
+  });
+
+  it("never clears another account's partial copy", async () => {
+    const part = path.join(inbox, `${ID}.pcapng.part`);
+    fs.writeFileSync(part, 'theirs');
+    const later = Date.now() + STALE_PART_MS + 1000;
+    // As if the file belonged to another UID: the relay's is given as one more.
+    const result = await handOver({ inboxDir: inbox, recordingId: ID, source: source(), uid: process.getuid!() + 1, nowMs: later });
+    expect(result).toEqual({ ok: false, error: 'already_pending' });
+    expect(fs.readFileSync(part, 'utf8')).toBe('theirs');
   });
 
   it('stops and removes its partial copy when the caller goes away', async () => {

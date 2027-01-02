@@ -17,6 +17,10 @@ export const MAX_PENDING = 4;
 /** The inbox's mode: owner and group rwx, sticky. */
 export const INBOX_MODE = 0o1770;
 const CHUNK_BYTES = 256 * 1024;
+/** A partial copy of the relay's own untouched this long is left from a
+ * copy that never finished (a relay crash or restart mid-copy): a live
+ * copy writes to it continuously. */
+export const STALE_PART_MS = 10 * 60 * 1000;
 /** At most this many entries are read when counting pending files. */
 const MAX_SCAN_ENTRIES = 4096;
 const INBOX_FILE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-(0|[1-9][0-9]{0,9})\.pcapng(\.part)?$/;
@@ -46,6 +50,8 @@ export interface HandoverOptions {
   signal?: AbortSignal;
   /** The UID the source must belong to: the relay's own. */
   uid?: number;
+  /** Now, for the stale partial copy rule (tests). */
+  nowMs?: number;
 }
 
 const fail = (error: HandoverError): HandoverResult => ({ ok: false, error });
@@ -65,16 +71,32 @@ async function inboxGroup(dir: string): Promise<number | null> {
   }
 }
 
-/** Recording files (and partial copies) waiting in the inbox; an inbox too
- * full to count counts as full. */
-async function pending(dir: string): Promise<number> {
+/** Removes `name` if it's a partial copy of the relay's own left stale. */
+async function removeIfStale(dir: string, name: string, uid: number | undefined, nowMs: number): Promise<boolean> {
+  if (!name.endsWith('.part') || uid === undefined) return false;
+  const p = path.join(dir, name);
+  try {
+    const st = await fs.lstat(p);
+    if (!st.isFile() || st.uid !== uid || nowMs - st.mtimeMs < STALE_PART_MS) return false;
+    await fs.unlink(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Recording files (and partial copies) waiting in the inbox, after
+ * removing the relay's own stale partial copies; an inbox too full to
+ * count counts as full. */
+async function pending(dir: string, uid: number | undefined, nowMs: number): Promise<number> {
   const handle = await fs.opendir(dir);
   let seen = 0;
   let count = 0;
   try {
     for await (const entry of handle) {
       if (++seen > MAX_SCAN_ENTRIES) return Number.MAX_SAFE_INTEGER;
-      if (INBOX_FILE.test(entry.name)) count++;
+      if (!INBOX_FILE.test(entry.name)) continue;
+      if (!(await removeIfStale(dir, entry.name, uid, nowMs))) count++;
     }
   } catch {
     return Number.MAX_SAFE_INTEGER;
@@ -124,13 +146,13 @@ export async function handOver(opts: HandoverOptions): Promise<HandoverResult> {
   if (gid === null) return fail('inbox_unusable');
   const finalPath = path.join(inboxDir, `${recordingId}.pcapng`);
   const partPath = `${finalPath}.part`;
-  if ((await exists(finalPath)) || (await exists(partPath))) return fail('already_pending');
   let waiting: number;
   try {
-    waiting = await pending(inboxDir);
+    waiting = await pending(inboxDir, uid, opts.nowMs ?? Date.now());
   } catch {
     return fail('inbox_unusable');
   }
+  if ((await exists(finalPath)) || (await exists(partPath))) return fail('already_pending');
   if (waiting >= MAX_PENDING) return fail('too_many_pending');
 
   // O_NONBLOCK: opening a FIFO must not wait for a writer.

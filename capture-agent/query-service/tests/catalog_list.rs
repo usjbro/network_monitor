@@ -58,7 +58,7 @@ fn lists_rows_newest_first_with_the_cap_and_no_paths_or_hashes() {
     let paths = paths(&dir, 10_000_000);
     std::fs::write(paths.inbox.join("x"), vec![0u8; 500]).unwrap();
     let reader = Reader::open(&db, paths).unwrap();
-    let listing = reader.list().unwrap();
+    let listing = reader.list(None).unwrap();
 
     assert_eq!(listing.recordings.len(), 2);
     let newest = &listing.recordings[0];
@@ -89,7 +89,7 @@ fn lists_at_most_max_listed() {
         insert(&conn, segment, "indexed", None, segment);
     }
     let reader = Reader::open(&db, paths(&dir, 1)).unwrap();
-    let listing = reader.list().unwrap();
+    let listing = reader.list(None).unwrap();
     assert_eq!(listing.recordings.len(), MAX_LISTED);
     assert_eq!(
         listing.recordings[0]["segment"],
@@ -107,7 +107,7 @@ fn an_uncountable_inbox_reports_a_javascript_safe_usage() {
     for i in 0..=netmon_query::catalog::inbox::MAX_DIR_ENTRIES {
         std::fs::write(paths.inbox.join(i.to_string()), b"").unwrap();
     }
-    let listing = Reader::open(&db, paths).unwrap().list().unwrap();
+    let listing = Reader::open(&db, paths).unwrap().list(None).unwrap();
     assert_eq!(listing.used_bytes, 1 << 53);
     assert_eq!(listing.cap_bytes, 1 << 53);
 }
@@ -170,4 +170,63 @@ fn a_disabled_caller_gets_no_recordings() {
     assert_eq!(answer["status"], "unavailable");
     assert_eq!(answer["reason"], "sign-in required");
     assert!(answer.get("recordings").is_none());
+}
+
+#[test]
+fn one_recording_is_looked_up_by_name_past_the_list_limit_with_its_announcement() {
+    let dir = TempDir::new("list-one");
+    let db = dir.path().join("packets.db");
+    let (conn, _) = open(&db, 1).unwrap();
+    insert(&conn, 0, "failed", Some("source_mismatch"), 0);
+    for segment in 1..=(MAX_LISTED as i64 + 1) {
+        insert(&conn, segment, "indexed", None, segment);
+    }
+    let reader = Reader::open(&db, paths(&dir, 1)).unwrap();
+    // The oldest row is past the list's 256 ...
+    assert!(!reader
+        .list(None)
+        .unwrap()
+        .recordings
+        .iter()
+        .any(|r| r["segment"] == 0));
+    assert_eq!(reader.list(None).unwrap().announced, None);
+    // ... but a lookup by name finds it.
+    let one = reader.list(Some(&format!("{RUN}-0"))).unwrap();
+    assert_eq!(one.recordings.len(), 1);
+    assert_eq!(one.recordings[0]["state"], "failed");
+    assert_eq!(one.announced, Some(false));
+    conn.execute(
+        "INSERT INTO expected (recording_id, run_id, segment, sha256, bytes, packets, seen_at_ms) \
+         VALUES (?1, ?2, 0, ?3, 1000, 1, 1)",
+        rusqlite::params![format!("{RUN}-0"), RUN, "ab".repeat(32)],
+    )
+    .unwrap();
+    assert_eq!(
+        reader.list(Some(&format!("{RUN}-0"))).unwrap().announced,
+        Some(true)
+    );
+    // A name with no row.
+    let none = reader.list(Some(&format!("{RUN}-999"))).unwrap();
+    assert!(none.recordings.is_empty());
+    assert_eq!(none.announced, Some(false));
+}
+
+#[test]
+fn the_handler_answers_one_recording_with_announced() {
+    let dir = TempDir::new("list-handler-one");
+    let db = dir.path().join("packets.db");
+    let (conn, _) = open(&db, 1).unwrap();
+    insert(&conn, 3, "indexed", None, 5);
+    let reader = Arc::new(Reader::open(&db, paths(&dir, 4096)).unwrap());
+    let handler = QueryHandler::new(Backend::Unavailable("x".into()), Limits::default())
+        .with_catalog(Some(reader));
+    let line = format!(
+        r#"{{"requestId":"r-3","caller":"session","query":{{"kind":"recordings","recordingId":"{RUN}-3"}}}}"#
+    );
+    let answer = ask(&handler, &line);
+    assert_eq!(answer["status"], "complete");
+    assert_eq!(answer["recordings"][0]["state"], "indexed");
+    assert_eq!(answer["announced"], false);
+    // The list form carries no announced field.
+    assert!(ask(&handler, RECORDINGS).get("announced").is_none());
 }

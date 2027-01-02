@@ -30,7 +30,16 @@ export function describeRow(row: RecordingRow): string {
   }
 }
 
-type Local = { phase: 'sending' } | { phase: 'queued' } | { phase: 'error'; message: string };
+/**
+ * What this page did for a file. `queued` remembers the catalog row's
+ * import time when the handover was accepted (null with no row): a row with
+ * a different import time is the query service's answer to this handover.
+ * No clocks are compared, so a browser on another machine reads it right.
+ */
+type Local =
+  | { phase: 'sending'; priorImportedAt: number | null }
+  | { phase: 'queued'; priorImportedAt: number | null }
+  | { phase: 'error'; message: string };
 
 function useCatalog(): [Catalog, () => void] {
   const [catalog, setCatalog] = useState<Catalog>({ status: 'loading' });
@@ -39,8 +48,16 @@ function useCatalog(): [Catalog, () => void] {
   useEffect(() => {
     if (off) return;
     const controller = new AbortController();
-    fetchCatalog(controller.signal).then(setCatalog, () => {});
-    const timer = setTimeout(() => setTick((t) => t + 1), CATALOG_POLL_MS);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // The next poll waits for this one to settle, so a slow answer (the
+    // relay waits up to 6 s) is never cut off by the next poll.
+    const next = () => {
+      if (!controller.signal.aborted) timer = setTimeout(() => setTick((t) => t + 1), CATALOG_POLL_MS);
+    };
+    fetchCatalog(controller.signal).then((c) => {
+      setCatalog(c);
+      next();
+    }, next);
     return () => {
       controller.abort();
       clearTimeout(timer);
@@ -62,11 +79,19 @@ function FileRow({
   onIndex: () => void;
   theme: ThemeConfig;
 }) {
-  const canIndex = (!row || row.state === 'failed') && local?.phase !== 'sending' && local?.phase !== 'queued';
+  const waiting = local?.phase === 'sending' || local?.phase === 'queued';
+  // A row the service wrote after this handover replaces the local state.
+  const answered = row !== undefined && waiting && row.importedAtMs !== local.priorImportedAt;
   let state = '';
-  if (row) state = describeRow(row);
-  else if (local?.phase === 'queued') state = 'queued';
-  else if (local?.phase === 'sending') state = 'handing over…';
+  let canIndex = false;
+  if (waiting && !answered) {
+    state = local.phase === 'queued' ? 'queued' : 'handing over…';
+  } else if (row) {
+    state = describeRow(row);
+    canIndex = row.state === 'failed';
+  } else {
+    canIndex = true;
+  }
   return (
     <li data-testid="finalized-file" className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1">
       <span className={theme.text}>{basename(file.path)}</span>
@@ -93,20 +118,25 @@ export function RecordingsPanel({ theme }: { theme: ThemeConfig }) {
   const [catalog, refresh] = useCatalog();
   const [local, setLocal] = useState<Record<string, Local>>({});
 
+  const rows = catalog.status === 'ready' ? catalog.recordings : [];
+  const byId = new Map(rows.map((r) => [r.recordingId, r]));
+
   const index = useCallback(
-    async (file: CaptureFileFinalized) => {
+    async (file: CaptureFileFinalized, prior: RecordingRow | undefined) => {
       const id = idOf(file);
-      setLocal((l) => ({ ...l, [id]: { phase: 'sending' } }));
+      const priorImportedAt = prior?.importedAtMs ?? null;
+      setLocal((l) => ({ ...l, [id]: { phase: 'sending', priorImportedAt } }));
       const result = await indexRecording(file.runId, file.segment);
-      setLocal((l) => ({ ...l, [id]: result.ok ? { phase: 'queued' } : { phase: 'error', message: result.message } }));
+      setLocal((l) => ({
+        ...l,
+        [id]: result.ok ? { phase: 'queued', priorImportedAt } : { phase: 'error', message: result.message },
+      }));
       if (result.ok) refresh();
     },
     [refresh],
   );
 
   if (catalog.status === 'off') return null;
-  const rows = catalog.status === 'ready' ? catalog.recordings : [];
-  const byId = new Map(rows.map((r) => [r.recordingId, r]));
 
   return (
     <details data-testid="recordings-panel" open className={`mx-2 mt-2 border ${theme.border} ${theme.cardBg} px-3 py-2 text-xs font-mono`}>
@@ -134,7 +164,7 @@ export function RecordingsPanel({ theme }: { theme: ThemeConfig }) {
               file={file}
               row={byId.get(idOf(file))}
               local={local[idOf(file)]}
-              onIndex={() => void index(file)}
+              onIndex={() => void index(file, byId.get(idOf(file)))}
               theme={theme}
             />
           ))}

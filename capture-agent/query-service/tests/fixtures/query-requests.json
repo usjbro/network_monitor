@@ -209,6 +209,97 @@
   "valid": false
  },
  {
+  "name": "recordings for one recording",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "recordings",
+    "recordingId": "0b0c8a52-6f4e-4d2a-9c11-3f2a6b7e8d90-3"
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "recordings for segment 4294967295",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "recordings",
+    "recordingId": "0b0c8a52-6f4e-4d2a-9c11-3f2a6b7e8d90-4294967295"
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "recordings id with a leading zero",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "recordings",
+    "recordingId": "0b0c8a52-6f4e-4d2a-9c11-3f2a6b7e8d90-03"
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "recordings id uppercase",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "recordings",
+    "recordingId": "0B0C8A52-6F4E-4D2A-9C11-3F2A6B7E8D90-3"
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "recordings id segment over u32",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "recordings",
+    "recordingId": "0b0c8a52-6f4e-4d2a-9c11-3f2a6b7e8d90-4294967296"
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "recordings id with a path",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "recordings",
+    "recordingId": "../0b0c8a52-6f4e-4d2a-9c11-3f2a6b7e8d90-3"
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "recordings id not a string",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "recordings",
+    "recordingId": 3
+   }
+  },
+  "valid": false
+ },
+ {
   "name": "caller relay-token",
   "scope": "envelope",
   "request": {

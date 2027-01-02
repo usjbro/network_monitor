@@ -31,7 +31,7 @@ Common values:
 | `top` | `source` (`endpoint` or `conversation`), `metric` (`bytes` or `packets`), `range`, `limit` (1–100) | `{key, rxBytes, txBytes, rxPackets, txPackets}`, by rx + tx of the metric, then key |
 | `findings` | `range`; optional `code` (`retransmission`, `connection-reset`, `malformed-frame`, `unanswered-request`), `severity` (`error`, `warning`, `note`, `chat`), `cursor` `{tsMs, agentStartMs, id}` | `{id, tsMs, timeSource, severity, code, frameId, flowId, agentStartMs, interfaceEpoch}`, newest first by `(tsMs, agentStartMs, id)` |
 | `coverage` | `range` | none: the coverage block alone |
-| `recordings` (KAN-327) | none (no `range` either) | none: `recordings`, `capBytes` and `usedBytes` (below) |
+| `recordings` (KAN-327) | no `range`; optional `recordingId` (`<runId>-<segment>`, the inbox name rules below) | none: `recordings`, `capBytes` and `usedBytes`, and with `recordingId` also `announced` (below) |
 
 Series rows (`bucketMs` is the bucket's start, aligned to the bucket size from the Unix epoch):
 - **Rollups:** `{bucketMs, key, rxBytes, txBytes, rxPackets, txPackets, partial, spansGap, inconsistent}`, the minute deltas summed. A flag is true if any minute in the bucket had it. With `top`, keys are ranked by rx + tx bytes over the range.
@@ -39,7 +39,7 @@ Series rows (`bucketMs` is the bucket's start, aligned to the bucket size from t
 - **Service time:** `{bucketMs, key, answered, unanswered, untracked, medianUsLast1024, p95UsLast1024, minUsSinceStart, maxUsSinceStart, agentStartMs}`, the last snapshot in the bucket. Only the three counts are cumulative. The latency fields are labelled snapshots, never one bucket's latency.
 - **Capture health:** `{bucketMs, ticksSeen, ticksSkipped, streamDropped, received, dropped, ifDropped, agentStartMs}`. The tick counts are summed; the capture counters are from the last minute.
 
-A `recordings` answer is `{requestId, status: "complete", recordings, capBytes, usedBytes}`. `recordings` is the capture catalog, at most 256, newest first: `{recordingId, runId, segment, state, reason, bytes, framesTotal, framesIndexed, firstMs, lastMs, importedAtMs, expiresAtMs}` (times in ms; `reason`, `framesTotal`, `firstMs` and `lastMs` may be null). No path, hash or packet field. `capBytes` is the shared cap and `usedBytes` what the cap counts now (see "Capture inbox"), both at most 2^53. Without the catalog (`packets.db` didn't open) the answer is `unavailable`, reason `capture catalog off`.
+A `recordings` answer is `{requestId, status: "complete", recordings, capBytes, usedBytes}`. `recordings` is the capture catalog, at most 256, newest first: `{recordingId, runId, segment, state, reason, bytes, framesTotal, framesIndexed, firstMs, lastMs, importedAtMs, expiresAtMs}` (times in ms; `reason`, `framesTotal`, `firstMs` and `lastMs` may be null). No path, hash or packet field. `capBytes` is the shared cap and `usedBytes` what the cap counts now (see "Capture inbox"), both at most 2^53. With `recordingId`, `recordings` holds only that recording (or nothing), wherever it falls in the list, and `announced` says whether the process still holds its `capture_file_finalized` event; without it a copy is never imported. Without the catalog (`packets.db` didn't open) the answer is `unavailable`, reason `capture catalog off`.
 
 A findings page cut short by a limit (rows, memory or deadline) carries `nextCursor`, the last row kept; send it back as `cursor` for the next page.
 
@@ -103,12 +103,12 @@ Then:
 1. A body over 1 KiB is `413`. Anything but those two keys, or a name outside the query process's rules (a lowercase hyphenated UUID and a whole number 0 to 2^32 − 1), is `400 invalid`.
 2. The relay must have seen a `capture_file_finalized` event for that name on its own agent connection in this agent session (it keeps the last 256 and forgets them when it authenticates again), else `404 unknown_recording`. The path, size and SHA-256 come from that event. No agent connection: `503 unavailable`.
 3. One handover at a time: `429 busy`.
-4. The relay asks for `recordings`. The query service not answering, or answering without a catalog: `503 unavailable` with its reason. A name already in the catalog in any state but `failed`: `409 already_indexed` with `state`. A file needing more than the free space: `409 would_exceed_cap {neededBytes, freeBytes}`, where `neededBytes` is twice the file (the query service makes its private copy before the inbox copy goes).
+4. The relay asks for `recordings` with this `recordingId`. The query service not answering, or answering without a catalog: `503 unavailable` with its reason. A name already in the catalog in any state but `failed`: `409 already_indexed` with `state`. A name whose finalized event the query service doesn't hold (it hasn't arrived on its own feed yet, or it expired or was used up by a final refusal): `409 not_announced`, since the copy would only be deleted. A file needing more than the free space: `409 would_exceed_cap {neededBytes, freeBytes}`, where `neededBytes` is twice the file (the query service makes its private copy before the inbox copy goes).
 5. The copy. Refusals leave nothing in the inbox:
    - `inbox/` must be a real directory (not a symlink) with mode 1770, else `503 inbox_unusable`;
-   - at most 4 recording files (and partial copies) may be waiting, else `429 too_many_pending`;
+   - at most 4 recording files (and partial copies) may be waiting, else `429 too_many_pending`. A partial copy of the relay's own untouched for 10 minutes is left from a copy that never finished (a relay stopped mid-copy) and is deleted first; another account's never is;
    - `<name>.pcapng` or `<name>.pcapng.part` already there: `409 already_pending`;
-   - the source is opened read-only without following symlinks (and without waiting on a FIFO) and must be a regular file owned by the relay's user, else `409 source_unusable`; missing, or not the announced size: `409 source_changed`;
+   - the source is opened read-only with `O_NOFOLLOW` (so its last path component is never a symlink; the directories above it are the agent's own capture path) and without waiting on a FIFO, and and must be a regular file owned by the relay's user, else `409 source_unusable`; missing, or not the announced size: `409 source_changed`;
    - the copy goes to `<name>.pcapng.part`, created exclusively, mode 0640, group set to the inbox's, hashed as it's written; a size or hash that doesn't match the event is `409 source_changed`;
    - it's synced, then hard-linked to `<name>.pcapng`, which never replaces a file already there (`409 already_pending`), and the `.part` name is removed;
    - the HTTP caller going away stops the copy (`499 cancelled`); any other I/O error is `503 copy_failed`.

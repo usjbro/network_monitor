@@ -19,9 +19,15 @@ fuzz_target!(|data: &[u8]| {
         request_id(data).as_deref(),
         Some(request.request_id.as_str())
     );
-    // KAN-327: only `recordings` has no range, and it carries nothing else.
+    // KAN-327: only `recordings` has no range; its one optional name is a
+    // recording name.
     let Some(range) = request.query.range() else {
-        assert_eq!(request.query, Query::Recordings);
+        let Query::Recordings { recording_id } = &request.query else {
+            panic!("only recordings has no range");
+        };
+        if let Some(id) = recording_id {
+            assert!(netmon_query::catalog::names::parse_recording_id(id).is_some());
+        }
         return;
     };
     assert!(range.from_ms < range.to_ms && range.to_ms - range.from_ms <= MAX_SPAN_MS);
@@ -43,6 +49,6 @@ fuzz_target!(|data: &[u8]| {
                 assert!(!c.id.is_empty() && c.id.len() <= 300);
             }
         }
-        Query::Coverage { .. } | Query::Recordings => {}
+        Query::Coverage { .. } | Query::Recordings { .. } => {}
     }
 });

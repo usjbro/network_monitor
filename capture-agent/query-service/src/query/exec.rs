@@ -94,7 +94,7 @@ pub fn execute_cancellable(
             cursor.as_ref(),
             &mut body,
         ),
-        Query::Coverage { .. } | Query::Recordings => Ok(()),
+        Query::Coverage { .. } | Query::Recordings { .. } => Ok(()),
     };
     match result {
         Ok(()) => (Status::Complete, Some(cov), Some(body)),

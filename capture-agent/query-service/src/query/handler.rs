@@ -57,8 +57,12 @@ impl Handler for QueryHandler {
         let (status, coverage, body) = if request.caller == Caller::Disabled {
             // A second layer behind the relay's own sign-in check.
             (Status::Unavailable("sign-in required".into()), None, None)
-        } else if request.query == Query::Recordings {
-            let status = match self.catalog.as_deref().map(Reader::list) {
+        } else if let Query::Recordings { recording_id } = &request.query {
+            let listing = self
+                .catalog
+                .as_deref()
+                .map(|reader| reader.list(recording_id.as_deref()));
+            let status = match listing {
                 Some(Ok(listing)) => {
                     log(
                         id,

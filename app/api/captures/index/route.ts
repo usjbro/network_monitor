@@ -45,14 +45,18 @@ const HANDOVER_STATUS: Record<HandoverError, number> = {
 };
 
 type Catalog = {
+  /** This recording's row, if the catalog has one. */
   recordings: { recordingId: string; state: string }[];
   capBytes: number;
   usedBytes: number;
+  /** Whether the query service still holds this recording's finalized event. */
+  announced: boolean;
 };
 
-/** The catalog and cap from the query service, or why not. */
-async function catalog(caller: string, signal: AbortSignal): Promise<Catalog | { reason: string }> {
-  const line = JSON.stringify({ requestId: randomUUID(), caller, query: { kind: 'recordings' } }) + '\n';
+/** This recording's catalog state and the cap, from the query service. */
+async function catalog(caller: string, id: string, signal: AbortSignal): Promise<Catalog | { reason: string }> {
+  const query = { kind: 'recordings', recordingId: id };
+  const line = JSON.stringify({ requestId: randomUUID(), caller, query }) + '\n';
   const result = await sendQuery(querySocketPath(), line, undefined, signal);
   if (!result.ok) return { reason: result.reason };
   let answer: Partial<Catalog> & { status?: unknown; reason?: unknown };
@@ -62,7 +66,12 @@ async function catalog(caller: string, signal: AbortSignal): Promise<Catalog | {
     return { reason: 'bad answer' };
   }
   if (answer.status !== 'complete') return { reason: typeof answer.reason === 'string' ? answer.reason : 'not available' };
-  if (!Array.isArray(answer.recordings) || typeof answer.capBytes !== 'number' || typeof answer.usedBytes !== 'number') {
+  if (
+    !Array.isArray(answer.recordings) ||
+    typeof answer.capBytes !== 'number' ||
+    typeof answer.usedBytes !== 'number' ||
+    typeof answer.announced !== 'boolean'
+  ) {
     return { reason: 'bad answer' };
   }
   return answer as Catalog;
@@ -104,10 +113,14 @@ export async function POST(request: NextRequest): Promise<Response> {
   if (busy) return json(429, { error: 'busy' });
   busy = true;
   try {
-    const known = await catalog(caller.via, request.signal);
+    const known = await catalog(caller.via, id, request.signal);
     if ('reason' in known) return json(503, { error: 'unavailable', reason: known.reason });
     const row = known.recordings.find((r) => r.recordingId === id);
     if (row && row.state !== 'failed') return json(409, { error: 'already_indexed', state: row.state });
+    // The query service imports a copy only against its own finalized event
+    // (and drops a failed name's copy once that's gone): without it the
+    // copy would be made only to be deleted.
+    if (!known.announced) return json(409, { error: 'not_announced' });
     // The query service takes a private copy before the inbox copy goes,
     // so for a moment the file counts twice under the cap.
     const neededBytes = file.bytes * 2;
