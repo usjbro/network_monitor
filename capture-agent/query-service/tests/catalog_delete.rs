@@ -573,3 +573,26 @@ fn a_removal_carried_over_a_restart_still_purges_set_aside_databases() {
     remove_pass(&env.conn, &env.inbox, 2_000).unwrap();
     assert!(!env.dir.path().join("packets.db.unknown-500").exists());
 }
+
+#[test]
+fn a_tombstone_left_with_its_announcement_still_cannot_be_imported_again() {
+    let mut env = env("delete-announcement");
+    imported(&mut env, 0, 50, 1_000);
+    // As if a build without the single transaction stopped between the
+    // tombstone and dropping the announcement.
+    env.conn
+        .execute(
+            "UPDATE recordings SET state = 'deleting' WHERE recording_id = ?1",
+            [id(0)],
+        )
+        .unwrap();
+    announce(&env, 0, &capture(50), 50);
+    let env = restart(env);
+    settle(&env, 2_000);
+    assert_eq!(state(&env.conn, 0), None);
+    assert!(expected::lookup(&env.conn, &id(0)).unwrap().is_none());
+    let mut env = env;
+    std::fs::write(inbox_copy(&env, 0), capture(50)).unwrap();
+    let handled = env.inbox.handle(&env.conn, &id(0), &|| 3_000).unwrap();
+    assert_eq!(handled, Handled::Waiting, "never imported again");
+}

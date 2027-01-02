@@ -121,12 +121,16 @@ pub fn expire_aside(paths: &Paths, now_ms: u64, all: bool) -> usize {
 /// Marks a recording `deleting` and drops its announcement, so the same
 /// file can't be handed over again. False if there's no such row.
 pub fn begin(conn: &Connection, id: &str, now_ms: u64) -> rusqlite::Result<bool> {
-    let marked = conn.execute(
+    // One transaction: a crash can't leave the tombstone without the
+    // announcement dropped (which would let the file be handed over again).
+    let tx = conn.unchecked_transaction()?;
+    let marked = tx.execute(
         "UPDATE recordings SET state = 'deleting', reason = NULL, updated_at_ms = ?2 \
          WHERE recording_id = ?1 AND state != 'deleting'",
         params![id, now_ms as i64],
     )?;
-    expected::remove(conn, id)?;
+    expected::remove(&tx, id)?;
+    tx.commit()?;
     let exists = marked > 0
         || conn
             .query_row(
@@ -243,7 +247,14 @@ pub fn step(
             return Ok(Step::Stuck);
         }
     }
-    conn.execute("DELETE FROM recordings WHERE rec = ?1", params![rec])?;
+    {
+        // The announcement again, with the row: nothing may outlive the
+        // tombstone that could let the same file be imported again.
+        let tx = conn.unchecked_transaction()?;
+        expected::remove(&tx, id)?;
+        tx.execute("DELETE FROM recordings WHERE rec = ?1", params![rec])?;
+        tx.commit()?;
+    }
     vacuum(conn)?;
     eprintln!("netmon-query: capture {id} removed");
     Ok(Step::Removed)
