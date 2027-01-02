@@ -78,8 +78,8 @@ const ASIDE_PREFIX: &str = "packets.db.unknown-";
 
 /// Deletes the unreadable databases a rebuild moved aside
 /// (`packets.db.unknown-<ms>` and their WAL and SHM files): once they're
-/// `RETENTION_MS` old, or all of them when `all` (an operator's removal,
-/// since an unreadable file can't be purged per recording). They hold
+/// `RETENTION_MS` old, or all of them when `all` (a removal is under way,
+/// and an unreadable file can't be purged per recording). They hold
 /// index rows only, never payload. Returns how many files went.
 pub fn expire_aside(paths: &Paths, now_ms: u64, all: bool) -> usize {
     let Some(dir) = paths
@@ -107,10 +107,9 @@ pub fn expire_aside(paths: &Paths, now_ms: u64, all: bool) -> usize {
         let Ok(moved_at) = stamp.parse::<u64>() else {
             continue;
         };
-        if all || now_ms >= moved_at.saturating_add(RETENTION_MS) {
-            if remove_file(&entry.path()).is_ok() {
-                removed += 1;
-            }
+        let due = all || now_ms >= moved_at.saturating_add(RETENTION_MS);
+        if due && remove_file(&entry.path()).is_ok() {
+            removed += 1;
         }
     }
     if removed > 0 {

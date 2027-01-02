@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
-// KAN-327 stage 3: the Recordings panel in the Packets tab.
+// KAN-327 stages 3 and 4: the Recordings panel in the Packets tab.
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { THEMES } from '@/lib/osi-engine';
 import { DataLayer } from '@/lib/datalayer/store';
 import { DataLayerContext } from '@/lib/datalayer/hooks';
-import { RecordingsPanel, describeRow } from '@/components/RecordingsPanel';
-import { indexErrorMessage, type RecordingRow } from '@/lib/captures/recordings-client';
+import { RecordingsPanel, describeRow, expiresIn } from '@/components/RecordingsPanel';
+import { indexErrorMessage, removeErrorMessage, type RecordingRow } from '@/lib/captures/recordings-client';
 import type { CaptureFileFinalized } from '@/lib/types';
 
 const RUN = '0b0c8a52-6f4e-4d2a-9c11-3f2a6b7e8d90';
@@ -160,7 +160,63 @@ describe('RecordingsPanel', () => {
   });
 });
 
+describe('RecordingsPanel Remove (stage 4)', () => {
+  it('asks first, then removes by recordingId only', async () => {
+    fetchMock.mockImplementation((url: string) => (url === '/api/captures/remove' ? reply(202, { status: 'removing' }) : catalog([row(1, 'indexed')])));
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    expect(screen.getByText(/The original file stays/)).toBeTruthy();
+    expect(calls('/api/captures/remove')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, remove' }));
+    await waitFor(() => expect(calls('/api/captures/remove')).toHaveLength(1));
+    const [, init] = calls('/api/captures/remove')[0];
+    expect(JSON.parse(init.body)).toEqual({ recordingId: `${RUN}-1` });
+    // Accepted: the catalog is asked again at once.
+    await waitFor(() => expect(calls('/api/query').length).toBeGreaterThan(1));
+  });
+
+  it('Keep backs out without asking the relay', async () => {
+    fetchMock.mockImplementation(() => catalog([row(1, 'indexed')]));
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Keep' }));
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
+    expect(calls('/api/captures/remove')).toHaveLength(0);
+  });
+
+  it('shows a refusal next to the row', async () => {
+    fetchMock.mockImplementation((url: string) => (url === '/api/captures/remove' ? reply(429, { error: 'busy' }) : catalog([row(1, 'indexed')])));
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, remove' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('too many removals waiting; try again shortly');
+  });
+
+  it('shows a removal in progress without a Remove control, and the expiry as time left', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(1_000_000);
+    fetchMock.mockImplementation(() =>
+      catalog([row(1, 'deleting'), row(2, 'indexed', { expiresAtMs: 1_000_000 + (2 * 60 + 10) * 60_000 })]),
+    );
+    show();
+    expect(await screen.findByText('removing')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(1);
+    expect(screen.getByText('in 2 h 10 m')).toBeTruthy();
+  });
+});
+
 describe('describeRow and indexErrorMessage', () => {
+  it('reads removal states, expiry and removal refusals plainly', () => {
+    expect(describeRow(row(1, 'deleting'))).toBe('removing');
+    expect(describeRow(row(1, 'deleting', { reason: 'copy_not_removed' }))).toBe("removing: a copy couldn't be deleted, retrying");
+    expect(expiresIn(10 * 60_000, 0)).toBe('in 10 m');
+    expect(expiresIn(60 * 60_000 + 1, 0)).toBe('in 1 h 1 m');
+    expect(expiresIn(5, 10)).toBe('due');
+    expect(removeErrorMessage({ error: 'unknown_recording' }, 404)).toBe('already removed');
+    expect(removeErrorMessage({ error: 'unavailable', reason: 'capture catalog off' }, 503)).toBe('capture catalog off');
+    expect(removeErrorMessage({}, 500)).toBe('failed (500)');
+  });
+
   it('reads states and refusals plainly', () => {
     expect(describeRow(row(1, 'indexed'))).toBe('indexed (4 frames)');
     expect(describeRow(row(1, 'paused', { reason: 'cap' }))).toBe('paused: cap');

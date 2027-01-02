@@ -677,7 +677,18 @@ pub fn remove_pass(conn: &Connection, inbox: &Inbox, now_ms: u64) -> rusqlite::R
         }
         inbox.removals.done(&id);
     }
-    delete::expire_aside(&inbox.paths, now_ms, removed_by_operator);
+    // While any removal is under way (a restart included, since the
+    // tombstone persists) set-aside databases go too; otherwise they go at
+    // 72 hours.
+    let removing = removed_by_operator
+        || conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM recordings WHERE state = 'deleting')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false);
+    delete::expire_aside(&inbox.paths, now_ms, removing);
     delete::expire(conn, now_ms)?;
     let steps = delete::run_pending(conn, &inbox.paths, now_ms)?;
     Ok(steps.iter().any(|(_, step)| *step == Step::More))

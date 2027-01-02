@@ -21,6 +21,15 @@ export function recordingId(runId: unknown, segment: unknown): string | null {
   return `${runId}-${segment}`;
 }
 
+/** A whole recording name, `<runId>-<segment>`, checked by the same rules; or null. */
+export function parseRecordingId(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length < 38 || value[36] !== '-') return null;
+  const segment = value.slice(37);
+  // No sign, no leading zero, digits only (Number() would take "1e3").
+  if (!/^(0|[1-9][0-9]{0,9})$/.test(segment)) return null;
+  return recordingId(value.slice(0, 36), Number(segment));
+}
+
 export class FinalizedFiles {
   private files = new Map<string, CaptureFileFinalized>();
 

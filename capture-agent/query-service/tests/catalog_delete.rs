@@ -512,7 +512,7 @@ fn a_rebuild_keeps_a_removal_going_instead_of_reindexing() {
 }
 
 #[test]
-fn set_aside_databases_expire_and_go_on_an_operator_removal() {
+fn set_aside_databases_expire_and_go_during_a_removal() {
     let env = env("delete-aside");
     let dir = env.dir.path();
     let day = 24 * 3_600_000;
@@ -560,4 +560,16 @@ fn a_removal_request_stays_queued_until_its_tombstone_is_committed() {
     remove_pass(&env.conn, &env.inbox, 2_000).unwrap();
     assert!(!removals.is_requested(&id(0)));
     assert!(state(&env.conn, 0).is_none_or(|(s, _)| s == "deleting"));
+}
+
+#[test]
+fn a_removal_carried_over_a_restart_still_purges_set_aside_databases() {
+    let mut env = env("delete-aside-restart");
+    imported(&mut env, 0, 50, 1_000);
+    std::fs::write(env.dir.path().join("packets.db.unknown-500"), b"old").unwrap();
+    // The tombstone committed, then the process stopped before its pass.
+    delete::begin(&env.conn, &id(0), 2_000).unwrap();
+    let env = restart(env);
+    remove_pass(&env.conn, &env.inbox, 2_000).unwrap();
+    assert!(!env.dir.path().join("packets.db.unknown-500").exists());
 }
