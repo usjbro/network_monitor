@@ -1,3 +1,16 @@
+# KAN-327 stage 2 merged — 2027-01-02
+
+**Shipped:** #453 (`8012dc8`), stage 2 of 4 of the capture catalog; PR and main CI green. Plan: `docs/superpowers/plans/2027-01-01-capture-catalog-stage2-importer.md`; as built in the spec.
+- New crate `capture-agent/packet-core/` (`netmon_packet`): pcapng reader/writer, BlockScanner, header parser. `capture_agent` re-exports `pcapng` and `parse`; `netmon-query` depends on it and not on `capture_agent`.
+- `netmon-query` `src/catalog/`: preflight (refuses DSBs, unknown blocks, too many sections/interfaces), `query/packets.db` v1 keyed by integer `rec`, a checkpointed and resumable importer (5M frames, then `partial`; pauses at the shared cap, WAL included), and the inbox worker. The worker takes only feed-announced files, into a private 0600 copy in `query/captures/` whose size and SHA-256 match.
+- Installers: `inbox/` read-write for the service, and the service account is in `netmon-clients` (to read the relay's 0640 handover files). Boundary probes on both platforms check both.
+- Measured: 110 bytes/frame (James approved shrinking from 355), about 223k frames/s.
+- Reviews: Codex 4, /code-review 5, security 6, SonarCloud 2, all fixed; replies posted on the Codex threads at James's request.
+
+**Next:** stage 3 on `KAN-327-capture-handover` (`.worktrees/capture-handover`): the relay's `POST /api/captures/index`, the capture-panel "Index this recording" control, and the Recordings list. Plan first, to James. Carry into the plan: a `netmon-clients` member can delay an import by racing a bad file into the inbox (availability only). Open: KAN-618 (decoder label).
+
+---
+
 # KAN-327 drop-baseline follow-up merged — 2027-01-01
 
 **Shipped:** #452 (`cea5586`): Codex's #451 finding fixed (the per-file drop baseline now moves on every rotation, even when the old file isn't reported). CI green; main's CI green except the macOS boundary job, which was cancelled twice (once on #452, once on main) without running a step after waiting 15 minutes for a macOS runner, and passed on rerun on #452. Worktrees `capture-catalog` and `capture-drop-baseline` removed.
