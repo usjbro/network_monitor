@@ -3,6 +3,7 @@
 //! own `capture_file_finalized` event from the feed, preflights it, and
 //! imports its packet headers into `query/packets.db`.
 
+pub mod delete;
 pub mod expected;
 pub mod import;
 pub mod inbox;

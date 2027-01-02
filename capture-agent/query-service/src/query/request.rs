@@ -141,6 +141,38 @@ impl Query {
     }
 }
 
+/// KAN-327 stage 4: a state-changing command. It travels beside `query`
+/// (a line carries one or the other) and the relay sends it only from
+/// `POST /api/captures/remove`; `/api/query` never forwards one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Delete a recording's index and its copies (the operator's original
+    /// is never touched).
+    Remove { recording_id: String },
+}
+
+impl Command {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Command::Remove { .. } => "remove",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandRequest {
+    pub request_id: String,
+    pub caller: Caller,
+    pub command: Command,
+}
+
+/// One request line: a read-only query or a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Line {
+    Query(Request),
+    Command(CommandRequest),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invalid {
     /// The request's id when it was itself valid, so the answer can carry it.
@@ -148,7 +180,20 @@ pub struct Invalid {
     pub errors: Vec<String>,
 }
 
+/// Decodes a query line; a command line is refused (`query: missing`).
 pub fn decode(line: &[u8]) -> Result<Request, Invalid> {
+    match decode_line(line)? {
+        Line::Query(request) => Ok(request),
+        Line::Command(command) => Err(Invalid {
+            request_id: Some(command.request_id),
+            errors: vec!["query: missing".into()],
+        }),
+    }
+}
+
+/// Decodes a query or a command line. A line with a `command` key is a
+/// command, and then may carry no `query`.
+pub fn decode_line(line: &[u8]) -> Result<Line, Invalid> {
     let invalid = |errors: Vec<String>| Invalid {
         request_id: None,
         errors,
@@ -162,6 +207,28 @@ pub fn decode(line: &[u8]) -> Result<Request, Invalid> {
         return Err(invalid(vec!["request: not a JSON object".into()]));
     };
     let mut v = Validator::default();
+    if top.contains_key("command") {
+        v.only_keys("request", &top, &["requestId", "caller", "command"]);
+        let request_id = v.request_id(top.get("requestId"));
+        let caller = v.caller(top.get("caller"));
+        let command = match top.get("command") {
+            Some(Value::Object(command)) => v.command(command),
+            _ => v.fail("command: not an object"),
+        };
+        return match (request_id.clone(), caller, command, v.errors.is_empty()) {
+            (Some(request_id), Some(caller), Some(command), true) => {
+                Ok(Line::Command(CommandRequest {
+                    request_id,
+                    caller,
+                    command,
+                }))
+            }
+            _ => Err(Invalid {
+                request_id,
+                errors: v.errors,
+            }),
+        };
+    }
     v.only_keys("request", &top, &["requestId", "caller", "query"]);
     let request_id = v.request_id(top.get("requestId"));
     let caller = v.caller(top.get("caller"));
@@ -171,11 +238,11 @@ pub fn decode(line: &[u8]) -> Result<Request, Invalid> {
         None => v.fail("query: missing"),
     };
     match (request_id.clone(), caller, query, v.errors.is_empty()) {
-        (Some(request_id), Some(caller), Some(query), true) => Ok(Request {
+        (Some(request_id), Some(caller), Some(query), true) => Ok(Line::Query(Request {
             request_id,
             caller,
             query,
-        }),
+        })),
         _ => Err(Invalid {
             request_id,
             errors: v.errors,
@@ -231,6 +298,26 @@ impl Validator {
         }
     }
 
+    fn recording_id(&mut self, at: &str, value: Option<&Value>) -> Option<String> {
+        match value {
+            Some(Value::String(id)) if parse_recording_id(id).is_some() => Some(id.clone()),
+            _ => self.fail(format!(
+                "{at}.recordingId: <runId>-<segment>, a lowercase UUID and a whole number"
+            )),
+        }
+    }
+
+    fn command(&mut self, c: &Map<String, Value>) -> Option<Command> {
+        match c.get("kind").and_then(Value::as_str) {
+            Some("remove") => {
+                self.only_keys("command", c, &["kind", "recordingId"]);
+                self.recording_id("command", c.get("recordingId"))
+                    .map(|recording_id| Command::Remove { recording_id })
+            }
+            _ => self.fail("command.kind: remove"),
+        }
+    }
+
     fn query(&mut self, q: &Map<String, Value>) -> Option<Query> {
         let kind = q.get("kind").and_then(Value::as_str);
         let allowed: &[&str] = match kind {
@@ -247,12 +334,7 @@ impl Validator {
         if kind == Some("recordings") {
             let recording_id = match q.get("recordingId") {
                 None => Some(None),
-                Some(Value::String(id)) if parse_recording_id(id).is_some() => {
-                    Some(Some(id.clone()))
-                }
-                Some(_) => self.fail(
-                    "query.recordingId: <runId>-<segment>, a lowercase UUID and a whole number",
-                ),
+                Some(value) => self.recording_id("query", Some(value)).map(Some),
             };
             return recording_id.map(|recording_id| Query::Recordings { recording_id });
         }

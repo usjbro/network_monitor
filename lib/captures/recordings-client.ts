@@ -112,3 +112,41 @@ export async function indexRecording(runId: string, segment: number): Promise<In
   }
   return { ok: false, message: response.status === 401 ? 'sign-in required' : indexErrorMessage(body, response.status) };
 }
+
+/** What the operator reads for each refusal of a removal (KAN-327 stage 4). */
+export function removeErrorMessage(body: Record<string, unknown>, status: number): string {
+  switch (body.error) {
+    case 'unknown_recording':
+      return 'already removed';
+    case 'busy':
+      return 'too many removals waiting; try again shortly';
+    case 'unavailable':
+      return text(body.reason, 'query service unavailable');
+    case 'query_disabled':
+      return 'the query service is off (QUERY_SERVICE)';
+    default:
+      return `failed (${status})`;
+  }
+}
+
+/** Removes a recording's index and its copies; the original file stays. */
+export async function removeRecording(recordingId: string): Promise<IndexResult> {
+  let response: Response;
+  try {
+    response = await relayFetch('/api/captures/remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recordingId }),
+    });
+  } catch {
+    return { ok: false, message: 'relay not reachable' };
+  }
+  if (response.status === 202) return { ok: true };
+  let body: Record<string, unknown> = {};
+  try {
+    body = (await response.json()) as Record<string, unknown>;
+  } catch {
+    // The status alone says what it can.
+  }
+  return { ok: false, message: response.status === 401 ? 'sign-in required' : removeErrorMessage(body, response.status) };
+}

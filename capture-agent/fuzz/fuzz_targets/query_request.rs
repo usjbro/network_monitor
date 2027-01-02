@@ -5,16 +5,28 @@
 //!
 //! Properties under test: no panic; a decoded request stays within the
 //! closed set's bounds (range span, bucket count, top limit, key length);
-//! and re-encoding its `requestId` gives a valid id again.
+//! and re-encoding its `requestId` gives a valid id again. KAN-327 stage 4:
+//! a command line never decodes as a query, and a decoded `remove` names a
+//! valid recording.
 use libfuzzer_sys::fuzz_target;
 use netmon_query::query::request::{
-    decode, request_id, Query, Select, BUCKETS_MS, MAX_BUCKETS, MAX_SPAN_MS, MAX_TOP,
+    decode, decode_line, request_id, Command, Line, Query, Select, BUCKETS_MS, MAX_BUCKETS,
+    MAX_SPAN_MS, MAX_TOP,
 };
 
 fuzz_target!(|data: &[u8]| {
+    let line = decode_line(data);
+    if let Ok(Line::Command(command)) = &line {
+        assert!(decode(data).is_err(), "a command decoded as a query");
+        let Command::Remove { recording_id } = &command.command;
+        assert!(netmon_query::catalog::names::parse_recording_id(recording_id).is_some());
+        return;
+    }
     let Ok(request) = decode(data) else {
+        assert!(line.is_err(), "decode_line took a query decode refused");
         return;
     };
+    assert!(matches!(line, Ok(Line::Query(ref q)) if *q == request));
     assert_eq!(
         request_id(data).as_deref(),
         Some(request.request_id.as_str())

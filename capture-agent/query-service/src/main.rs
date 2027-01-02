@@ -66,18 +66,26 @@ fn main() -> ExitCode {
                 Backend::Unavailable(e.to_string()),
                 &limits,
                 None,
+                None,
             );
             runtime.block_on(std::future::pending::<()>());
             return ExitCode::SUCCESS;
         }
         Err(e) => return fail(e),
     };
-    let (catalog, reader) = match start_catalog(&root, &config) {
-        Some((catalog, reader)) => (Some(catalog), reader),
-        None => (None, None),
+    let (catalog, reader, removals) = match start_catalog(&root, &config) {
+        Some((catalog, reader, removals)) => (Some(catalog), reader, Some(removals)),
+        None => (None, None, None),
     };
     match Pool::open(&root.db_path(), limits.running) {
-        Ok(pool) => serve(&root, &config, Backend::Ready(pool), &limits, reader),
+        Ok(pool) => serve(
+            &root,
+            &config,
+            Backend::Ready(pool),
+            &limits,
+            reader,
+            removals,
+        ),
         Err(e) => eprintln!(
             "netmon-query: summaries.db read connections failed: {e}; not serving queries"
         ),
@@ -126,6 +134,7 @@ fn serve(
     backend: Backend,
     limits: &Limits,
     catalog: Option<Arc<catalog::list::Reader>>,
+    removals: Option<catalog::delete::Removals>,
 ) {
     let Some(relay_uid) = config.relay_uid else {
         eprintln!("netmon-query: relayUid not configured; not serving queries");
@@ -138,7 +147,11 @@ fn serve(
             return;
         }
     };
-    let handler = Arc::new(QueryHandler::new(backend, limits.clone()).with_catalog(catalog));
+    let handler = Arc::new(
+        QueryHandler::new(backend, limits.clone())
+            .with_catalog(catalog)
+            .with_removals(removals),
+    );
     tokio::spawn(accept_loop(
         listener,
         relay_uid,
@@ -153,7 +166,11 @@ fn serve(
 fn start_catalog(
     root: &QueryRoot,
     config: &Config,
-) -> Option<(catalog::inbox::Catalog, Option<Arc<catalog::list::Reader>>)> {
+) -> Option<(
+    catalog::inbox::Catalog,
+    Option<Arc<catalog::list::Reader>>,
+    catalog::delete::Removals,
+)> {
     let db = root.packets_db_path();
     let conn = match catalog::schema::open(&db, wall_clock_ms()) {
         Ok((conn, catalog::schema::Opened::Rebuilt { aside, carried })) => {
@@ -202,8 +219,9 @@ fn start_catalog(
             return None;
         }
     };
+    let removals = inbox.removals();
     match catalog::inbox::spawn(conn, inbox, wall_clock_ms) {
-        Ok(catalog) => Some((catalog, reader)),
+        Ok(catalog) => Some((catalog, reader, removals)),
         Err(e) => {
             eprintln!(
                 "netmon-query: catalog thread: {:?}; capture catalog off",

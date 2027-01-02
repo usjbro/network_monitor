@@ -20,6 +20,9 @@ NDJSON: one request line (at most 64 KiB) and one answer line per request, in or
 - `requestId`: 1–64 characters of `A–Z a–z 0–9 -`. The relay sends a random UUID.
 - `caller`: the KAN-105 caller kind, `relay-token`, `session`, `proxy` or `disabled`. `disabled` is refused with `unavailable`, reason `sign-in required`.
 - `query`: one of the kinds below. Unknown kinds, unknown keys and values outside the allowlists are `invalid`; every bad field is named in `errors`.
+- or `command` in place of `query` (KAN-327 stage 4): the one state-changing request, below. A line carries one or the other, never both.
+
+**Commands.** `{"requestId", "caller", "command": {"kind": "remove", "recordingId": "<runId>-<segment>"}}` removes a recording's index and its copies (the operator's original is never touched; "Removing a recording" below). Only the relay's `POST /api/captures/remove` sends one; `/api/query` forwards queries only and refuses `command`. Answers: `{requestId, status: "accepted", recordingId}` once the removal is queued (the deletion runs in the background; `recordings` shows `deleting` until the row is gone); `busy` when 16 removals are already waiting; `unavailable` with reason `not found` (no such recording), `sign-in required` (caller `disabled`) or `capture catalog off`; `invalid` with `errors`.
 
 Common values:
 - `range` `{fromMs, toMs}`: whole milliseconds, `fromMs < toMs`, at most 7 days.
@@ -116,18 +119,29 @@ Then:
 
 The original capture file is never changed.
 
+## Removing a recording (KAN-327 stage 4)
+
+`POST /api/captures/remove` with body `{"recordingId": "<runId>-<segment>"}`, nothing else. Code: `app/api/captures/remove/route.ts`. The first checks are the handover route's, in the same order: caller, cross-site, `QUERY_SERVICE=1` (`404 query_disabled`), sign-in (`503`), a body of at most 1 KiB (`413`), and the name by the query process's rules (`400 invalid`). It then sends one `remove` command and answers:
+- `202 {"status":"removing","recordingId"}` when it was queued;
+- `404 unknown_recording` when the catalog has no such recording;
+- `429 busy` when 16 removals are waiting;
+- `503 unavailable` with the reason otherwise (the query service not installed or not running, no catalog).
+
+The Recordings panel's Remove control asks first, then calls it.
+
 ## Capture inbox (KAN-327)
 
-`netmon-query` indexes capture files the relay hands over. Spec: `docs/superpowers/specs/2027-01-01-capture-catalog-design.md`. Code: `capture-agent/query-service/src/catalog/`. Stage 2 built the query-process side; stage 3 the relay's handover route (above) and the read-only `recordings` query. Removing a recording, the 72-hour expiry and the `packets` queries are stage 4.
+`netmon-query` indexes capture files the relay hands over. Spec: `docs/superpowers/specs/2027-01-01-capture-catalog-design.md`. Code: `capture-agent/query-service/src/catalog/`. Stage 2 built the query-process side; stage 3 the relay's handover route (above) and the read-only `recordings` query; stage 4a removal and the 72-hour expiry (below). The `packets` query is stage 4b.
 
 - **Where:** `<root>/inbox/` (installed 1770, owner `netmon-query`, group `netmon-clients`). A file is considered only if its name is `<runId>-<segment>.pcapng`: a lowercase v4-shaped UUID and a decimal segment with no leading zero. Other names are ignored.
 - **Verification:** the file is taken only if this process's own feed carried a `capture_file_finalized` event for that `runId` and `segment` (at most 256 remembered, for 72 hours). It's opened without following symlinks and must be a regular file of the announced size. It's copied, while hashing, into `query/captures/<name>.pcapng` (0600); only if the copy's size and SHA-256 match the announcement is the inbox file deleted and the copy used. Everything after that reads only the private copy.
 - **No announcement:** a file waits 10 minutes from when the process first saw it, then is deleted. It leaves no catalog row.
-- **Index:** `query/packets.db`, separate from `summaries.db`. A file that isn't a readable version-1 index is moved aside as `packets.db.unknown-<ms>` and rebuilt; verified recordings are carried over as `reindexing` and imported again from their private copies.
+- **Index:** `query/packets.db`, separate from `summaries.db`. A file that isn't a readable version-1 index is moved aside as `packets.db.unknown-<ms>` and rebuilt; verified recordings are carried over as `reindexing` and imported again from their private copies, and recordings being removed as `deleting`, so the removal finishes. A set-aside file is deleted 72 hours after it was moved, or at once while any removal or expiry is under way (an unreadable file can't be purged per recording).
+- **Removal and expiry:** a recording is removed when the operator asks (the `remove` command) or 72 hours after import (`expiresAtMs`), whatever its state. It's first marked `deleting` (committed, so a restart carries on), then its frames go 10,000 at a time, at most 250 ms of work per pass so imports keep moving, then its other rows, its private copy and any inbox copy under its name, and last its catalog row. Freed pages are returned to the disk (`incremental_vacuum`, checked every pass, so a vacuum cut short by a crash finishes after the restart), so `usedBytes` falls. An import of a recording being removed stops at its next batch. Its finalized event is dropped too, so the same file can't be handed over again. A copy that can't be deleted leaves the row `deleting` with reason `copy_not_removed` and is retried every pass. Deleting rows doesn't securely erase them from an SSD, and the operator's original file is never touched.
 - **Limits:** batches of 5,000 frames or 32 MiB, one transaction each, with a checkpoint; at most 5 million frames per recording (more is indexed as `partial`, reason `frame_limit`). The shared cap (`capBytes`) counts both databases with their WAL and SHM files, the inbox and `query/captures/`; an import that would pass it pauses (`paused`, reason `cap`) and resumes when room frees.
 - **What is stored:** link, network and transport headers, flow keys, block offsets into the private copy, and times. No payload bytes, and no custom options or comments from the file.
 
-Catalog states: `importing`, `paused`, `reindexing`, `indexed`, `partial`, `failed`. A `failed` recording's reason is one of:
+Catalog states: `importing`, `paused`, `reindexing`, `indexed`, `partial`, `failed`, `deleting`. A `failed` recording's reason is one of:
 
 | Reason | Meaning |
 |---|---|

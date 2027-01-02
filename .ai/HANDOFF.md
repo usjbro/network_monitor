@@ -1,3 +1,17 @@
+# KAN-327 stage 3 merged — 2027-01-02
+
+**Shipped:** #454 (`d88cab9`), stage 3 of 4 of the capture catalog; all 12 PR checks green. Plan: `docs/superpowers/plans/2027-01-02-capture-catalog-stage3-handover.md` (decisions A–D approved); as built in the spec.
+- `netmon-query` answers a read-only `recordings` query (newest 256, or one `recordingId` with `announced`), plus `capBytes`/`usedBytes`.
+- Relay route `POST /api/captures/index` takes `{runId, segment}` only, for a file finalized in this agent session (`lib/captures/finalized.ts`, at most 256, cleared on re-auth). `lib/captures/handover.ts` copies it into `inbox/` (source `O_NOFOLLOW`, `.part` `O_EXCL` 0640, fchown to the inbox group, hashed, fsynced, `link()` into place; stale own `.part` files swept after 10 min). Refusals: `already_indexed`, `not_announced`, `would_exceed_cap`, `source_changed`, `too_many_pending`, `inbox_unusable`.
+- Recordings panel at the top of the Packets tab, behind `QUERY_SERVICE=1`, polls the catalog every 5 s.
+- Reviews: /code-review 5 and Codex 3 (the same three), all fixed in `44b10e6`; security review no findings (optional hardening: open `inbox/` once and work relative to it). SonarCloud 0 issues.
+
+**Left open:** KAN-460, KAN-458, KAN-449 questions, KAN-618, the `/dashboards` grey-box check. Locally, replay suites and Playwright can't run while James's agent holds 127.0.0.1:9990.
+
+**Next:** stage 4 on `KAN-327-capture-retention` (`.worktrees/capture-retention`): Remove, the 72-hour expiry, packet queries and a load test. Plan first, to James.
+
+---
+
 # KAN-327 stage 2 merged — 2027-01-02
 
 **Shipped:** #453 (`8012dc8`), stage 2 of 4 of the capture catalog; PR and main CI green. Plan: `docs/superpowers/plans/2027-01-01-capture-catalog-stage2-importer.md`; as built in the spec.

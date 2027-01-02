@@ -112,6 +112,9 @@ pub enum Opened {
 struct Carried {
     expected: Vec<(String, String, i64, String, i64, i64, i64)>,
     recordings: Vec<(String, String, i64, String, i64, i64, i64)>,
+    /// Recordings that were being removed: carried as `deleting`, so the
+    /// removal finishes (their copies included) instead of re-importing.
+    deleting: Vec<(String, String, i64, String, i64, i64, i64)>,
 }
 
 fn version(conn: &Connection) -> Option<u32> {
@@ -130,6 +133,7 @@ fn carry(path: &Path) -> Carried {
     let mut carried = Carried {
         expected: Vec::new(),
         recordings: Vec::new(),
+        deleting: Vec::new(),
     };
     let Ok(conn) = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
         return carried;
@@ -157,7 +161,11 @@ fn carry(path: &Path) -> Carried {
     );
     carried.recordings = rows(
         "SELECT recording_id, run_id, segment, sha256, bytes, imported_at_ms, expires_at_ms \
-         FROM recordings WHERE state <> 'failed'",
+         FROM recordings WHERE state NOT IN ('failed', 'deleting')",
+    );
+    carried.deleting = rows(
+        "SELECT recording_id, run_id, segment, sha256, bytes, imported_at_ms, expires_at_ms \
+         FROM recordings WHERE state = 'deleting'",
     );
     carried
 }
@@ -209,6 +217,14 @@ fn create(path: &Path, carried: Option<&Carried>, now_ms: u64) -> rusqlite::Resu
                 "INSERT OR IGNORE INTO recordings (recording_id, run_id, segment, sha256, bytes, \
                  state, imported_at_ms, expires_at_ms, updated_at_ms) \
                  VALUES (?1, ?2, ?3, ?4, ?5, 'reindexing', ?6, ?7, ?8)",
+                params![id, run, seg, sha, bytes, imported, expires, now_ms as i64],
+            )?;
+        }
+        for (id, run, seg, sha, bytes, imported, expires) in &carried.deleting {
+            tx.execute(
+                "INSERT OR IGNORE INTO recordings (recording_id, run_id, segment, sha256, bytes, \
+                 state, imported_at_ms, expires_at_ms, updated_at_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'deleting', ?6, ?7, ?8)",
                 params![id, run, seg, sha, bytes, imported, expires, now_ms as i64],
             )?;
         }

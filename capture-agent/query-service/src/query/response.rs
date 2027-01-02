@@ -52,6 +52,19 @@ pub fn encode_recordings(request_id: &str, listing: &Listing) -> Vec<u8> {
     line
 }
 
+/// A command taken (KAN-327 stage 4): `{requestId, status: accepted,
+/// recordingId}` plus LF. The work itself runs in the background.
+pub fn encode_accepted(request_id: &str, recording_id: &str) -> Vec<u8> {
+    let out = json!({
+        "requestId": request_id,
+        "status": "accepted",
+        "recordingId": recording_id,
+    });
+    let mut line = serde_json::to_vec(&out).unwrap_or_default();
+    line.push(b'\n');
+    line
+}
+
 pub fn encode(
     request_id: Option<&str>,
     status: &Status,

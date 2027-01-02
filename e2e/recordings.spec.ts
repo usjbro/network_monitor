@@ -30,9 +30,11 @@ test.afterAll(async () => {
   await agent.stop();
 });
 
-test('with QUERY_SERVICE off the handover route is 404 and the panel is hidden', async ({ page, request }) => {
+test('with QUERY_SERVICE off the handover and remove routes are 404 and the panel is hidden', async ({ page, request }) => {
   const res = await request.post('/api/captures/index', { data: { runId: RUN, segment: 3 } });
   expect(res.status()).toBe(404);
+  const removed = await request.post('/api/captures/remove', { data: { recordingId: `${RUN}-3` } });
+  expect(removed.status()).toBe(404);
   await page.goto('/');
   await expect(page.getByText(/capture agent not connected/i)).toBeHidden({ timeout: 15_000 });
   const asked = page.waitForResponse((r) => r.url().endsWith('/api/query'));

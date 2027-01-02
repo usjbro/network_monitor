@@ -230,3 +230,14 @@ Each stage is its own PR, as KAN-447 was. The plan for each goes to James with i
 - **No replace:** the finished copy is hard-linked into place rather than renamed, so it can never replace a file another member put under that name.
 - **The browser still receives the event's path** on the live feed, as it does for the capture-file status events; only the handover route never takes one.
 - **End-to-end** runs in two halves: the relay's copy against real files in a temporary inbox (Vitest), and the query process importing a copy made the same way and answering `recordings` (Rust). A browser test drives the panel against the fake agent.
+
+**Stage 4a** (removal and expiry). Plan: `docs/superpowers/plans/2027-01-02-capture-catalog-stage4-retention.md`, decisions A–F approved by James. Where it differs from the design above:
+
+- **Stage 4 is two PRs** (decision F): 4a removal and expiry, 4b the `packets` query and the load test.
+- **Remove is a command, not a query** (decision A): a `command` line on the same socket, sent only by the relay's `POST /api/captures/remove`; `/api/query` stays read-only. Any signed-in caller may remove (decision B).
+- **Deletion runs in bounded passes:** frames 10,000 at a time, at most 250 ms per pass, the catalog thread coming back every 20 ms while a deletion has more to do; then `incremental_vacuum` (the file was already `auto_vacuum=INCREMENTAL`).
+- **Failed rows expire too**, so the catalog doesn't keep them forever.
+- **A removed recording can't come back:** removal drops its finalized event, a rebuild carries a `deleting` row as `deleting`, and an import stops at its next batch.
+- **Set-aside databases** (`packets.db.unknown-<ms>`) now expire at 72 hours, or go at once while any removal is under way.
+- **The expiry shows as time left** in the panel, from the browser's clock when the catalog answered.
+
