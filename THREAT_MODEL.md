@@ -39,6 +39,17 @@ The relay, running as the operator, copies a capture file the agent finalized in
 | Another member of `netmon-clients` races the inbox | Only the operator's own account and the service account are members. A file dropped first under a recording's name is refused by the query process (`source_mismatch`), and a correct copy still imports; the relay answers `already_pending` | A process running as the operator can delay a handover (availability only; it can already read the original file). Accepted by James (plan decision D) | Accepted |
 | Handovers fill the disk | At most 4 files waiting; a file needing more than the free space under the shared cap (twice its size) is refused before copying | The inbox can be filled by a process running as the operator; the query process's cap counts it (fails closed) | Built |
 
+### Capture removal and expiry (KAN-327 stage 4a)
+
+The relay's `POST /api/captures/remove` sends the query process its only state-changing request, a `remove` command (`docs/query-protocol.md`, "Removing a recording").
+
+| Threat | Mitigation | Residual | Status |
+|---|---|---|---|
+| The read-only query path is used to change state | Commands are a separate `command` line, never a query kind. `/api/query` and the relay's validator refuse them (shared fixture cases), and only the remove route sends one | — | Built. `tests/catalog_delete.rs`, `captures-remove-route.test.ts`, fuzz `query_request` |
+| An unauthenticated local process removes recordings | The route needs a signed-in caller (`disabled` is refused by the relay and again by the query process) and passes the cross-site check; it takes a recording name only, never a path | A signed-in caller can remove any recording (it can only shorten retention; the original file is untouched) | Built |
+| Packet data is kept longer than chosen | Removal and the 72-hour expiry delete the rows, the private copy and any inbox copy together, behind a committed `deleting` tombstone that a restart or a rebuild carries on; set-aside databases go at 72 hours or during any removal; a file that can't be deleted is reported and retried | SSD remanence; the operator's own original file | Built |
+| A removed recording is imported again | Removal drops its finalized event, so a later copy under the name is never taken; an import in progress stops at its next batch | — | Built |
+
 ## Entry Points
 
 ## Threats
