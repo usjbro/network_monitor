@@ -677,6 +677,9 @@ pub fn remove_pass(conn: &Connection, inbox: &Inbox, now_ms: u64) -> rusqlite::R
         }
         inbox.removals.done(&id);
     }
+    // Expiry starts first, so an expiring recording counts as a removal
+    // under way below.
+    delete::expire(conn, now_ms)?;
     // While any removal is under way (a restart included, since the
     // tombstone persists) set-aside databases go too; otherwise they go at
     // 72 hours.
@@ -689,8 +692,10 @@ pub fn remove_pass(conn: &Connection, inbox: &Inbox, now_ms: u64) -> rusqlite::R
             )
             .unwrap_or(false);
     delete::expire_aside(&inbox.paths, now_ms, removing);
-    delete::expire(conn, now_ms)?;
     let steps = delete::run_pending(conn, &inbox.paths, now_ms)?;
+    // Free pages are returned whether or not a tombstone is left, so a
+    // vacuum interrupted by a crash or an error is finished next pass.
+    delete::reclaim(conn)?;
     Ok(steps.iter().any(|(_, step)| *step == Step::More))
 }
 

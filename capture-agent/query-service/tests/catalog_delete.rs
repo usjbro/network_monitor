@@ -596,3 +596,36 @@ fn a_tombstone_left_with_its_announcement_still_cannot_be_imported_again() {
     let handled = env.inbox.handle(&env.conn, &id(0), &|| 3_000).unwrap();
     assert_eq!(handled, Handled::Waiting, "never imported again");
 }
+
+#[test]
+fn an_expiring_recording_also_purges_set_aside_databases() {
+    let mut env = env("delete-aside-expiry");
+    imported(&mut env, 0, 50, 1_000);
+    // Set aside by a rebuild after the import: not 72 hours old yet.
+    std::fs::write(env.dir.path().join("packets.db.unknown-2000"), b"old").unwrap();
+    settle(&env, 1_000 + RETENTION_MS);
+    assert_eq!(state(&env.conn, 0), None);
+    assert!(!env.dir.path().join("packets.db.unknown-2000").exists());
+}
+
+#[test]
+fn free_pages_left_by_an_interrupted_vacuum_are_returned_next_pass() {
+    let mut env = env("delete-reclaim");
+    imported(&mut env, 0, 60_000, 1_000);
+    // The rows and the catalog row went, but the process stopped before
+    // its vacuum: no tombstone is left to finish it.
+    env.conn
+        .execute_batch(
+            "DELETE FROM frames; DELETE FROM flows; DELETE FROM interfaces; \
+             DELETE FROM sections; DELETE FROM recordings; \
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .unwrap();
+    let free: i64 = count(&env.conn, "PRAGMA freelist_count");
+    assert!(free > 0);
+    let before = disk_bytes(&env);
+    let env = restart(env);
+    remove_pass(&env.conn, &env.inbox, 2_000).unwrap();
+    assert_eq!(count(&env.conn, "PRAGMA freelist_count"), 0);
+    assert!(disk_bytes(&env) * 4 < before);
+}

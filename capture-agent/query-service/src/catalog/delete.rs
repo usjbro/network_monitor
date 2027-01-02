@@ -183,6 +183,15 @@ fn remove_file(path: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
+/// Returns any free pages to the disk (a no-op when there are none).
+pub fn reclaim(conn: &Connection) -> rusqlite::Result<()> {
+    let free: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+    if free > 0 {
+        vacuum(conn)?;
+    }
+    Ok(())
+}
+
 /// Returns free pages to the disk and empties the WAL.
 fn vacuum(conn: &Connection) -> rusqlite::Result<()> {
     {
