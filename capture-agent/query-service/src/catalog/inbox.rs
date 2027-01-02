@@ -667,11 +667,17 @@ pub fn spawn(conn: Connection, inbox: Inbox, now_ms: fn() -> u64) -> std::io::Re
 /// start, and every deletion moves on within its budget. True while a
 /// deletion has more to do.
 pub fn remove_pass(conn: &Connection, inbox: &Inbox, now_ms: u64) -> rusqlite::Result<bool> {
-    for id in inbox.removals.take() {
+    // Each request stays queued (so the importer keeps heeding it) until
+    // its tombstone is committed; an error leaves the rest for next pass.
+    let mut removed_by_operator = false;
+    for id in inbox.removals.snapshot() {
         if delete::begin(conn, &id, now_ms)? {
             eprintln!("netmon-query: capture {id} removal requested; deleting");
+            removed_by_operator = true;
         }
+        inbox.removals.done(&id);
     }
+    delete::expire_aside(&inbox.paths, now_ms, removed_by_operator);
     delete::expire(conn, now_ms)?;
     let steps = delete::run_pending(conn, &inbox.paths, now_ms)?;
     Ok(steps.iter().any(|(_, step)| *step == Step::More))

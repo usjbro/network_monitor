@@ -13,7 +13,7 @@
 //! Deleting rows doesn't securely erase them from an SSD; the docs say so.
 
 use super::expected;
-use super::inbox::{capture_path, Paths};
+use super::inbox::{capture_path, Paths, RETENTION_MS};
 use super::names::inbox_name;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Arc, Mutex};
@@ -62,6 +62,61 @@ impl Removals {
     pub fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.lock())
     }
+
+    /// The waiting requests, left queued until `done`.
+    pub fn snapshot(&self) -> Vec<String> {
+        self.lock().clone()
+    }
+
+    /// Drops one request once its tombstone is committed.
+    pub fn done(&self, id: &str) {
+        self.lock().retain(|p| p != id);
+    }
+}
+
+const ASIDE_PREFIX: &str = "packets.db.unknown-";
+
+/// Deletes the unreadable databases a rebuild moved aside
+/// (`packets.db.unknown-<ms>` and their WAL and SHM files): once they're
+/// `RETENTION_MS` old, or all of them when `all` (an operator's removal,
+/// since an unreadable file can't be purged per recording). They hold
+/// index rows only, never payload. Returns how many files went.
+pub fn expire_aside(paths: &Paths, now_ms: u64, all: bool) -> usize {
+    let Some(dir) = paths
+        .counted
+        .iter()
+        .find(|p| p.file_name().is_some_and(|n| n == "packets.db"))
+        .and_then(|p| p.parent())
+    else {
+        return 0;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(ASIDE_PREFIX)) else {
+            continue;
+        };
+        let stamp = rest
+            .strip_suffix("-wal")
+            .or_else(|| rest.strip_suffix("-shm"))
+            .unwrap_or(rest);
+        // An unparseable stamp isn't one this process wrote: leave it.
+        let Ok(moved_at) = stamp.parse::<u64>() else {
+            continue;
+        };
+        if all || now_ms >= moved_at.saturating_add(RETENTION_MS) {
+            if remove_file(&entry.path()).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    if removed > 0 {
+        eprintln!("netmon-query: {removed} set-aside packets.db file(s) deleted");
+    }
+    removed
 }
 
 /// Marks a recording `deleting` and drops its announcement, so the same

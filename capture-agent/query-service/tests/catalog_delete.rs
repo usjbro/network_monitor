@@ -487,3 +487,77 @@ fn without_a_catalog_remove_is_unavailable() {
     assert_eq!(answer["status"], "unavailable");
     assert_eq!(answer["reason"], "capture catalog off");
 }
+
+#[test]
+fn a_rebuild_keeps_a_removal_going_instead_of_reindexing() {
+    let mut env = env("delete-rebuild");
+    imported(&mut env, 0, 50, 1_000);
+    imported(&mut env, 1, 50, 1_000);
+    delete::begin(&env.conn, &id(0), 2_000).unwrap();
+    // A schema this build doesn't know: the next open moves it aside and
+    // rebuilds, carrying identities over.
+    env.conn
+        .execute(
+            "UPDATE meta SET value = '999' WHERE key = 'schemaVersion'",
+            [],
+        )
+        .unwrap();
+    let env = restart(env);
+    assert_eq!(state(&env.conn, 0), Some(("deleting".into(), None)));
+    assert_eq!(state(&env.conn, 1), Some(("reindexing".into(), None)));
+    settle(&env, 3_000);
+    assert_eq!(state(&env.conn, 0), None);
+    assert!(!capture_path(&env.inbox.paths, &id(0)).exists());
+    assert!(capture_path(&env.inbox.paths, &id(1)).exists());
+}
+
+#[test]
+fn set_aside_databases_expire_and_go_on_an_operator_removal() {
+    let env = env("delete-aside");
+    let dir = env.dir.path();
+    let day = 24 * 3_600_000;
+    for name in [
+        format!("packets.db.unknown-{}", 1_000),
+        format!("packets.db.unknown-{}-wal", 1_000),
+        format!("packets.db.unknown-{}", 1_000 + 2 * day),
+        "packets.db.unknown-notastamp".to_string(),
+    ] {
+        std::fs::write(dir.join(name), b"old index").unwrap();
+    }
+    let left = || {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.starts_with("packets.db.unknown-"))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        delete::expire_aside(&env.inbox.paths, 1_000 + RETENTION_MS, false),
+        2
+    );
+    assert_eq!(
+        left(),
+        vec![
+            format!("packets.db.unknown-{}", 1_000 + 2 * day),
+            "packets.db.unknown-notastamp".to_string()
+        ]
+    );
+    assert_eq!(delete::expire_aside(&env.inbox.paths, 1_000, true), 1);
+    assert_eq!(left(), vec!["packets.db.unknown-notastamp".to_string()]);
+}
+
+#[test]
+fn a_removal_request_stays_queued_until_its_tombstone_is_committed() {
+    let mut env = env("delete-queue");
+    imported(&mut env, 0, 50, 1_000);
+    let removals = env.inbox.removals();
+    removals.request(&id(0));
+    assert_eq!(removals.snapshot(), vec![id(0)]);
+    assert!(removals.is_requested(&id(0)), "snapshot doesn't dequeue");
+    remove_pass(&env.conn, &env.inbox, 2_000).unwrap();
+    assert!(!removals.is_requested(&id(0)));
+    assert!(state(&env.conn, 0).is_none_or(|(s, _)| s == "deleting"));
+}
