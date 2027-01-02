@@ -2,12 +2,14 @@
 //! per request: its id, caller kind, query kind, status and time, never a
 //! parameter value or a row.
 
+use crate::catalog::list::Reader;
 use crate::query::exec::execute_cancellable;
 use crate::query::limits::{Guard, Limits};
 use crate::query::pool::Pool;
-use crate::query::request::{decode, Caller};
-use crate::query::response::{encode, Status};
+use crate::query::request::{decode, Caller, Query};
+use crate::query::response::{encode, encode_recordings, Status};
 use crate::query::server::{Cancel, Handler};
+use std::sync::Arc;
 use std::time::Instant;
 
 pub enum Backend {
@@ -19,11 +21,22 @@ pub enum Backend {
 pub struct QueryHandler {
     backend: Backend,
     limits: Limits,
+    /// KAN-327: answers `recordings`; `None` when the catalog is off.
+    catalog: Option<Arc<Reader>>,
 }
 
 impl QueryHandler {
     pub fn new(backend: Backend, limits: Limits) -> QueryHandler {
-        QueryHandler { backend, limits }
+        QueryHandler {
+            backend,
+            limits,
+            catalog: None,
+        }
+    }
+
+    pub fn with_catalog(mut self, catalog: Option<Arc<Reader>>) -> QueryHandler {
+        self.catalog = catalog;
+        self
     }
 }
 
@@ -44,6 +57,26 @@ impl Handler for QueryHandler {
         let (status, coverage, body) = if request.caller == Caller::Disabled {
             // A second layer behind the relay's own sign-in check.
             (Status::Unavailable("sign-in required".into()), None, None)
+        } else if let Query::Recordings { recording_id } = &request.query {
+            let listing = self
+                .catalog
+                .as_deref()
+                .map(|reader| reader.list(recording_id.as_deref()));
+            let status = match listing {
+                Some(Ok(listing)) => {
+                    log(
+                        id,
+                        request.caller.as_str(),
+                        "recordings",
+                        &Status::Complete,
+                        started,
+                    );
+                    return encode_recordings(&request.request_id, &listing);
+                }
+                Some(Err(e)) => Status::Unavailable(format!("packets.db: {e}")),
+                None => Status::Unavailable("capture catalog off".into()),
+            };
+            (status, None, None)
         } else {
             match &self.backend {
                 Backend::Unavailable(reason) => (Status::Unavailable(reason.clone()), None, None),

@@ -1,6 +1,7 @@
 //! One answer line: `{requestId, status, limit?, reason?, errors?,
 //! coverage?, rows?, nextCursor?}` plus LF.
 
+use crate::catalog::list::Listing;
 use crate::query::coverage::Coverage;
 use crate::query::limits::Limit;
 use crate::query::request::Cursor;
@@ -31,6 +32,24 @@ impl Status {
 pub struct Body {
     pub rows: Vec<Value>,
     pub next_cursor: Option<Cursor>,
+}
+
+/// The `recordings` answer (KAN-327): `{requestId, status: complete,
+/// recordings, capBytes, usedBytes, announced?}` plus LF.
+pub fn encode_recordings(request_id: &str, listing: &Listing) -> Vec<u8> {
+    let mut out = json!({
+        "requestId": request_id,
+        "status": "complete",
+        "recordings": listing.recordings,
+        "capBytes": listing.cap_bytes,
+        "usedBytes": listing.used_bytes,
+    });
+    if let Some(announced) = listing.announced {
+        out["announced"] = json!(announced);
+    }
+    let mut line = serde_json::to_vec(&out).unwrap_or_default();
+    line.push(b'\n');
+    line
 }
 
 pub fn encode(

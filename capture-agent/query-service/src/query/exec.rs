@@ -53,7 +53,15 @@ pub fn execute_cancellable(
         guard,
         cancel,
     };
-    let cov = match run.watched(|conn, guard| coverage(conn, query.range(), guard)) {
+    // `recordings` is answered by the catalog reader, never here.
+    let Some(range) = query.range() else {
+        return (
+            Status::Unavailable("capture catalog off".into()),
+            None,
+            None,
+        );
+    };
+    let cov = match run.watched(|conn, guard| coverage(conn, range, guard)) {
         Ok(c) => c,
         Err(stop) => return (status(stop), None, None),
     };
@@ -86,7 +94,7 @@ pub fn execute_cancellable(
             cursor.as_ref(),
             &mut body,
         ),
-        Query::Coverage { .. } => Ok(()),
+        Query::Coverage { .. } | Query::Recordings { .. } => Ok(()),
     };
     match result {
         Ok(()) => (Status::Complete, Some(cov), Some(body)),

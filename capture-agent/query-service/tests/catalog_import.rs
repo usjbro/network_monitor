@@ -897,3 +897,36 @@ fn each_batch_stays_inside_its_cap_reservation_wal_included() {
     }
     assert_eq!(size(&wal), 0, "the WAL is truncated when the import ends");
 }
+
+/// KAN-327 stage 3: a copy made the way the relay makes it (0640, in the
+/// inbox's group) imports, and the read-only `recordings` answer shows it
+/// indexed with its frame count and time span.
+#[test]
+fn a_relay_handover_copy_imports_and_shows_in_recordings() {
+    use netmon_query::catalog::list::Reader;
+    use std::os::unix::fs::PermissionsExt;
+    let mut env = env("import-handover");
+    let (bytes, written) = agent_file(env.dir.path(), "rec", LinkType::Ethernet, 321);
+    announce(&env, 7, &bytes, written);
+    deliver(&env, 7, &bytes);
+    std::fs::set_permissions(copy_path(&env, 7), std::fs::Permissions::from_mode(0o640)).unwrap();
+    let reader = Reader::open(&env.dir.path().join("packets.db"), env.inbox.paths.clone()).unwrap();
+    assert!(reader.list(None).unwrap().recordings.is_empty());
+
+    assert_eq!(
+        run(&mut env, 7, &Limits::default()),
+        Handled::Imported(Outcome::Indexed { frames: 321 })
+    );
+    let listing = reader.list(None).unwrap();
+    assert_eq!(listing.recordings.len(), 1);
+    let row = &listing.recordings[0];
+    assert_eq!(row["recordingId"], id(7));
+    assert_eq!(row["state"], "indexed");
+    assert_eq!(row["framesIndexed"], 321);
+    assert_eq!(row["framesTotal"], 321);
+    assert_eq!(row["bytes"], bytes.len() as u64);
+    // The agent file's first frame is at 1_700_000_000_000_000_000 ns.
+    assert_eq!(row["firstMs"], 1_700_000_000_000u64);
+    // The private copy now counts under the cap.
+    assert!(listing.used_bytes >= bytes.len() as u64);
+}

@@ -5,6 +5,7 @@
 //! Validation reads a `serde_json::Value` rather than typed structs so that
 //! every bad field is reported at once, each error naming its field.
 
+use crate::catalog::names::parse_recording_id;
 use serde_json::{Map, Value};
 
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
@@ -108,6 +109,13 @@ pub enum Query {
     Coverage {
         range: Range,
     },
+    /// KAN-327: the capture catalog and the shared cap. Takes no range:
+    /// it's served from `packets.db`, not the summary history. With
+    /// `recording_id`, only that recording, and whether this process still
+    /// holds its finalized event.
+    Recordings {
+        recording_id: Option<String>,
+    },
 }
 
 impl Query {
@@ -117,15 +125,18 @@ impl Query {
             Query::Top { .. } => "top",
             Query::Findings { .. } => "findings",
             Query::Coverage { .. } => "coverage",
+            Query::Recordings { .. } => "recordings",
         }
     }
 
-    pub fn range(&self) -> Range {
+    /// The summary-history range; `None` for `recordings`.
+    pub fn range(&self) -> Option<Range> {
         match self {
             Query::Series { range, .. }
             | Query::Top { range, .. }
             | Query::Findings { range, .. }
-            | Query::Coverage { range } => *range,
+            | Query::Coverage { range } => Some(*range),
+            Query::Recordings { .. } => None,
         }
     }
 }
@@ -227,9 +238,24 @@ impl Validator {
             Some("top") => &["kind", "source", "metric", "range", "limit"],
             Some("findings") => &["kind", "range", "code", "severity", "cursor"],
             Some("coverage") => &["kind", "range"],
-            _ => return self.fail("query.kind: one of series, top, findings, coverage"),
+            Some("recordings") => &["kind", "recordingId"],
+            _ => {
+                return self.fail("query.kind: one of series, top, findings, coverage, recordings")
+            }
         };
         self.only_keys("query", q, allowed);
+        if kind == Some("recordings") {
+            let recording_id = match q.get("recordingId") {
+                None => Some(None),
+                Some(Value::String(id)) if parse_recording_id(id).is_some() => {
+                    Some(Some(id.clone()))
+                }
+                Some(_) => self.fail(
+                    "query.recordingId: <runId>-<segment>, a lowercase UUID and a whole number",
+                ),
+            };
+            return recording_id.map(|recording_id| Query::Recordings { recording_id });
+        }
         let range = self.range(q.get("range"));
         match kind {
             Some("series") => {

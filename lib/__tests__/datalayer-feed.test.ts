@@ -181,3 +181,38 @@ describe('Feed: lifecycle and robustness', () => {
     expect(seen).toEqual([true]);
   });
 });
+
+describe('Feed: finalized capture files (KAN-327)', () => {
+  const finalized = (segment: number, extra: Record<string, unknown> = {}) => ({
+    type: 'capture_file_finalized',
+    path: `/Users/me/captures/run1-${segment}.pcapng`,
+    runId: '0b0c8a52-6f4e-4d2a-9c11-3f2a6b7e8d90',
+    segment,
+    bytes: 100,
+    sha256: 'ab'.repeat(32),
+    packets: 1,
+    backpressureDrops: 0,
+    reason: 'rotated',
+    ...extra,
+  });
+
+  it('keeps them newest first, one per recording, and skips a malformed one', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    send(finalized(1));
+    send(finalized(2));
+    send(finalized(1, { bytes: 200 }));
+    send(finalized(3, { sha256: 'nope' }));
+    expect(layer.slice('finalizedFiles').get().map((f) => [f.segment, f.bytes])).toEqual([
+      [1, 200],
+      [2, 100],
+    ]);
+    spy.mockRestore();
+  });
+
+  it('keeps at most 64', () => {
+    for (let i = 0; i < 70; i++) send(finalized(i));
+    const files = layer.slice('finalizedFiles').get();
+    expect(files).toHaveLength(64);
+    expect(files[0].segment).toBe(69);
+  });
+});

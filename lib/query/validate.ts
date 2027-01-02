@@ -18,6 +18,8 @@ const KEYS: Record<string, string[]> = {
   top: ['kind', 'source', 'metric', 'range', 'limit'],
   findings: ['kind', 'range', 'code', 'severity', 'cursor'],
   coverage: ['kind', 'range'],
+  // KAN-327: the capture catalog and the shared cap; no range.
+  recordings: ['kind', 'recordingId'],
 };
 
 type Obj = Record<string, unknown>;
@@ -28,16 +30,25 @@ const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !
 const isMs = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= MAX_SAFE;
 const isCount = (v: unknown, max: number) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= max;
 const isKey = (v: unknown) => typeof v === 'string' && KEY.test(v);
+const RECORDING_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-(0|[1-9][0-9]{0,9})$/;
+const isRecordingId = (v: unknown) =>
+  typeof v === 'string' && RECORDING_ID.test(v) && Number(v.slice(37)) <= 0xffff_ffff;
 
 export function validateQuery(query: unknown): Validation {
   const errors: string[] = [];
   if (!isObj(query)) return { ok: false, errors: ['query: not an object'] };
   const kind = query.kind;
   if (typeof kind !== 'string' || !Object.hasOwn(KEYS, kind)) {
-    return { ok: false, errors: ['query.kind: one of series, top, findings, coverage'] };
+    return { ok: false, errors: ['query.kind: one of series, top, findings, coverage, recordings'] };
   }
   for (const key of Object.keys(query)) {
     if (!KEYS[kind].includes(key)) errors.push(`query.${/^[A-Za-z0-9]{1,32}$/.test(key) ? key : '(key)'}: unknown`);
+  }
+  if (kind === 'recordings') {
+    if ('recordingId' in query && !isRecordingId(query.recordingId)) {
+      errors.push('query.recordingId: <runId>-<segment>, a lowercase UUID and a whole number');
+    }
+    return errors.length === 0 ? { ok: true, query } : { ok: false, errors };
   }
 
   let span: number | null = null;

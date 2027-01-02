@@ -31,12 +31,15 @@ Common values:
 | `top` | `source` (`endpoint` or `conversation`), `metric` (`bytes` or `packets`), `range`, `limit` (1–100) | `{key, rxBytes, txBytes, rxPackets, txPackets}`, by rx + tx of the metric, then key |
 | `findings` | `range`; optional `code` (`retransmission`, `connection-reset`, `malformed-frame`, `unanswered-request`), `severity` (`error`, `warning`, `note`, `chat`), `cursor` `{tsMs, agentStartMs, id}` | `{id, tsMs, timeSource, severity, code, frameId, flowId, agentStartMs, interfaceEpoch}`, newest first by `(tsMs, agentStartMs, id)` |
 | `coverage` | `range` | none: the coverage block alone |
+| `recordings` (KAN-327) | no `range`; optional `recordingId` (`<runId>-<segment>`, the inbox name rules below) | none: `recordings`, `capBytes` and `usedBytes`, and with `recordingId` also `announced` (below) |
 
 Series rows (`bucketMs` is the bucket's start, aligned to the bucket size from the Unix epoch):
 - **Rollups:** `{bucketMs, key, rxBytes, txBytes, rxPackets, txPackets, partial, spansGap, inconsistent}`, the minute deltas summed. A flag is true if any minute in the bucket had it. With `top`, keys are ranked by rx + tx bytes over the range.
 - **Protocol:** `{bucketMs, key, bytes, packets, agentStartMs}`, the cumulative snapshot at the bucket's last minute, per agent run. Take differences on the client. With `top`, keys are ranked by growth within each agent run, summed over runs (each run's counters start again from zero). Service-time `top` ranks the same way, by `answered`.
 - **Service time:** `{bucketMs, key, answered, unanswered, untracked, medianUsLast1024, p95UsLast1024, minUsSinceStart, maxUsSinceStart, agentStartMs}`, the last snapshot in the bucket. Only the three counts are cumulative. The latency fields are labelled snapshots, never one bucket's latency.
 - **Capture health:** `{bucketMs, ticksSeen, ticksSkipped, streamDropped, received, dropped, ifDropped, agentStartMs}`. The tick counts are summed; the capture counters are from the last minute.
+
+A `recordings` answer is `{requestId, status: "complete", recordings, capBytes, usedBytes}`. `recordings` is the capture catalog, at most 256, newest first: `{recordingId, runId, segment, state, reason, bytes, framesTotal, framesIndexed, firstMs, lastMs, importedAtMs, expiresAtMs}` (times in ms; `reason`, `framesTotal`, `firstMs` and `lastMs` may be null). No path, hash or packet field. `capBytes` is the shared cap and `usedBytes` what the cap counts now (see "Capture inbox"), both at most 2^53. With `recordingId`, `recordings` holds only that recording (or nothing), wherever it falls in the list, and `announced` says whether the process still holds its `capture_file_finalized` event; without it a copy is never imported. Without the catalog (`packets.db` didn't open) the answer is `unavailable`, reason `capture catalog off`.
 
 A findings page cut short by a limit (rows, memory or deadline) carries `nextCursor`, the last row kept; send it back as `cursor` for the next page.
 
@@ -93,9 +96,29 @@ Then:
 - If the HTTP caller goes away mid-query, the relay closes the socket and the query process cancels the query.
 - With no socket: `503 query service not installed`. When the socket refuses, closes, or doesn't answer within 6 s: `503 not running`. An answer over 16 MiB: `503 response too large`.
 
+## Handing a recording over (KAN-327)
+
+`POST /api/captures/index` with body `{"runId": "<uuid>", "segment": <n>}`, nothing else and never a path. Code: `app/api/captures/index/route.ts`, `lib/captures/`. The first four checks are the same as `/api/query`'s, in the same order (caller, cross-site, `QUERY_SERVICE=1`, sign-in; the last answers `503 {"error":"unavailable","reason":"sign-in required"}`). Then:
+
+1. A body over 1 KiB is `413`. Anything but those two keys, or a name outside the query process's rules (a lowercase hyphenated UUID and a whole number 0 to 2^32 − 1), is `400 invalid`.
+2. The relay must have seen a `capture_file_finalized` event for that name on its own agent connection in this agent session (it keeps the last 256 and forgets them when it authenticates again), else `404 unknown_recording`. The path, size and SHA-256 come from that event. No agent connection: `503 unavailable`.
+3. One handover at a time: `429 busy`.
+4. The relay asks for `recordings` with this `recordingId`. The query service not answering, or answering without a catalog: `503 unavailable` with its reason. A name already in the catalog in any state but `failed`: `409 already_indexed` with `state`. A name whose finalized event the query service doesn't hold (it hasn't arrived on its own feed yet, or it expired or was used up by a final refusal): `409 not_announced`, since the copy would only be deleted. A file needing more than the free space: `409 would_exceed_cap {neededBytes, freeBytes}`, where `neededBytes` is twice the file (the query service makes its private copy before the inbox copy goes).
+5. The copy. Refusals leave nothing in the inbox:
+   - `inbox/` must be a real directory (not a symlink) with mode 1770, else `503 inbox_unusable`;
+   - at most 4 recording files (and partial copies) may be waiting, else `429 too_many_pending`. A partial copy of the relay's own untouched for 10 minutes is left from a copy that never finished (a relay stopped mid-copy) and is deleted first; another account's never is;
+   - `<name>.pcapng` or `<name>.pcapng.part` already there: `409 already_pending`;
+   - the source is opened read-only with `O_NOFOLLOW` (so its last path component is never a symlink; the directories above it are the agent's own capture path) and without waiting on a FIFO, and and must be a regular file owned by the relay's user, else `409 source_unusable`; missing, or not the announced size: `409 source_changed`;
+   - the copy goes to `<name>.pcapng.part`, created exclusively, mode 0640, group set to the inbox's, hashed as it's written; a size or hash that doesn't match the event is `409 source_changed`;
+   - it's synced, then hard-linked to `<name>.pcapng`, which never replaces a file already there (`409 already_pending`), and the `.part` name is removed;
+   - the HTTP caller going away stops the copy (`499 cancelled`); any other I/O error is `503 copy_failed`.
+6. `202 {"status":"queued","recordingId":"<name>"}`. The query process then checks the copy against its own feed's event and imports it (below); `recordings` shows its progress.
+
+The original capture file is never changed.
+
 ## Capture inbox (KAN-327)
 
-`netmon-query` indexes capture files the relay hands over. Spec: `docs/superpowers/specs/2027-01-01-capture-catalog-design.md`. Code: `capture-agent/query-service/src/catalog/`. Stage 2 builds the query-process side; the relay's handover route (stage 3) and the `recordings`/`packets` queries (stage 4) aren't built yet.
+`netmon-query` indexes capture files the relay hands over. Spec: `docs/superpowers/specs/2027-01-01-capture-catalog-design.md`. Code: `capture-agent/query-service/src/catalog/`. Stage 2 built the query-process side; stage 3 the relay's handover route (above) and the read-only `recordings` query. Removing a recording, the 72-hour expiry and the `packets` queries are stage 4.
 
 - **Where:** `<root>/inbox/` (installed 1770, owner `netmon-query`, group `netmon-clients`). A file is considered only if its name is `<runId>-<segment>.pcapng`: a lowercase v4-shaped UUID and a decimal segment with no leading zero. Other names are ignored.
 - **Verification:** the file is taken only if this process's own feed carried a `capture_file_finalized` event for that `runId` and `segment` (at most 256 remembered, for 72 hours). It's opened without following symlinks and must be a regular file of the announced size. It's copied, while hashing, into `query/captures/<name>.pcapng` (0600); only if the copy's size and SHA-256 match the announcement is the inbox file deleted and the copy used. Everything after that reads only the private copy.

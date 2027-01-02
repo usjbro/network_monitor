@@ -60,19 +60,28 @@ fn main() -> ExitCode {
         Err(e @ OpenError::NewerSchema { .. }) => {
             // Never touch a newer database: answer every query with why.
             eprintln!("netmon-query: {e}; not ingesting");
-            serve(&root, &config, Backend::Unavailable(e.to_string()), &limits);
+            serve(
+                &root,
+                &config,
+                Backend::Unavailable(e.to_string()),
+                &limits,
+                None,
+            );
             runtime.block_on(std::future::pending::<()>());
             return ExitCode::SUCCESS;
         }
         Err(e) => return fail(e),
     };
+    let (catalog, reader) = match start_catalog(&root, &config) {
+        Some((catalog, reader)) => (Some(catalog), reader),
+        None => (None, None),
+    };
     match Pool::open(&root.db_path(), limits.running) {
-        Ok(pool) => serve(&root, &config, Backend::Ready(pool), &limits),
+        Ok(pool) => serve(&root, &config, Backend::Ready(pool), &limits, reader),
         Err(e) => eprintln!(
             "netmon-query: summaries.db read connections failed: {e}; not serving queries"
         ),
     }
-    let catalog = start_catalog(&root, &config);
     let mut ingest = ingest::spawn(store, config.cap_bytes, wall_clock_ms);
     let token_path = root.token_path();
     let mut assembler = Assembler::new();
@@ -111,7 +120,13 @@ fn main() -> ExitCode {
 
 /// Starts the query socket on the current runtime, or says why not. Ingest
 /// carries on either way.
-fn serve(root: &QueryRoot, config: &Config, backend: Backend, limits: &Limits) {
+fn serve(
+    root: &QueryRoot,
+    config: &Config,
+    backend: Backend,
+    limits: &Limits,
+    catalog: Option<Arc<catalog::list::Reader>>,
+) {
     let Some(relay_uid) = config.relay_uid else {
         eprintln!("netmon-query: relayUid not configured; not serving queries");
         return;
@@ -123,7 +138,7 @@ fn serve(root: &QueryRoot, config: &Config, backend: Backend, limits: &Limits) {
             return;
         }
     };
-    let handler = Arc::new(QueryHandler::new(backend, limits.clone()));
+    let handler = Arc::new(QueryHandler::new(backend, limits.clone()).with_catalog(catalog));
     tokio::spawn(accept_loop(
         listener,
         relay_uid,
@@ -133,8 +148,12 @@ fn serve(root: &QueryRoot, config: &Config, backend: Backend, limits: &Limits) {
 }
 
 /// KAN-327: opens `packets.db` and starts the catalog thread, or says why
-/// not. Summary ingest carries on either way.
-fn start_catalog(root: &QueryRoot, config: &Config) -> Option<catalog::inbox::Catalog> {
+/// not, with the read-only `recordings` reader when it opens. Summary
+/// ingest carries on either way.
+fn start_catalog(
+    root: &QueryRoot,
+    config: &Config,
+) -> Option<(catalog::inbox::Catalog, Option<Arc<catalog::list::Reader>>)> {
     let db = root.packets_db_path();
     let conn = match catalog::schema::open(&db, wall_clock_ms()) {
         Ok((conn, catalog::schema::Opened::Rebuilt { aside, carried })) => {
@@ -164,6 +183,15 @@ fn start_catalog(root: &QueryRoot, config: &Config) -> Option<catalog::inbox::Ca
         counted,
         cap_bytes: config.cap_bytes,
     };
+    let reader = match catalog::list::Reader::open(&root.packets_db_path(), paths.clone()) {
+        Ok(reader) => Some(Arc::new(reader)),
+        Err(e) => {
+            eprintln!(
+                "netmon-query: packets.db read connection failed: {e}; recordings unavailable"
+            );
+            None
+        }
+    };
     let inbox = match catalog::inbox::Inbox::new(paths, catalog::import::Limits::default()) {
         Ok(inbox) => inbox,
         Err(e) => {
@@ -175,7 +203,7 @@ fn start_catalog(root: &QueryRoot, config: &Config) -> Option<catalog::inbox::Ca
         }
     };
     match catalog::inbox::spawn(conn, inbox, wall_clock_ms) {
-        Ok(catalog) => Some(catalog),
+        Ok(catalog) => Some((catalog, reader)),
         Err(e) => {
             eprintln!(
                 "netmon-query: catalog thread: {:?}; capture catalog off",

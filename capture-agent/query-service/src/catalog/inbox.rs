@@ -46,6 +46,7 @@ pub const MAX_NEW_PER_SCAN: usize = 16;
 pub const EVENT_QUEUE: usize = 256;
 
 /// Where the catalog works, and how it measures the shared cap.
+#[derive(Debug, Clone)]
 pub struct Paths {
     pub inbox: PathBuf,
     /// The service's own copies (`query/captures/`).

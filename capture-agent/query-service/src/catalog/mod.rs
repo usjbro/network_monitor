@@ -6,6 +6,7 @@
 pub mod expected;
 pub mod import;
 pub mod inbox;
+pub mod list;
 pub mod names;
 pub mod preflight;
 pub mod schema;

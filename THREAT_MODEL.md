@@ -27,6 +27,18 @@ The baseline's table for this boundary (`docs/superpowers/specs/2026-12-14-analy
 | Gaps in history hidden | Coverage is in every answer, and drops are recorded | — | Built (stage 3) |
 | Decrypted TLS payload stored | `decrypted_payload` isn't on the feed credential's allowlist, so the query process never receives it | — | Built (stage 1): the allowlist test |
 
+### Capture handover (KAN-327 stage 3)
+
+The relay, running as the operator, copies a capture file the agent finalized into `inbox/` (`netmon-query:netmon-clients`, 1770) for the query process to index (`docs/query-protocol.md`, "Handing a recording over"). The browser names the recording by `runId` and `segment` only.
+
+| Threat | Mitigation | Residual | Status |
+|---|---|---|---|
+| The relay is tricked into copying an arbitrary file | The route takes no path: it copies only a path from a `capture_file_finalized` event on its own authenticated agent connection in this agent session. The source is opened with `O_NOFOLLOW` (the file itself is never a symlink; the directories above it come from the agent's own path) and `O_NONBLOCK`, and must be a regular file owned by the relay's user, with the announced size and SHA-256 | A compromised relay can read the user's files anyway (baseline residual) | Built. `lib/__tests__/capture-handover.test.ts`, `captures-index-route.test.ts` |
+| The copy is written somewhere else, or over another file | The destination is always `inbox/<name>.pcapng`, with a checked name; `inbox/` must be a real directory with mode 1770; the partial copy is created with `O_EXCL` and `O_NOFOLLOW`; the final name is a hard link, which never replaces an existing file | — | Built |
+| A changed or swapped file is indexed | The relay checks size and SHA-256 while copying; the query process checks them again against its own feed's event and imports only its private copy | — | Built (stages 2 and 3) |
+| Another member of `netmon-clients` races the inbox | Only the operator's own account and the service account are members. A file dropped first under a recording's name is refused by the query process (`source_mismatch`), and a correct copy still imports; the relay answers `already_pending` | A process running as the operator can delay a handover (availability only; it can already read the original file). Accepted by James (plan decision D) | Accepted |
+| Handovers fill the disk | At most 4 files waiting; a file needing more than the free space under the shared cap (twice its size) is refused before copying | The inbox can be filled by a process running as the operator; the query process's cap counts it (fails closed) | Built |
+
 ## Entry Points
 
 ## Threats

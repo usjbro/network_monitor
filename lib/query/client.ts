@@ -10,10 +10,14 @@ export const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
 export type QueryFailure = 'query service not installed' | 'not running' | 'response too large' | 'cancelled';
 export type QueryResult = { ok: true; body: string } | { ok: false; reason: QueryFailure };
 
-/** `<NETMON_QUERY_ROOT>/run/query.sock`, with the platform's default root. */
+/** `NETMON_QUERY_ROOT`, or the platform's default root. */
+export function queryRoot(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  return env.NETMON_QUERY_ROOT || (process.platform === 'darwin' ? '/Library/Application Support/NetworkMonitor' : '/var/lib/network-monitor');
+}
+
+/** `<root>/run/query.sock`. */
 export function querySocketPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
-  const root = env.NETMON_QUERY_ROOT || (process.platform === 'darwin' ? '/Library/Application Support/NetworkMonitor' : '/var/lib/network-monitor');
-  return path.join(root, 'run', 'query.sock');
+  return path.join(queryRoot(env), 'run', 'query.sock');
 }
 
 /**
