@@ -9,6 +9,7 @@ import { rejectIfCrossSite } from '@/lib/same-origin';
 import { queryServiceEnabled } from '@/lib/query/flag';
 import { validateQuery } from '@/lib/query/validate';
 import { querySocketPath, sendQuery } from '@/lib/query/client';
+import { readLimitedBody } from '@/lib/query/body';
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -20,27 +21,6 @@ function json(status: number, body: unknown, extra: Record<string, string> = {})
 }
 
 const unavailable = (reason: string) => json(503, { status: 'unavailable', reason });
-
-async function readBody(request: NextRequest): Promise<{ ok: true; text: string } | { ok: false }> {
-  const declared = Number(request.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return { ok: false };
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  if (request.body) {
-    const reader = request.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > MAX_BODY_BYTES) {
-        await reader.cancel().catch(() => {});
-        return { ok: false };
-      }
-      chunks.push(value);
-    }
-  }
-  return { ok: true, text: Buffer.concat(chunks).toString('utf8') };
-}
 
 /** The HTTP status for a query process answer (plan decision 5). */
 function httpStatus(answer: string): { status: number; extra: Record<string, string> } {
@@ -72,7 +52,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   // 72 hours of history mustn't be readable by any local process.
   if (caller.via === 'disabled') return unavailable('sign-in required');
 
-  const body = await readBody(request);
+  const body = await readLimitedBody(request, MAX_BODY_BYTES);
   if (!body.ok) return json(413, { status: 'invalid', errors: ['body: over 64 KiB'] });
   let parsed: unknown;
   try {

@@ -14,7 +14,8 @@ import {
   type DropReason,
 } from './agent-request';
 import './tcp-samples-reply';
-import { FOLLOW_LIMITS, type AgentAuthenticateMessage, type FollowRequest, type FollowResponse, type MeasurementControl, type ScanControl, type SecurityControl } from './types';
+import { FinalizedFiles } from './captures/finalized';
+import { FOLLOW_LIMITS, type AgentAuthenticateMessage, type CaptureFileFinalized, type FollowRequest, type FollowResponse, type MeasurementControl, type ScanControl, type SecurityControl } from './types';
 
 const RECONNECT_DELAY_MS = 2000;
 
@@ -93,6 +94,9 @@ export class AgentClient extends EventEmitter {
   // KAN-402: and the latest scan_policy_status, which the agent sends only
   // on connect and after a reload.
   private scanPolicyStatus: unknown = undefined;
+  // KAN-327 stage 3: this agent session's finalized capture files, for the
+  // handover route. Cleared on every new authentication.
+  private finalized = new FinalizedFiles();
   // KAN-129: requests awaiting a correlated reply (lib/agent-request.ts).
   private requests = new PendingRequests();
   // Set while dropping the rest of an over-ceiling reply line.
@@ -186,6 +190,7 @@ export class AgentClient extends EventEmitter {
         this.lastDiagnostic = null;
         // A new authentication is a new agent session: nothing from before it may answer.
         this.requests.failAll(503, 'agent re-authenticated');
+        this.finalized.clear();
         this.emit('status', { connected: true });
         if (!active()) return;
         chunk = chunk.subarray(newline + 1);
@@ -288,6 +293,7 @@ export class AgentClient extends EventEmitter {
     if (type === 'capture_config') this.captureConfig = event;
     if (type === 'delivery_status') this.deliveryStatus = event;
     if (type === 'scan_policy_status') this.scanPolicyStatus = event;
+    if (type === 'capture_file_finalized') this.finalized.record(event);
     this.emit('event', event);
   }
 
@@ -375,6 +381,11 @@ export class AgentClient extends EventEmitter {
     return this.authenticated ? this.scanPolicyStatus : undefined;
   }
 
+  /** A capture file finalized in this agent session, by recording name. */
+  finalizedFile(recordingId: string): CaptureFileFinalized | undefined {
+    return this.authenticated ? this.finalized.get(recordingId) : undefined;
+  }
+
   isConnected(): boolean {
     return this.authenticated && this.socket !== null;
   }
@@ -384,6 +395,7 @@ export class AgentClient extends EventEmitter {
     this.ioSeriesStatus = undefined;
     this.captureConfig = undefined;
     this.scanPolicyStatus = undefined;
+    this.finalized.clear();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     if (this.authTimer) clearTimeout(this.authTimer);
