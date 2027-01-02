@@ -19,7 +19,11 @@ fuzz_target!(|data: &[u8]| {
         request_id(data).as_deref(),
         Some(request.request_id.as_str())
     );
-    let range = request.query.range();
+    // KAN-327: only `recordings` has no range, and it carries nothing else.
+    let Some(range) = request.query.range() else {
+        assert_eq!(request.query, Query::Recordings);
+        return;
+    };
     assert!(range.from_ms < range.to_ms && range.to_ms - range.from_ms <= MAX_SPAN_MS);
     match &request.query {
         Query::Series {
@@ -39,6 +43,6 @@ fuzz_target!(|data: &[u8]| {
                 assert!(!c.id.is_empty() && c.id.len() <= 300);
             }
         }
-        Query::Coverage { .. } => {}
+        Query::Coverage { .. } | Query::Recordings => {}
     }
 });
