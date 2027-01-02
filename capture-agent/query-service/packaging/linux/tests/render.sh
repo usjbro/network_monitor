@@ -29,7 +29,7 @@ for line in \
   "PrivateTmp=yes" \
   "NoNewPrivileges=yes" \
   "ProtectSystem=strict" \
-  "ReadWritePaths=/var/lib/network-monitor/query /var/lib/network-monitor/run" \
+  "ReadWritePaths=/var/lib/network-monitor/query /var/lib/network-monitor/run /var/lib/network-monitor/inbox" \
   "RestrictAddressFamilies=AF_UNIX AF_INET" \
   "IPAddressAllow=127.0.0.1" \
   "IPAddressDeny=any" \
@@ -45,7 +45,7 @@ has_line "$(bash "$installer" --print-unit --tier office)" "MemoryMax=512M"
 has_line "$(bash "$installer" --print-unit --tier datacenter)" "MemoryMax=1G"
 
 custom="$(bash "$installer" --print-unit --root /srv/network-monitor)"
-has_line "$custom" "ReadWritePaths=/srv/network-monitor/query /srv/network-monitor/run"
+has_line "$custom" "ReadWritePaths=/srv/network-monitor/query /srv/network-monitor/run /srv/network-monitor/inbox"
 has_line "$custom" "Environment=NETMON_QUERY_ROOT=/srv/network-monitor"
 
 refused --print-unit --tier huge

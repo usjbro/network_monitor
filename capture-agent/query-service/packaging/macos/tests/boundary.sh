@@ -60,6 +60,11 @@ finish() {
 sandboxed() {
   /usr/bin/sandbox-exec -f "$profile" -D ROOT="$root" -D BINARY="$1" "$@"
 }
+# account_sandboxed TOOL ARGS...: TOOL under the installed profile, as the
+# service account (so both the profile and the account's permissions apply).
+account_sandboxed() {
+  (cd / && sudo -u _netmon-query /usr/bin/sandbox-exec -f "$profile" -D ROOT="$root" -D BINARY="$1" "$@")
+}
 # sandbox_denies NAME TOOL ARGS...: TOOL fails, with the sandbox's error.
 sandbox_denies() {
   local name=$1 out
@@ -209,6 +214,25 @@ inbox _netmon-query:netmon-clients:1770"
     fi
   done
   sandbox_denies no-network /usr/bin/nc -v -z -G 3 1.1.1.1 443
+  # KAN-327: the service can create, read and delete a file in inbox/.
+  local inbox_probe="$root/inbox/boundary-probe-$$.tmp"
+  if account_sandboxed /usr/bin/touch "$inbox_probe" &&
+    account_sandboxed /bin/cat "$inbox_probe" >/dev/null &&
+    account_sandboxed /bin/rm "$inbox_probe"; then
+    pass inbox-usable
+  else
+    fail inbox-usable "the account couldn't use $root/inbox under the profile"
+  fi
+  # ...and reads and deletes a handover file as the relay leaves it: the
+  # operator's, group netmon-clients, 0640.
+  local handover="$root/inbox/boundary-handover-$$.pcapng"
+  sudo install -m 0640 -o "$USER" -g netmon-clients /dev/null "$handover"
+  if account_sandboxed /bin/cat "$handover" >/dev/null && account_sandboxed /bin/rm "$handover"; then
+    pass inbox-reads-handover
+  else
+    fail inbox-reads-handover "the account couldn't read and delete an operator-owned 0640 handover file"
+  fi
+  sudo rm -f "$handover"
   sandbox_denies no-loopback-other-port /usr/bin/nc -v -z -G 3 127.0.0.1 22
   for target in "$control_token" "$fixtures/server.key"; do
     if (cd / && sudo -u _netmon-query python3 - read-denied "$target" <"$probes") >/dev/null; then

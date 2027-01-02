@@ -92,3 +92,32 @@ Then:
   - `unavailable`: 503.
 - If the HTTP caller goes away mid-query, the relay closes the socket and the query process cancels the query.
 - With no socket: `503 query service not installed`. When the socket refuses, closes, or doesn't answer within 6 s: `503 not running`. An answer over 16 MiB: `503 response too large`.
+
+## Capture inbox (KAN-327)
+
+`netmon-query` indexes capture files the relay hands over. Spec: `docs/superpowers/specs/2027-01-01-capture-catalog-design.md`. Code: `capture-agent/query-service/src/catalog/`. Stage 2 builds the query-process side; the relay's handover route (stage 3) and the `recordings`/`packets` queries (stage 4) aren't built yet.
+
+- **Where:** `<root>/inbox/` (installed 1770, owner `netmon-query`, group `netmon-clients`). A file is considered only if its name is `<runId>-<segment>.pcapng`: a lowercase v4-shaped UUID and a decimal segment with no leading zero. Other names are ignored.
+- **Verification:** the file is taken only if this process's own feed carried a `capture_file_finalized` event for that `runId` and `segment` (at most 256 remembered, for 72 hours). It's opened without following symlinks and must be a regular file of the announced size. It's copied, while hashing, into `query/captures/<name>.pcapng` (0600); only if the copy's size and SHA-256 match the announcement is the inbox file deleted and the copy used. Everything after that reads only the private copy.
+- **No announcement:** a file waits 10 minutes from when the process first saw it, then is deleted. It leaves no catalog row.
+- **Index:** `query/packets.db`, separate from `summaries.db`. A file that isn't a readable version-1 index is moved aside as `packets.db.unknown-<ms>` and rebuilt; verified recordings are carried over as `reindexing` and imported again from their private copies.
+- **Limits:** batches of 5,000 frames or 32 MiB, one transaction each, with a checkpoint; at most 5 million frames per recording (more is indexed as `partial`, reason `frame_limit`). The shared cap (`capBytes`) counts both databases with their WAL and SHM files, the inbox and `query/captures/`; an import that would pass it pauses (`paused`, reason `cap`) and resumes when room frees.
+- **What is stored:** link, network and transport headers, flow keys, block offsets into the private copy, and times. No payload bytes, and no custom options or comments from the file.
+
+Catalog states: `importing`, `paused`, `reindexing`, `indexed`, `partial`, `failed`. A `failed` recording's reason is one of:
+
+| Reason | Meaning |
+|---|---|
+| `source_mismatch` | the inbox file's size or SHA-256 isn't what the feed announced (a later correct copy may still be taken) |
+| `not_a_regular_file` | the inbox entry is a symlink, directory or other non-file |
+| `copy_missing` | the private copy disappeared before or during import |
+| `not_pcapng` | the file doesn't start with a pcapng Section Header Block |
+| `truncated_at <offset>` | the file ends mid-block |
+| `bad_block <offset> <reason>` | a block's length or contents are invalid |
+| `secrets_block <offset>` | the file holds a Decryption Secrets Block |
+| `too_many_sections <offset>` / `too_many_interfaces <offset>` | more than 16 sections or 4,096 interfaces |
+| `unsupported_block <offset> <type>` | a block type the importer doesn't know (refused, not skipped) |
+| `unsupported_section <offset>` | a section of an unsupported pcapng version |
+| `unsupported_link_type <offset> <type>` | an interface whose link type the parser doesn't decode |
+| `io_error <offset> <message>` (preflight) or `io_error <kind>` (import) | reading the copy failed |
+

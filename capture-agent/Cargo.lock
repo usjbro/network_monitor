@@ -51,6 +51,7 @@ dependencies = [
  "hex",
  "libc",
  "md5",
+ "netmon-packet",
  "netmon-query",
  "pcap",
  "ring",
@@ -231,10 +232,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "netmon-packet"
+version = "0.1.0"
+dependencies = [
+ "etherparse",
+ "ring",
+]
+
+[[package]]
 name = "netmon-query"
 version = "0.1.0"
 dependencies = [
+ "etherparse",
  "libc",
+ "netmon-packet",
  "ring",
  "rusqlite",
  "serde",

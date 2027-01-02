@@ -5,6 +5,7 @@
 //! stderr lines name paths and error kinds only: never token bytes, never
 //! event contents.
 
+use netmon_query::catalog;
 use netmon_query::config::Config;
 use netmon_query::feed::{connect_agent, read_token, run, Connection};
 use netmon_query::ingest;
@@ -14,7 +15,8 @@ use netmon_query::query::pool::Pool;
 use netmon_query::query::server::{accept_loop, bind, Stats};
 use netmon_query::root::{set_umask_077, QueryRoot};
 use netmon_query::store::{OpenError, Store};
-use netmon_query::ticks::Assembler;
+use netmon_query::ticks::{Assembler, Item};
+use netmon_query::wire::FeedEvent;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -70,6 +72,7 @@ fn main() -> ExitCode {
             "netmon-query: summaries.db read connections failed: {e}; not serving queries"
         ),
     }
+    let catalog = start_catalog(&root, &config);
     let mut ingest = ingest::spawn(store, config.cap_bytes, wall_clock_ms);
     let token_path = root.token_path();
     let mut assembler = Assembler::new();
@@ -81,6 +84,20 @@ fn main() -> ExitCode {
                 eprintln!("netmon-query: feed unavailable: {reason}");
             }
             for item in assembler.push(connection) {
+                // KAN-327: finalized capture files go to the catalog only;
+                // they aren't summary history.
+                if let Item::Stream {
+                    event: FeedEvent::CaptureFileFinalized(file),
+                    ..
+                } = item
+                {
+                    if let Some(catalog) = &catalog {
+                        if !catalog.offer(file) {
+                            eprintln!("netmon-query: catalog queue full; finalized event dropped");
+                        }
+                    }
+                    continue;
+                }
                 if !ingest.offer(item) && !ingest.is_alive() {
                     eprintln!("netmon-query: ingest stopped; exiting");
                     std::process::exit(1);
@@ -113,4 +130,58 @@ fn serve(root: &QueryRoot, config: &Config, backend: Backend, limits: &Limits) {
         handler,
         Arc::new(Stats::default()),
     ));
+}
+
+/// KAN-327: opens `packets.db` and starts the catalog thread, or says why
+/// not. Summary ingest carries on either way.
+fn start_catalog(root: &QueryRoot, config: &Config) -> Option<catalog::inbox::Catalog> {
+    let db = root.packets_db_path();
+    let conn = match catalog::schema::open(&db, wall_clock_ms()) {
+        Ok((conn, catalog::schema::Opened::Rebuilt { aside, carried })) => {
+            eprintln!(
+                "netmon-query: packets.db rebuilt ({} kept aside, {carried} recordings to reindex)",
+                aside.display()
+            );
+            conn
+        }
+        Ok((conn, _)) => conn,
+        Err(e) => {
+            eprintln!("netmon-query: {e}; capture catalog off");
+            return None;
+        }
+    };
+    let mut counted = vec![root.db_path(), db];
+    for base in counted.clone() {
+        for suffix in ["-wal", "-shm"] {
+            let mut name = base.clone().into_os_string();
+            name.push(suffix);
+            counted.push(name.into());
+        }
+    }
+    let paths = catalog::inbox::Paths {
+        inbox: root.inbox_dir(),
+        captures: root.captures_dir(),
+        counted,
+        cap_bytes: config.cap_bytes,
+    };
+    let inbox = match catalog::inbox::Inbox::new(paths, catalog::import::Limits::default()) {
+        Ok(inbox) => inbox,
+        Err(e) => {
+            eprintln!(
+                "netmon-query: query/captures: {:?}; capture catalog off",
+                e.kind()
+            );
+            return None;
+        }
+    };
+    match catalog::inbox::spawn(conn, inbox, wall_clock_ms) {
+        Ok(catalog) => Some(catalog),
+        Err(e) => {
+            eprintln!(
+                "netmon-query: catalog thread: {:?}; capture catalog off",
+                e.kind()
+            );
+            None
+        }
+    }
 }

@@ -386,8 +386,11 @@ impl Writer {
         self.file.failed
     }
 
-    #[cfg(test)]
-    pub(crate) fn mark_failed_for_test(&mut self) {
+    /// Test hook for callers' own tests (`capture_agent::ring`), behind the
+    /// `test-support` feature so no production build has it.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn mark_failed_for_test(&mut self) {
         self.file.failed = true;
     }
 }
@@ -520,6 +523,23 @@ fn read_section_block(
 #[cfg(test)]
 fn read_block(r: &mut impl Read) -> io::Result<Option<(u32, Vec<u8>)>> {
     read_section_block(r, &mut Some(ByteOrder::Little))
+}
+
+/// Reads a Section Header Block body: true if its version is one this
+/// crate decodes (1.0 or 1.2), after checking that section's length and
+/// options. An unsupported version's body isn't inspected further.
+fn section_supported(order: ByteOrder, body: &[u8]) -> io::Result<bool> {
+    let major = order.u16(&body[4..6]);
+    let minor = order.u16(&body[6..8]);
+    let supported = major == 1 && (minor == 0 || minor == 2);
+    if supported {
+        let section_length = order.i64(&body[8..16]);
+        if section_length < -1 || (section_length >= 0 && section_length % 4 != 0) {
+            return Err(invalid("invalid pcapng section length"));
+        }
+        for_each_ordered_option(&body[16..], order, |_, _| {})?;
+    }
+    Ok(supported)
 }
 
 fn for_each_ordered_option(
@@ -806,19 +826,9 @@ impl<R: Read> Reader<R> {
     }
 
     fn start_section(&mut self, body: &[u8]) -> io::Result<()> {
-        let order = self.order.unwrap();
-        let major = order.u16(&body[4..6]);
-        let minor = order.u16(&body[6..8]);
-        self.supported_section = major == 1 && (minor == 0 || minor == 2);
         self.interfaces.clear();
         self.interface_name_bytes = 0;
-        if self.supported_section {
-            let section_length = order.i64(&body[8..16]);
-            if section_length < -1 || (section_length >= 0 && section_length % 4 != 0) {
-                return Err(invalid("invalid pcapng section length"));
-            }
-            for_each_ordered_option(&body[16..], order, |_, _| {})?;
-        }
+        self.supported_section = section_supported(self.order.unwrap(), body)?;
         Ok(())
     }
 
@@ -889,6 +899,241 @@ impl<R: Read> Reader<R> {
                 _ => {}
             }
         }
+    }
+}
+
+/// KAN-327: the pcapng block types a scanner names; anything else is
+/// `ScannedKind::Other` with its raw type, for the caller to refuse.
+pub const BLOCK_TYPE_DECRYPTION_SECRETS: u32 = 0x0000_000A;
+
+/// One block, where it sits in the file and what it is. `offset` is the
+/// byte position of the block's first byte; `len` is its whole length,
+/// framing included, so `offset + len` is the next block.
+#[derive(Debug, Clone)]
+pub struct ScannedBlock {
+    pub offset: u64,
+    pub len: u32,
+    pub kind: ScannedKind,
+}
+
+#[derive(Debug, Clone)]
+pub enum ScannedKind {
+    /// A Section Header Block; `ordinal` counts sections from 0. A section
+    /// whose version isn't 1.0 or 1.2 is `supported: false`, and the
+    /// scanner interprets nothing inside it.
+    Section { ordinal: u32, supported: bool },
+    /// An Interface Description Block; `ordinal` is its section-local
+    /// number, the ID packets refer to. `link_type` is `None` for a link
+    /// type this crate can't parse.
+    Interface {
+        ordinal: u32,
+        link_type_raw: u16,
+        link_type: Option<crate::parse::LinkType>,
+        snaplen: u32,
+        name: Option<String>,
+    },
+    /// An Enhanced Packet Block, decoded against its section's interfaces.
+    Packet(ScannedPacket),
+    /// An Interface Statistics Block (not interpreted).
+    InterfaceStatistics,
+    /// Any other block, or any block inside an unsupported section. Its
+    /// body is checked for framing only and dropped.
+    Other { block_type: u32 },
+}
+
+#[derive(Debug, Clone)]
+pub struct ScannedPacket {
+    /// The section-local interface ID.
+    pub interface: u32,
+    /// `None` when the interface's link type isn't one this crate parses.
+    pub link_type: Option<crate::parse::LinkType>,
+    /// Nanoseconds since the Unix epoch, in the interface's declared unit.
+    pub timestamp_ns: u64,
+    pub original_len: u32,
+    pub direction: Direction,
+    pub data: Vec<u8>,
+}
+
+/// Why a scan stopped. Every variant carries the offset of the block it
+/// stopped at, so a caller can report exactly where a file went wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanError {
+    /// The file doesn't begin with a valid Section Header Block.
+    NotPcapng,
+    /// The file ends partway through the block at `offset`.
+    Truncated { offset: u64 },
+    /// The block at `offset` is malformed.
+    BadBlock { offset: u64, reason: String },
+    /// A section declares more than `MAX_INTERFACES` interfaces.
+    TooManyInterfaces { offset: u64 },
+    /// An I/O error other than end of file (the message, not the path).
+    Io { offset: u64, message: String },
+}
+
+impl std::fmt::Display for ScanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ScanError::NotPcapng => write!(f, "not_pcapng"),
+            ScanError::Truncated { offset } => write!(f, "truncated_at {offset}"),
+            ScanError::BadBlock { offset, reason } => write!(f, "bad_block {offset} {reason}"),
+            ScanError::TooManyInterfaces { offset } => write!(f, "too_many_interfaces {offset}"),
+            ScanError::Io { offset, message } => write!(f, "io_error {offset} {message}"),
+        }
+    }
+}
+
+impl std::error::Error for ScanError {}
+
+/// KAN-327: reads a pcapng stream block by block, with each block's offset,
+/// under the same bounds as `Reader` (16 MiB per block, 4,096 interfaces
+/// and 16 MiB of interface names per section). Unlike `Reader` it hides
+/// nothing: every block is returned, so a caller can refuse types it
+/// doesn't accept instead of skipping them.
+pub struct BlockScanner<R: Read> {
+    inner: R,
+    offset: u64,
+    order: Option<ByteOrder>,
+    sections: u32,
+    supported_section: bool,
+    interfaces: Vec<StoredInterface>,
+    interface_name_bytes: usize,
+}
+
+impl<R: Read> BlockScanner<R> {
+    pub fn new(inner: R) -> Self {
+        Self {
+            inner,
+            offset: 0,
+            order: None,
+            sections: 0,
+            supported_section: false,
+            interfaces: Vec::new(),
+            interface_name_bytes: 0,
+        }
+    }
+
+    /// The byte offset the next block starts at.
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    /// The next block, `Ok(None)` at a clean end of file.
+    pub fn next_block(&mut self) -> Result<Option<ScannedBlock>, ScanError> {
+        let offset = self.offset;
+        let read = read_section_block(&mut self.inner, &mut self.order);
+        let (block_type, body) = match read {
+            Ok(Some(block)) => block,
+            Ok(None) if offset == 0 => return Err(ScanError::NotPcapng),
+            Ok(None) => return Ok(None),
+            Err(_) if offset == 0 => return Err(ScanError::NotPcapng),
+            Err(e) => return Err(Self::classify(offset, e)),
+        };
+        let len = body.len() as u32 + 12;
+        let kind = self
+            .interpret(block_type, &body)
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::OutOfMemory => ScanError::TooManyInterfaces { offset },
+                _ => ScanError::BadBlock {
+                    offset,
+                    reason: e.to_string(),
+                },
+            })?;
+        self.offset += u64::from(len);
+        Ok(Some(ScannedBlock { offset, len, kind }))
+    }
+
+    fn classify(offset: u64, e: io::Error) -> ScanError {
+        match e.kind() {
+            io::ErrorKind::UnexpectedEof => ScanError::Truncated { offset },
+            io::ErrorKind::InvalidData => ScanError::BadBlock {
+                offset,
+                reason: e.to_string(),
+            },
+            _ => ScanError::Io {
+                offset,
+                message: e.kind().to_string(),
+            },
+        }
+    }
+
+    fn interpret(&mut self, block_type: u32, body: &[u8]) -> io::Result<ScannedKind> {
+        if block_type == BT_SECTION_HEADER {
+            let ordinal = self.sections;
+            self.sections = self.sections.saturating_add(1);
+            self.start_section(body)?;
+            return Ok(ScannedKind::Section {
+                ordinal,
+                supported: self.supported_section,
+            });
+        }
+        if !self.supported_section {
+            return Ok(ScannedKind::Other { block_type });
+        }
+        match block_type {
+            BT_INTERFACE_DESCRIPTION => {
+                if self.interfaces.len() >= MAX_INTERFACES {
+                    // Mapped to TooManyInterfaces by next_block.
+                    return Err(io::Error::new(
+                        io::ErrorKind::OutOfMemory,
+                        "pcapng section exceeds interface limit",
+                    ));
+                }
+                let entry = parse_ordered_interface(body, self.order.unwrap())?;
+                let bytes = entry.interface_name.as_ref().map_or(0, String::len);
+                if bytes > MAX_INTERFACE_NAME_BYTES - self.interface_name_bytes {
+                    return Err(invalid("pcapng section exceeds interface metadata limit"));
+                }
+                self.interface_name_bytes += bytes;
+                let kind = ScannedKind::Interface {
+                    ordinal: self.interfaces.len() as u32,
+                    link_type_raw: entry.linktype_raw,
+                    link_type: linktype_from_pcapng(entry.linktype_raw),
+                    snaplen: entry.snaplen,
+                    name: entry.interface_name.clone(),
+                };
+                self.interfaces.push(entry);
+                Ok(kind)
+            }
+            BT_ENHANCED_PACKET => self.packet(body).map(ScannedKind::Packet),
+            BT_INTERFACE_STATISTICS => Ok(ScannedKind::InterfaceStatistics),
+            _ => Ok(ScannedKind::Other { block_type }),
+        }
+    }
+
+    fn start_section(&mut self, body: &[u8]) -> io::Result<()> {
+        self.interfaces.clear();
+        self.interface_name_bytes = 0;
+        self.supported_section = section_supported(self.order.unwrap(), body)?;
+        Ok(())
+    }
+
+    fn packet(&self, body: &[u8]) -> io::Result<ScannedPacket> {
+        if body.len() < 20 {
+            return Err(invalid("truncated enhanced packet block"));
+        }
+        let order = self.order.unwrap();
+        let interface = order.u32(&body[..4]);
+        let entry = self
+            .interfaces
+            .get(interface as usize)
+            .ok_or_else(|| invalid(format!("undefined pcapng interface ID {interface}")))?;
+        let link_type = linktype_from_pcapng(entry.linktype_raw);
+        // The link type only labels the result, so any value decodes the
+        // block's framing the same way.
+        let parsed = parse_ordered_packet(
+            body,
+            order,
+            entry.timestamp_resolution,
+            link_type.unwrap_or(crate::parse::LinkType::Raw),
+        )?;
+        Ok(ScannedPacket {
+            interface,
+            link_type,
+            timestamp_ns: unix_ns(parsed.timestamp),
+            original_len: parsed.original_len,
+            direction: parsed.direction,
+            data: parsed.data,
+        })
     }
 }
 
@@ -1709,5 +1954,259 @@ mod reader_tests {
             .unwrap_err()
             .to_string()
             .contains("metadata limit"));
+    }
+
+    // KAN-327: BlockScanner.
+
+    fn scan_all(bytes: Vec<u8>) -> Result<Vec<ScannedBlock>, ScanError> {
+        let mut scanner = BlockScanner::new(Cursor::new(bytes));
+        let mut blocks = Vec::new();
+        while let Some(block) = scanner.next_block()? {
+            blocks.push(block);
+        }
+        Ok(blocks)
+    }
+
+    #[test]
+    fn scanner_returns_every_block_of_a_written_file_with_its_offset() {
+        let path =
+            std::env::temp_dir().join(format!("pcapng-scan-written-{}.pcapng", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut writer = Writer::create(&path, &test_idb(), "test-host", "0.1.0").unwrap();
+        let t0 = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(1_700_000_000_123_456_789);
+        writer
+            .write_packet(t0, Direction::Outbound, &[1, 2, 3])
+            .unwrap();
+        writer.write_interface_stats(5, 0).unwrap();
+        writer
+            .write_packet(
+                t0 + std::time::Duration::from_nanos(7),
+                Direction::Inbound,
+                &[9; 60],
+            )
+            .unwrap();
+        let summary = writer.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        let blocks = scan_all(bytes.clone()).unwrap();
+        let kinds: Vec<&str> = blocks
+            .iter()
+            .map(|b| match &b.kind {
+                ScannedKind::Section { .. } => "shb",
+                ScannedKind::Interface { .. } => "idb",
+                ScannedKind::Packet(_) => "epb",
+                ScannedKind::InterfaceStatistics => "isb",
+                ScannedKind::Other { .. } => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["shb", "idb", "epb", "isb", "epb"]);
+
+        // Offsets are contiguous, start at 0 and end at the file's length,
+        // and each points at a block whose length field matches.
+        let mut next = 0u64;
+        for block in &blocks {
+            assert_eq!(block.offset, next);
+            let at = block.offset as usize;
+            let len = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap());
+            assert_eq!(len, block.len);
+            next += u64::from(block.len);
+        }
+        assert_eq!(next, summary.file_bytes);
+
+        let ScannedKind::Section {
+            ordinal: 0,
+            supported: true,
+        } = blocks[0].kind
+        else {
+            panic!("first block is section 0, supported: {:?}", blocks[0].kind);
+        };
+        let ScannedKind::Interface {
+            ordinal: 0,
+            link_type,
+            snaplen: 65535,
+            ..
+        } = &blocks[1].kind
+        else {
+            panic!("interface 0: {:?}", blocks[1].kind);
+        };
+        assert_eq!(*link_type, Some(crate::parse::LinkType::Ethernet));
+        let ScannedKind::Packet(first) = &blocks[2].kind else {
+            unreachable!()
+        };
+        assert_eq!(first.timestamp_ns, 1_700_000_000_123_456_789);
+        assert_eq!(first.data, [1, 2, 3]);
+        assert_eq!(first.original_len, 3);
+        assert_eq!(first.direction, Direction::Outbound);
+        assert_eq!(first.interface, 0);
+        let ScannedKind::Packet(second) = &blocks[4].kind else {
+            unreachable!()
+        };
+        assert_eq!(second.timestamp_ns, 1_700_000_000_123_456_796);
+        assert_eq!(second.data.len(), 60);
+    }
+
+    #[test]
+    fn scanner_refuses_a_file_that_does_not_start_with_a_section() {
+        assert_eq!(scan_all(Vec::new()).unwrap_err(), ScanError::NotPcapng);
+        assert_eq!(
+            scan_all(b"not a capture file".to_vec()).unwrap_err(),
+            ScanError::NotPcapng
+        );
+        let mut idb_first = Vec::new();
+        foreign_idb(&mut idb_first, false, 1, 6);
+        assert_eq!(scan_all(idb_first).unwrap_err(), ScanError::NotPcapng);
+    }
+
+    #[test]
+    fn scanner_reports_the_offset_a_file_was_truncated_at() {
+        let mut bytes = Vec::new();
+        foreign_section(&mut bytes, false, 1, 0);
+        foreign_idb(&mut bytes, false, 1, 6);
+        let packet_at = bytes.len() as u64;
+        foreign_packet(&mut bytes, false, 0, 42);
+        for cut in [1, 7, 12, 20] {
+            let mut short = bytes.clone();
+            short.truncate(bytes.len() - cut);
+            assert_eq!(
+                scan_all(short).unwrap_err(),
+                ScanError::Truncated { offset: packet_at },
+                "cut {cut} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn scanner_reports_a_bad_block_length_at_its_offset() {
+        let mut bytes = Vec::new();
+        foreign_section(&mut bytes, false, 1, 0);
+        let idb_at = bytes.len();
+        foreign_idb(&mut bytes, false, 1, 6);
+        // Declared length not a multiple of 4.
+        let mut odd = bytes.clone();
+        odd[idb_at + 4] += 1;
+        assert!(matches!(
+            scan_all(odd).unwrap_err(),
+            ScanError::BadBlock { offset, .. } if offset == idb_at as u64
+        ));
+        // Trailing length disagrees with the leading one.
+        let mut mismatch = bytes.clone();
+        let end = mismatch.len();
+        mismatch[end - 4] ^= 0x04;
+        assert!(matches!(
+            scan_all(mismatch).unwrap_err(),
+            ScanError::BadBlock { offset, .. } if offset == idb_at as u64
+        ));
+        // Larger than the 16 MiB bound: refused without allocating it.
+        let mut huge = bytes.clone();
+        huge[idb_at + 4..idb_at + 8].copy_from_slice(&(MAX_BLOCK_LEN + 4).to_le_bytes());
+        assert!(matches!(
+            scan_all(huge).unwrap_err(),
+            ScanError::BadBlock { .. }
+        ));
+    }
+
+    #[test]
+    fn scanner_reports_a_packet_for_an_undefined_interface_as_a_bad_block() {
+        let mut bytes = Vec::new();
+        foreign_section(&mut bytes, false, 1, 0);
+        foreign_idb(&mut bytes, false, 1, 6);
+        let at = bytes.len() as u64;
+        foreign_packet(&mut bytes, false, 1, 42);
+        assert!(matches!(
+            scan_all(bytes).unwrap_err(),
+            ScanError::BadBlock { offset, reason } if offset == at && reason.contains("interface ID 1")
+        ));
+    }
+
+    #[test]
+    fn scanner_names_other_blocks_instead_of_skipping_them() {
+        let mut bytes = Vec::new();
+        foreign_section(&mut bytes, false, 1, 0);
+        foreign_idb(&mut bytes, false, 1, 6);
+        foreign_block(&mut bytes, false, BLOCK_TYPE_DECRYPTION_SECRETS, &[0; 12]);
+        foreign_block(&mut bytes, false, 3, &[0; 8]);
+        let blocks = scan_all(bytes).unwrap();
+        assert!(matches!(
+            blocks[2].kind,
+            ScannedKind::Other {
+                block_type: BLOCK_TYPE_DECRYPTION_SECRETS
+            }
+        ));
+        assert!(matches!(
+            blocks[3].kind,
+            ScannedKind::Other { block_type: 3 }
+        ));
+    }
+
+    #[test]
+    fn scanner_interprets_nothing_inside_an_unsupported_section() {
+        let mut bytes = Vec::new();
+        foreign_section(&mut bytes, false, 2, 0);
+        foreign_idb(&mut bytes, false, 1, 6);
+        foreign_section(&mut bytes, true, 1, 0);
+        foreign_idb(&mut bytes, true, 101, 9);
+        foreign_packet(&mut bytes, true, 0, 42);
+        let blocks = scan_all(bytes).unwrap();
+        assert!(matches!(
+            blocks[0].kind,
+            ScannedKind::Section {
+                ordinal: 0,
+                supported: false
+            }
+        ));
+        assert!(matches!(
+            blocks[1].kind,
+            ScannedKind::Other { block_type: 1 }
+        ));
+        assert!(matches!(
+            blocks[2].kind,
+            ScannedKind::Section {
+                ordinal: 1,
+                supported: true
+            }
+        ));
+        let ScannedKind::Packet(packet) = &blocks[4].kind else {
+            panic!("a big-endian packet decodes: {:?}", blocks[4].kind);
+        };
+        assert_eq!(packet.link_type, Some(crate::parse::LinkType::Raw));
+        assert_eq!(packet.timestamp_ns, 42);
+    }
+
+    #[test]
+    fn scanner_bounds_interfaces_per_section() {
+        let mut bytes = Vec::new();
+        foreign_section(&mut bytes, false, 1, 0);
+        for _ in 0..MAX_INTERFACES {
+            foreign_idb(&mut bytes, false, 1, 6);
+        }
+        assert_eq!(scan_all(bytes.clone()).unwrap().len(), MAX_INTERFACES + 1);
+        let at = bytes.len() as u64;
+        foreign_idb(&mut bytes, false, 1, 6);
+        assert_eq!(
+            scan_all(bytes).unwrap_err(),
+            ScanError::TooManyInterfaces { offset: at }
+        );
+    }
+
+    #[test]
+    fn scanner_reports_an_unparseable_link_type_without_failing() {
+        let mut bytes = Vec::new();
+        foreign_section(&mut bytes, false, 1, 0);
+        foreign_idb(&mut bytes, false, 147, 6);
+        foreign_packet(&mut bytes, false, 0, 42);
+        let blocks = scan_all(bytes).unwrap();
+        assert!(matches!(
+            blocks[1].kind,
+            ScannedKind::Interface {
+                link_type: None,
+                link_type_raw: 147,
+                ..
+            }
+        ));
+        let ScannedKind::Packet(packet) = &blocks[2].kind else {
+            unreachable!()
+        };
+        assert_eq!(packet.link_type, None);
     }
 }

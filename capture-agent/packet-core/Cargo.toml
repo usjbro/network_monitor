@@ -1,0 +1,25 @@
+[package]
+name = "netmon-packet"
+version = "0.1.0"
+edition = "2021"
+description = "KAN-327: the pcapng reader and writer and the packet header parser, shared by the capture agent and netmon-query"
+
+[lib]
+name = "netmon_packet"
+path = "src/lib.rs"
+
+# Deliberately small: no libpcap, capture, TLS, keylog or decryption code,
+# so netmon-query can use it without breaking KAN-447's boundary.
+[features]
+# Test hooks for dependents' tests; never enabled by a normal build.
+test-support = []
+
+[dependencies]
+etherparse = "0.20.5"
+ring = "0.17.14"
+
+[dev-dependencies]
+etherparse = { version = "0.20.5", features = ["std"] }
+
+[lints.rust]
+unsafe_code = "forbid"

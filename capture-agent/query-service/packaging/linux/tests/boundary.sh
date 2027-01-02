@@ -146,6 +146,14 @@ inbox netmon-query:netmon-clients:1770"
     fi
   done
   if as_account capture-denied <"$probes"; then pass no-capture-device; else fail no-capture-device "the account opened AF_PACKET"; fi
+  # KAN-327: the service can read, and delete, a file handed over in inbox/.
+  if as_account inbox-rw "$root/inbox" <"$probes"; then pass inbox-usable; else fail inbox-usable "the account couldn't use $root/inbox in the sandbox"; fi
+  # ...and reads and deletes a handover file as the relay leaves it: the
+  # operator's, group netmon-clients, 0640.
+  local handover="$root/inbox/boundary-handover-$$.pcapng"
+  sudo install -m 0640 -o "$USER" -g netmon-clients /dev/null "$handover"
+  if as_account read-delete "$handover" <"$probes"; then pass inbox-reads-handover; else fail inbox-reads-handover "the account couldn't read an operator-owned 0640 handover file"; fi
+  sudo rm -f "$handover"
 
   # A control line on the feed closes it (service stopped: the feed slot is free).
   sudo systemctl stop netmon-query

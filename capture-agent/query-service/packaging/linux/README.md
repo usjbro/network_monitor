@@ -42,11 +42,11 @@ Check the service with `systemctl status netmon-query` and `journalctl -u netmon
 | `query/` | `netmon-query:netmon-query` | 0700 | The summary database and `config.json` |
 | `run/` | `netmon-query:netmon-clients` | 2750 | The query socket (`query.sock`, 0660) |
 | `feed/` | operator:`netmon-query` | 2750 | The agent writes its feed token here |
-| `inbox/` | `netmon-query:netmon-clients` | 1770 | Reserved for recording handover (KAN-327) |
+| `inbox/` | `netmon-query:netmon-clients` | 1770 | Capture files handed over for indexing (KAN-327): the operator's, group `netmon-clients`, 0640. The service account is also in `netmon-clients` so it can read them (the group grants it nothing else); it deletes refused ones |
 
 Plus the binary at `/usr/local/lib/network-monitor/netmon-query` and the unit at `/etc/systemd/system/netmon-query.service`.
 
-The unit runs as `netmon-query` with no capabilities, no new privileges, a read-only system (`ProtectSystem=strict`), no access to home directories (`ProtectHome=yes`), a private `/tmp`, write access only to `query/` and `run/`, and network access only to `127.0.0.1` (the agent's feed). The account can't read the operator's control token, home directory or TLS keys, and can't open a capture device. CI checks each of these on every PR.
+The unit runs as `netmon-query` with no capabilities, no new privileges, a read-only system (`ProtectSystem=strict`), no access to home directories (`ProtectHome=yes`), a private `/tmp`, write access only to `query/`, `run/` and `inbox/`, and network access only to `127.0.0.1` (the agent's feed). The account can't read the operator's control token, home directory or TLS keys, and can't open a capture device. CI checks each of these on every PR.
 
 **The installer warns, without failing, when the data isn't on an encrypted (LUKS) volume**: stored history is then readable by anyone who has the disk.
 

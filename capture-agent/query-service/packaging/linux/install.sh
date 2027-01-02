@@ -134,7 +134,7 @@ ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=$root/query $root/run
+ReadWritePaths=$root/query $root/run $root/inbox
 RestrictAddressFamilies=AF_UNIX AF_INET
 IPAddressAllow=127.0.0.1
 IPAddressDeny=any
@@ -234,6 +234,14 @@ do_install() {
     echo "ok $operator in $CLIENTS"
   else
     act "add $operator to $CLIENTS" usermod -aG "$CLIENTS" "$operator"
+  fi
+  # KAN-327: the relay's handover files in inbox/ are the operator's, group
+  # $CLIENTS, 0640. The service reads them through this group; it grants
+  # nothing else (run/ is the service's own).
+  if id -nG "$ACCOUNT" 2>/dev/null | tr ' ' '\n' | grep -qx "$CLIENTS"; then
+    echo "ok $ACCOUNT in $CLIENTS"
+  else
+    act "add $ACCOUNT to $CLIENTS" usermod -aG "$CLIENTS" "$ACCOUNT"
   fi
 
   act "dir $root root:root 0755" ensure_dir "$root" root root 0755

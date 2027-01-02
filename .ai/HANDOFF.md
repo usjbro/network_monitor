@@ -1,3 +1,11 @@
+# KAN-327 drop-baseline follow-up merged — 2027-01-01
+
+**Shipped:** #452 (`cea5586`): Codex's #451 finding fixed (the per-file drop baseline now moves on every rotation, even when the old file isn't reported). CI green; main's CI green except the macOS boundary job, which was cancelled twice (once on #452, once on main) without running a step after waiting 15 minutes for a macOS runner, and passed on rerun on #452. Worktrees `capture-catalog` and `capture-drop-baseline` removed.
+
+**Next:** KAN-327 stage 2 on `KAN-327-capture-importer` (`.worktrees/capture-importer`). Plan: `docs/superpowers/plans/2027-01-01-capture-catalog-stage2-importer.md`. Two decisions go to James before code: A (move `pcapng.rs` and `parse.rs` into a new `netmon_packet` crate so `netmon-query` still doesn't depend on `capture_agent`) and B (leave the `l7.rs` decoder label out of stage 2).
+
+---
+
 # KAN-327 stage 1 merged — 2027-01-01
 
 **Shipped:** #451 (`3433648`), stage 1 of 4 of the capture catalog. Spec (approved, all seven decisions): `docs/superpowers/specs/2027-01-01-capture-catalog-design.md`.

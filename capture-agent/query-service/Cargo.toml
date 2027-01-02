@@ -23,8 +23,14 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 # KAN-448: HMAC-SHA256 and the OS RNG for the feed handshake. Already in the
 # workspace lockfile through capture-agent, at the same version.
 ring = "0.17.14"
+# KAN-327: the pcapng scanner and header parser, without the rest of the
+# agent (no libpcap, capture, TLS, keylog or decryption code).
+netmon-packet = { path = "../packet-core" }
 
 [dev-dependencies]
+# KAN-327: builds test frames for the importer tests (already in the
+# workspace lockfile through netmon-packet, same version).
+etherparse = "0.20.5"
 tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]
