@@ -18,6 +18,8 @@ const KEYS: Record<string, string[]> = {
   top: ['kind', 'source', 'metric', 'range', 'limit'],
   findings: ['kind', 'range', 'code', 'severity', 'cursor'],
   coverage: ['kind', 'range'],
+  // KAN-327: the capture catalog and the shared cap; no range.
+  recordings: ['kind'],
 };
 
 type Obj = Record<string, unknown>;
@@ -34,11 +36,12 @@ export function validateQuery(query: unknown): Validation {
   if (!isObj(query)) return { ok: false, errors: ['query: not an object'] };
   const kind = query.kind;
   if (typeof kind !== 'string' || !Object.hasOwn(KEYS, kind)) {
-    return { ok: false, errors: ['query.kind: one of series, top, findings, coverage'] };
+    return { ok: false, errors: ['query.kind: one of series, top, findings, coverage, recordings'] };
   }
   for (const key of Object.keys(query)) {
     if (!KEYS[kind].includes(key)) errors.push(`query.${/^[A-Za-z0-9]{1,32}$/.test(key) ? key : '(key)'}: unknown`);
   }
+  if (kind === 'recordings') return errors.length === 0 ? { ok: true, query } : { ok: false, errors };
 
   let span: number | null = null;
   const range = query.range;

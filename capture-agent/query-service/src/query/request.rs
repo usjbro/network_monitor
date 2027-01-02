@@ -108,6 +108,9 @@ pub enum Query {
     Coverage {
         range: Range,
     },
+    /// KAN-327: the capture catalog and the shared cap. Takes no range:
+    /// it's served from `packets.db`, not the summary history.
+    Recordings,
 }
 
 impl Query {
@@ -117,15 +120,18 @@ impl Query {
             Query::Top { .. } => "top",
             Query::Findings { .. } => "findings",
             Query::Coverage { .. } => "coverage",
+            Query::Recordings => "recordings",
         }
     }
 
-    pub fn range(&self) -> Range {
+    /// The summary-history range; `None` for `recordings`.
+    pub fn range(&self) -> Option<Range> {
         match self {
             Query::Series { range, .. }
             | Query::Top { range, .. }
             | Query::Findings { range, .. }
-            | Query::Coverage { range } => *range,
+            | Query::Coverage { range } => Some(*range),
+            Query::Recordings => None,
         }
     }
 }
@@ -227,9 +233,15 @@ impl Validator {
             Some("top") => &["kind", "source", "metric", "range", "limit"],
             Some("findings") => &["kind", "range", "code", "severity", "cursor"],
             Some("coverage") => &["kind", "range"],
-            _ => return self.fail("query.kind: one of series, top, findings, coverage"),
+            Some("recordings") => &["kind"],
+            _ => {
+                return self.fail("query.kind: one of series, top, findings, coverage, recordings")
+            }
         };
         self.only_keys("query", q, allowed);
+        if kind == Some("recordings") {
+            return Some(Query::Recordings);
+        }
         let range = self.range(q.get("range"));
         match kind {
             Some("series") => {

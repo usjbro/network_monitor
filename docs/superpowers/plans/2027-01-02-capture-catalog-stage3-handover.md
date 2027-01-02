@@ -2,7 +2,7 @@
 
 Spec: `docs/superpowers/specs/2027-01-01-capture-catalog-design.md` (sections 2, 6 and 7; decisions 2, 5 and 6). Stage 2 (#453) built the query side: `netmon-query` takes a file from `inbox/` only if its own feed announced it, into a private copy whose size and SHA-256 match.
 
-**Status:** draft. Decisions A–D below go to James before code.
+**Status:** approved by James (decisions A–D as recommended), 2027-01-01.
 
 **This stage delivers:** the relay's handover route, a minimal Recordings panel (an "Index" control for this session's finalized capture files, and the catalog list), and, if decision A is approved, a read-only `recordings` query.
 

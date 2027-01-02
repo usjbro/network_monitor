@@ -168,6 +168,47 @@
   "valid": true
  },
  {
+  "name": "valid recordings",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "recordings"
+   }
+  },
+  "valid": true
+ },
+ {
+  "name": "recordings with a range",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "recordings",
+    "range": {
+     "fromMs": 0,
+     "toMs": 60000
+    }
+   }
+  },
+  "valid": false
+ },
+ {
+  "name": "recordings with a path",
+  "scope": "query",
+  "request": {
+   "requestId": "r-1",
+   "caller": "session",
+   "query": {
+    "kind": "recordings",
+    "path": "/etc/passwd"
+   }
+  },
+  "valid": false
+ },
+ {
   "name": "caller relay-token",
   "scope": "envelope",
   "request": {
