@@ -10,6 +10,7 @@ import {
   mapAgentStatusEvent,
   mapCaptureConfigErrorEvent,
   mapCaptureConfigEvent,
+  mapCaptureFileFinalizedEvent,
   mapCaptureFileStatusEvent,
   mapCaptureStatsEvent,
   mapConnectionClosedEvent,
@@ -44,6 +45,9 @@ import { beginSignIn, nextSignInState } from '@/lib/relay-session';
 import type { Conversation, Endpoint, OSILayerNumber, RollupState } from '@/lib/types';
 import type { DataLayer, SliceKey, SliceValues } from './store';
 
+// KAN-327: the Recordings panel lists at most this many finalized files.
+export const MAX_FINALIZED_FILES = 64;
+
 // A rising delivery_status count keeps its banner up this long (KAN-314).
 export const DELIVERY_BANNER_CLEAR_MS = 10_000;
 
@@ -60,6 +64,7 @@ export function startFeed(layer: DataLayer): () => void {
   const setCaptureConfigError = setter(layer, 'captureConfigError');
   const setCaptureFileError = setter(layer, 'captureFileError');
   const setCaptureFileStatus = setter(layer, 'captureFileStatus');
+  const setFinalizedFiles = setter(layer, 'finalizedFiles');
   const setCaptureStats = setter(layer, 'captureStats');
   const setConnections = setter(layer, 'connections');
   const setConversations = setter(layer, 'conversations');
@@ -249,6 +254,12 @@ export function startFeed(layer: DataLayer): () => void {
     }
     if (data.type === 'capture_file_error' && typeof data.message === 'string') {
       setCaptureFileError(data.message);
+    }
+    if (data.type === 'capture_file_finalized') {
+      const file = mapCaptureFileFinalizedEvent(data);
+      setFinalizedFiles((files) =>
+        [file, ...files.filter((f) => f.runId !== file.runId || f.segment !== file.segment)].slice(0, MAX_FINALIZED_FILES),
+      );
     }
     if (data.type === 'capture_config') {
       // KAN-314: sent on change, and re-sent on (re)connect and after

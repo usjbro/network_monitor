@@ -5,6 +5,7 @@ import type { DeliveryLoss } from '@/lib/agent-mapping';
 import type {
   AgentStatus,
   CaptureConfig,
+  CaptureFileFinalized,
   CaptureFileStatus,
   CaptureStats,
   Conversation,
@@ -60,6 +61,8 @@ export interface SliceValues {
   agentMode: AgentStatus | null;
   captureFileStatus: CaptureFileStatus | null;
   captureFileError: string | null;
+  /** KAN-327: capture files finalized this session, newest first. */
+  finalizedFiles: CaptureFileFinalized[];
   captureStats: CaptureStats | null;
   stats: SystemStats | null;
   captureConfig: CaptureConfig | null;
@@ -107,6 +110,7 @@ export const SLICE_INITIAL: { [K in SliceKey]: () => SliceValues[K] } = {
   agentMode: () => null,
   captureFileStatus: () => null,
   captureFileError: () => null,
+  finalizedFiles: () => [],
   captureStats: () => null,
   stats: () => null,
   captureConfig: () => null,

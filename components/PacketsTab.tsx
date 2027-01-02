@@ -9,6 +9,7 @@ import type { CompiledDisplayFilter } from '@/lib/display-filter';
 import { useDataLayer, useSlice } from '@/lib/datalayer/hooks';
 import type { PacketNav } from '@/lib/datalayer/use-packet-nav';
 import { PacketStreamView } from './PacketStreamView';
+import { RecordingsPanel } from './RecordingsPanel';
 
 export function PacketsTab({
   theme,
@@ -28,22 +29,26 @@ export function PacketsTab({
   const { drill } = nav;
 
   return (
-    <PacketStreamView
-      packets={packets}
-      theme={theme}
-      onClearPackets={() => layer.slice('packets').set([])}
-      decryptedSegments={decryptedSegments}
-      totalObserved={captureStats?.received}
-      bufferLimit={bufferLimit}
-      // While an IO drill is open, its series filter replaces the shared one.
-      displayFilter={drill ? drill.predicate : displayFilter?.predicate}
-      displayFilterExpression={drill ? drill.header.filter : displayFilter?.expression}
-      findings={findings}
-      timeRange={drill?.timeRange}
-      drillHeader={drill?.header}
-      onClearDrill={nav.clearDrill}
-      focusPacketId={nav.focusPacketId}
-      onFocusHandled={nav.clearFocus}
-    />
+    <>
+      {/* KAN-327: hidden unless QUERY_SERVICE=1. */}
+      <RecordingsPanel theme={theme} />
+      <PacketStreamView
+        packets={packets}
+        theme={theme}
+        onClearPackets={() => layer.slice('packets').set([])}
+        decryptedSegments={decryptedSegments}
+        totalObserved={captureStats?.received}
+        bufferLimit={bufferLimit}
+        // While an IO drill is open, its series filter replaces the shared one.
+        displayFilter={drill ? drill.predicate : displayFilter?.predicate}
+        displayFilterExpression={drill ? drill.header.filter : displayFilter?.expression}
+        findings={findings}
+        timeRange={drill?.timeRange}
+        drillHeader={drill?.header}
+        onClearDrill={nav.clearDrill}
+        focusPacketId={nav.focusPacketId}
+        onFocusHandled={nav.clearFocus}
+      />
+    </>
   );
 }
